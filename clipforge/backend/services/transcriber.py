@@ -1,0 +1,164 @@
+import subprocess
+import tempfile
+import httpx
+import os
+import threading
+from pathlib import Path
+from backend.core.config import settings
+
+_model = None
+
+
+def load_model():
+    """Load Whisper model once (cached in memory)."""
+    global _model
+    if _model is None:
+        import whisper
+        import torch
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"[Whisper] Loading local '{settings.WHISPER_MODEL}' model on {device}...")
+        _model = whisper.load_model(settings.WHISPER_MODEL, device=device)
+        print("[Whisper] Local model loaded.")
+    return _model
+
+
+def transcribe_via_groq(video_path: Path) -> dict:
+    """Extract audio and send to Groq API."""
+    print(f"[Whisper] Transcribing via Groq API...")
+    
+    # 1. Extract audio file (mono, 16kHz mp3 is lightweight and high quality)
+    temp_dir = tempfile.gettempdir()
+    audio_path = Path(temp_dir) / f"{video_path.stem}_audio.mp3"
+    
+    try:
+        # Extract audio using ffmpeg
+        cmd = [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-vn", "-acodec", "libmp3lame", "-ac", "1", "-ar", "16000",
+            str(audio_path)
+        ]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        
+        # 2. Upload audio file to Groq Whisper endpoint
+        url = "https://api.groq.com/openai/v1/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {settings.GROQ_API_KEY}"}
+        
+        with open(audio_path, "rb") as f:
+            files = {"file": (audio_path.name, f, "audio/mp3")}
+            data = {
+                "model": settings.GROQ_MODEL,
+                "response_format": "verbose_json",
+                "language": "en",
+                "temperature": "0.0"
+            }
+            
+            with httpx.Client(timeout=180.0) as client:
+                response = client.post(url, headers=headers, files=files, data=data)
+                response.raise_for_status()
+                result = response.json()
+                
+        return {
+            "text": result.get("text", "").strip(),
+            "segments": [
+                {
+                    "id": seg.get("id", idx),
+                    "start": seg["start"],
+                    "end": seg["end"],
+                    "text": seg["text"].strip(),
+                    "words": seg.get("words", []),
+                }
+                for idx, seg in enumerate(result.get("segments", []))
+            ],
+        }
+    finally:
+        # Cleanup temporary audio file
+        if audio_path.exists():
+            try:
+                os.remove(audio_path)
+            except Exception:
+                pass
+
+
+def transcribe_video(video_path: Path, update_fn=None) -> dict:
+    """
+    Transcribe video and return full result with timestamps.
+    Automatically uses Groq API if GROQ_API_KEY is defined, else falls back to local Whisper.
+
+    update_fn: optional callable(progress: int, step: str) for live DB progress updates.
+    """
+    if settings.GROQ_API_KEY and settings.GROQ_API_KEY.strip():
+        try:
+            return transcribe_via_groq(video_path)
+        except Exception as e:
+            print(f"[Whisper] Groq transcription failed ({e}). Falling back to local Whisper...")
+
+    # ── Local Whisper fallback ────────────────────────────────────────────────
+    # Get audio duration to estimate progress
+    duration_sec = 0.0
+    try:
+        import json as _json
+        probe = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(video_path)],
+            capture_output=True, text=True
+        )
+        duration_sec = float(_json.loads(probe.stdout).get("format", {}).get("duration", 0))
+    except Exception:
+        pass
+
+    # Background heartbeat: estimates progress 25→48% over expected transcription time
+    _stop_heartbeat = threading.Event()
+
+    def _heartbeat():
+        import time
+        elapsed = 0
+        # Rough rule of thumb: local base Whisper ≈ 4× real-time on CPU
+        estimated_total = max((duration_sec * 4), 30)  # at least 30s
+        while not _stop_heartbeat.wait(8):
+            elapsed += 8
+            pct = min(25 + int((elapsed / estimated_total) * 23), 48)
+            if update_fn:
+                update_fn(pct, f"Transcribing audio... (local Whisper, ~{int(estimated_total - elapsed)}s left)")
+
+    heartbeat = threading.Thread(target=_heartbeat, daemon=True)
+    heartbeat.start()
+
+    try:
+        model = load_model()
+        result = model.transcribe(
+            str(video_path),
+            word_timestamps=True,
+            verbose=False,
+            language="en",
+            task="transcribe",
+            fp16=False,
+        )
+    finally:
+        _stop_heartbeat.set()
+        heartbeat.join(timeout=2)
+
+    return {
+        "text": result["text"].strip(),
+        "segments": [
+            {
+                "id": seg["id"],
+                "start": seg["start"],
+                "end": seg["end"],
+                "text": seg["text"].strip(),
+                "words": seg.get("words", []),
+            }
+            for seg in result["segments"]
+        ],
+    }
+
+
+def get_transcript_text(segments: list[dict]) -> str:
+    """Join all segments into plain text."""
+    return " ".join(seg["text"] for seg in segments)
+
+
+def get_segments_in_range(segments: list[dict], start: float, end: float) -> list[dict]:
+    """Get transcript segments that fall within a time range."""
+    return [
+        seg for seg in segments
+        if seg["start"] >= start and seg["end"] <= end
+    ]

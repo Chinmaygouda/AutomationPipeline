@@ -1,0 +1,57 @@
+from datetime import datetime
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase
+from backend.core.config import settings
+
+
+engine = create_async_engine(
+    settings.DATABASE_URL,
+    echo=settings.DEBUG,
+    connect_args={"check_same_thread": False},
+)
+
+AsyncSessionLocal = async_sessionmaker(
+    engine, class_=AsyncSession, expire_on_commit=False
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+async def get_db():
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        finally:
+            await session.close()
+
+
+async def init_db():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+
+async def cleanup_orphaned_jobs():
+    """
+    On startup: report any jobs that were mid-flight when the server last crashed.
+    We do NOT auto-fail them — the worker will re-pick them up or the user can cancel manually.
+    """
+    from backend.models.models import Job, JobStatus
+    from sqlalchemy import select
+    async with AsyncSessionLocal() as session:
+        try:
+            terminal = [JobStatus.DONE.value, JobStatus.FAILED.value]
+            result = await session.execute(
+                select(Job).where(Job.status.not_in(terminal))
+            )
+            orphans = result.scalars().all()
+            if orphans:
+                print(f"[ClipForge] Startup: {len(orphans)} job(s) were mid-flight when server last stopped.")
+                for j in orphans:
+                    print(f"  → {j.id[:8]}... status={j.status} title={j.source_title or j.source_url or 'unknown'}")
+            else:
+                print("[ClipForge] Startup: no orphaned jobs found.")
+        except Exception as e:
+            print(f"[ClipForge] Failed to check orphaned jobs on startup: {e}")
+
