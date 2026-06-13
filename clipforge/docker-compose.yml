@@ -23,6 +23,7 @@ services:
       - ./outputs:/app/outputs
       - ./clipforge.db:/app/clipforge.db
       - ./youtube_token.json:/app/youtube_token.json
+      - ./Gemini_Generated_Image_2rh1j72rh1j72rh1.png:/app/Gemini_Generated_Image_2rh1j72rh1j72rh1.png
     env_file:
       - .env
     environment:
@@ -47,6 +48,7 @@ services:
       - ./uploads:/app/uploads
       - ./outputs:/app/outputs
       - ./clipforge.db:/app/clipforge.db
+      - ./Gemini_Generated_Image_2rh1j72rh1j72rh1.png:/app/Gemini_Generated_Image_2rh1j72rh1j72rh1.png
     env_file:
       - .env
     environment:
@@ -61,7 +63,29 @@ services:
     restart: unless-stopped
     command: celery -A backend.tasks.process_video.celery_app worker --loglevel=info --concurrency=4
 
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: clipforge_beat
+    volumes:
+      - ./backend:/app/backend
+      - ./uploads:/app/uploads
+      - ./outputs:/app/outputs
+      - ./clipforge.db:/app/clipforge.db
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+    depends_on:
+      - redis
+    restart: unless-stopped
+    command: celery -A backend.tasks.process_video.celery_app beat --loglevel=info
+
   flower:
+
     build:
       context: ./backend
       dockerfile: Dockerfile

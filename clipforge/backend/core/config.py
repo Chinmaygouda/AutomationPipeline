@@ -47,7 +47,17 @@ class Settings(BaseSettings):
     MIN_CLIP_DURATION: int = 15
     MAX_CLIP_DURATION: int = 60
     CLIPS_PER_VIDEO: int = 5
-    REFRAME_MODE: str = "blur"  # crop | fit | blur
+    REFRAME_MODE: str = "blur"  # crop | fit | blur | template
+    DEFAULT_CAPTION_STYLE: str = "dynamic"  # dynamic | impact | minimal | none
+
+
+    # Notifications (Phase 4)
+    NOTIFICATION_WEBHOOK_URL: str = ""   # Discord / Slack / n8n webhook URL
+    NOTIFICATION_EMAIL: str = ""         # Recipient email for clip alerts
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASS: str = ""
 
     # Channel Automation
     CHANNEL_CHECK_INTERVAL_MINUTES: int = 30

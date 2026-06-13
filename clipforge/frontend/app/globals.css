@@ -2,22 +2,22 @@
 @import "tailwindcss";
 
 :root {
-  --bg-primary: #080b14;
-  --bg-secondary: #0d1117;
-  --bg-card: #111827;
-  --bg-card-hover: #1a2332;
-  --border: #1e2d40;
-  --border-bright: #2d4060;
-  --accent: #6366f1;
-  --accent-glow: rgba(99, 102, 241, 0.25);
-  --accent-2: #8b5cf6;
+  --bg-primary: #0d141d;
+  --bg-secondary: #192029;
+  --bg-card: rgba(25, 32, 41, 0.65);
+  --bg-card-hover: rgba(35, 45, 57, 0.8);
+  --border: rgba(144, 143, 160, 0.25);
+  --border-bright: rgba(192, 193, 255, 0.4);
+  --accent: #c0c1ff;
+  --accent-glow: rgba(192, 193, 255, 0.2);
+  --accent-2: #d0bcff;
   --success: #10b981;
   --warning: #f59e0b;
   --danger: #ef4444;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #475569;
-  --gradient-hero: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #06b6d4 100%);
+  --text-primary: #dce3f0;
+  --text-secondary: #c7c4d7;
+  --text-muted: #908fa0;
+  --gradient-hero: linear-gradient(135deg, #c0c1ff 0%, #d0bcff 50%, #6366f1 100%);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -330,3 +330,138 @@ body {
   .sidebar { transform: translateX(-100%); }
   .main-content { margin-left: 0; padding: 16px; }
 }
+
+/* ── Floating Animated Orbs (3D Premium Aesthetic) ─────────────────── */
+.orb-container {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, #0d141d 0%, #080b10 100%);
+}
+
+.orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(120px);
+  opacity: 0.25;
+  mix-blend-mode: screen;
+  animation: floatOrb 25s ease-in-out infinite alternate;
+}
+
+.orb-1 {
+  width: 50vw;
+  height: 50vw;
+  background: radial-gradient(circle, #c0c1ff 0%, rgba(192, 193, 255, 0) 70%);
+  top: -10%;
+  left: -10%;
+  animation-duration: 35s;
+}
+
+.orb-2 {
+  width: 60vw;
+  height: 60vw;
+  background: radial-gradient(circle, #d0bcff 0%, rgba(208, 188, 255, 0) 70%);
+  bottom: -10%;
+  right: -10%;
+  animation-duration: 45s;
+  animation-delay: -5s;
+}
+
+.orb-3 {
+  width: 40vw;
+  height: 40vw;
+  background: radial-gradient(circle, #6366f1 0%, rgba(99, 102, 241, 0) 70%);
+  top: 40%;
+  left: 50%;
+  animation-duration: 30s;
+  animation-delay: -10s;
+}
+
+@keyframes floatOrb {
+  0% {
+    transform: translate(0, 0) scale(1) rotate(0deg);
+  }
+  33% {
+    transform: translate(5vw, 10vh) scale(1.1) rotate(120deg);
+  }
+  66% {
+    transform: translate(-5vw, 15vh) scale(0.9) rotate(240deg);
+  }
+  100% {
+    transform: translate(10vw, -5vh) scale(1) rotate(360deg);
+  }
+}
+
+/* ── YouTube Mobile mockup frame ──────────────────────────────────── */
+.yt-phone-frame {
+  width: 360px;
+  height: 740px;
+  border-radius: 40px;
+  border: 12px solid #1a202c;
+  background: #000;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8), 0 0 40px rgba(192, 193, 255, 0.15);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  margin: 0 auto;
+}
+
+/* Speaker notch */
+.yt-phone-notch {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 150px;
+  height: 24px;
+  background: #1a202c;
+  border-bottom-left-radius: 18px;
+  border-bottom-right-radius: 18px;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.yt-phone-notch::before {
+  content: '';
+  width: 40px;
+  height: 4px;
+  background: #0d141d;
+  border-radius: 2px;
+}
+
+.yt-phone-screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding-top: 24px; /* offset for notch */
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #0f0f0f;
+}
+
+.yt-phone-screen::-webkit-scrollbar {
+  width: 4px;
+}
+
+/* Sub-screen transition classes */
+.slide-enter {
+  opacity: 0;
+  transform: translateX(30px);
+}
+.slide-enter-active {
+  opacity: 1;
+  transform: translateX(0);
+  transition: all 0.25s ease-out;
+}
+

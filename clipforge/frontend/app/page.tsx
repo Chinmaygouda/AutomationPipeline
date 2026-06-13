@@ -2,6 +2,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getStats, submitYouTubeUrl, uploadVideoFile, listJobs, getJob, cancelJob } from '@/lib/api';
 
+// WebSocket base — ws:// equivalent of API_BASE
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const WS_BASE = API_BASE.replace(/^http/, 'ws');
+
 interface Stats { total_videos: number; total_clips: number; published_clips: number; active_channels: number; }
 interface Job {
   id: string; status: string; progress: number; current_step: string | null;
@@ -9,7 +13,6 @@ interface Job {
   error_message: string | null; created_at: string | null; updated_at: string | null;
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 const STAT_CARDS = [
   { key: 'total_videos',    label: 'Videos Processed', icon: '🎥', color: '#6366f1' },
@@ -189,11 +192,21 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [url, setUrl] = useState('');
+  const [numClips, setNumClips] = useState<number | ''>('');
+  const [customClips, setCustomClips] = useState('');
+  const [showModal, setShowModal] = useState(false);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingUrl, setPendingUrl] = useState('');
+  const [captionStyle, setCaptionStyle] = useState('dynamic');
+  const [reframeMode, setReframeMode] = useState('blur');
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
   const pollRef = useRef<NodeJS.Timeout | null>(null);
+  // Map of jobId → WebSocket for active jobs
+  const wsMapRef = useRef<Map<string, WebSocket>>(new Map());
 
   const refreshAll = useCallback(async () => {
     const [s, j] = await Promise.all([
@@ -204,11 +217,62 @@ export default function DashboardPage() {
     setJobs(j as Job[]);
   }, []);
 
+  // Open a WebSocket for a given job, merging updates into the jobs list
+  const openJobWs = useCallback((jobId: string) => {
+    if (wsMapRef.current.has(jobId)) return; // already connected
+    const ws = new WebSocket(`${WS_BASE}/api/jobs/ws/${jobId}`);
+    wsMapRef.current.set(jobId, ws);
+
+    ws.onopen = () => setWsConnected(true);
+
+    ws.onmessage = (evt) => {
+      try {
+        const updated: Job = JSON.parse(evt.data);
+        setJobs(prev => prev.map(j => j.id === updated.id ? updated : j));
+        // If job is terminal, close the socket
+        if (['done', 'failed'].includes(updated.status)) {
+          ws.close();
+          wsMapRef.current.delete(jobId);
+          if (wsMapRef.current.size === 0) setWsConnected(false);
+          // Refresh stats so counts update
+          getStats().then(s => { if (s) setStats(s); }).catch(() => null);
+        }
+      } catch { /* ignore parse errors */ }
+    };
+
+    ws.onerror = () => {
+      ws.close();
+      wsMapRef.current.delete(jobId);
+      if (wsMapRef.current.size === 0) setWsConnected(false);
+    };
+
+    ws.onclose = () => {
+      wsMapRef.current.delete(jobId);
+      if (wsMapRef.current.size === 0) setWsConnected(false);
+    };
+  }, []);
+
+  // Initial load + slow refresh every 10s (to pick up NEW jobs added elsewhere)
   useEffect(() => {
     refreshAll();
-    pollRef.current = setInterval(refreshAll, 3000);
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+    pollRef.current = setInterval(refreshAll, 10000);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+      // Close all open WebSockets on unmount
+      wsMapRef.current.forEach(ws => ws.close());
+      wsMapRef.current.clear();
+    };
   }, [refreshAll]);
+
+  // Watch jobs list — open WebSocket for every non-terminal job
+  useEffect(() => {
+    const terminal = ['done', 'failed'];
+    jobs.forEach(job => {
+      if (!terminal.includes(job.status)) {
+        openJobWs(job.id);
+      }
+    });
+  }, [jobs, openJobWs]);
 
   const activeJobs = jobs.filter(j => !['done', 'failed'].includes(j.status));
   const recentJobs = jobs.slice(0, 8);
@@ -224,26 +288,58 @@ export default function DashboardPage() {
     }
   };
 
-  const handleSubmitUrl = async () => {
-    if (!url.trim()) return;
-    setLoading(true); setError('');
+  const handleDeleteJob = async (id: string) => {
+    if (!confirm('Delete this job record from the list?')) return;
     try {
-      const res = await submitYouTubeUrl(url);
-      if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
-      else setError(res.detail || 'Failed to start processing');
-    } catch (e: any) { setError(e.message); }
-    setLoading(false);
+      await cancelJob(id);
+      setTimeout(refreshAll, 400);
+    } catch (e: any) {
+      alert(`Failed to delete: ${e.message}`);
+    }
   };
 
-  const handleFileUpload = async (file: File) => {
+  // Open modal for URL submission
+  const handleSubmitUrl = () => {
+    if (!url.trim()) return;
+    setPendingUrl(url);
+    setPendingFile(null);
+    setNumClips('');
+    setCustomClips('');
+    setCaptionStyle('dynamic');
+    setReframeMode('blur');
+    setShowModal(true);
+  };
+
+  // Open modal for file upload
+  const handleFileUpload = (file: File) => {
     if (!file) return;
+    setPendingFile(file);
+    setPendingUrl('');
+    setNumClips('');
+    setCustomClips('');
+    setCaptionStyle('dynamic');
+    setReframeMode('blur');
+    setShowModal(true);
+  };
+
+  // Actually dispatch after modal confirm
+  const confirmAndProcess = async () => {
+    const clipsCount = customClips !== '' ? parseInt(customClips, 10) : (numClips !== '' ? numClips as number : undefined);
+    setShowModal(false);
     setLoading(true); setError('');
     try {
-      const res = await uploadVideoFile(file);
-      if (res.job_id) { setTimeout(refreshAll, 800); }
-      else setError(res.detail || 'Failed to start processing');
+      if (pendingUrl) {
+        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode);
+        if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
+        else setError(res.detail || 'Failed to start processing');
+      } else if (pendingFile) {
+        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode);
+        if (res.job_id) { setTimeout(refreshAll, 800); }
+        else setError(res.detail || 'Failed to start processing');
+      }
     } catch (e: any) { setError(e.message || 'Failed to connect to backend server'); }
     setLoading(false);
+    setPendingUrl(''); setPendingFile(null);
   };
 
   const handleFileDrop = useCallback((e: React.DragEvent) => {
@@ -253,6 +349,7 @@ export default function DashboardPage() {
   }, []);
 
   return (
+    <>
     <div className="animate-fade-up">
       {/* Header */}
       <div style={{ marginBottom: 28 }}>
@@ -342,6 +439,15 @@ export default function DashboardPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
             <h2 style={{ fontSize: 16, fontWeight: 700 }}>⚡ Pipeline Status</h2>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {wsConnected && (
+                <span style={{
+                  background: 'rgba(16,185,129,0.15)', color: '#10b981',
+                  border: '1px solid rgba(16,185,129,0.35)',
+                  borderRadius: 99, padding: '2px 9px', fontSize: 11, fontWeight: 600,
+                }}>
+                  ⚡ Live
+                </span>
+              )}
               {queueCount > 0 && (
                 <span style={{
                   background: 'rgba(99,102,241,0.2)', color: '#818cf8',
@@ -468,7 +574,7 @@ export default function DashboardPage() {
                     <span style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                       {timeAgo(job.created_at)}
                     </span>
-                    {!['done', 'failed'].includes(job.status) && (
+                    {!['done', 'failed'].includes(job.status) ? (
                       <button
                         onClick={() => handleCancelJob(job.id)}
                         title="Cancel job"
@@ -476,8 +582,30 @@ export default function DashboardPage() {
                           padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 600,
                           cursor: 'pointer', border: '1px solid rgba(239,68,68,0.35)',
                           background: 'rgba(239,68,68,0.08)', color: '#f87171',
+                          transition: 'all 0.15s',
                         }}
+                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.2)'; }}
+                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.08)'; }}
                       >✕</button>
+                    ) : (
+                      <button
+                        onClick={() => handleDeleteJob(job.id)}
+                        title="Delete job record"
+                        style={{
+                          padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 600,
+                          cursor: 'pointer', border: '1px solid rgba(255,255,255,0.1)',
+                          background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)',
+                          transition: 'all 0.15s',
+                        }}
+                        onMouseEnter={e => { 
+                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.15)'; 
+                          (e.currentTarget as HTMLButtonElement).style.color = '#ef4444'; 
+                        }}
+                        onMouseLeave={e => { 
+                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.05)'; 
+                          (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-muted)'; 
+                        }}
+                      >🗑</button>
                     )}
                   </div>
                 </div>
@@ -487,5 +615,266 @@ export default function DashboardPage() {
         </div>
       )}
     </div>
+
+      {/* ── Clip Count Modal ────────────────────────── */}
+      {showModal && (
+        <div style={{
+          position: 'fixed', inset: 0, zIndex: 1000,
+          background: 'rgba(0,0,0,0.65)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          animation: 'fadeIn 0.2s ease',
+        }}>
+          <div style={{
+            background: 'linear-gradient(135deg, rgba(25,28,40,0.98) 0%, rgba(18,22,36,0.99) 100%)',
+            border: '1px solid rgba(99,102,241,0.3)',
+            borderRadius: 20,
+            padding: '36px 40px',
+            width: '100%',
+            maxWidth: 480,
+            boxShadow: '0 30px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05), inset 0 1px 0 rgba(255,255,255,0.08)',
+            animation: 'slideUp 0.25s cubic-bezier(0.34,1.56,0.64,1)',
+          }}>
+            {/* Modal Header */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 8 }}>
+              <div style={{
+                width: 44, height: 44, borderRadius: 12,
+                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 20, flexShrink: 0,
+                boxShadow: '0 4px 15px rgba(99,102,241,0.4)',
+              }}>✂️</div>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 20, color: '#fff', fontFamily: "'Space Grotesk', sans-serif" }}>
+                  How many Shorts?
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {pendingUrl ? `From: ${pendingUrl.slice(0, 45)}${pendingUrl.length > 45 ? '…' : ''}` : pendingFile ? `File: ${pendingFile.name}` : ''}
+                </div>
+              </div>
+            </div>
+
+            <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 24, lineHeight: 1.6 }}>
+              Choose how many clips to generate. The AI will pick the <strong style={{ color: 'var(--text-secondary)' }}>most viral moments</strong> from your video.
+            </p>
+
+            {/* Preset buttons */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20 }}>
+              {[2, 3, 5, 8, 10].map(n => (
+                <button
+                  key={n}
+                  onClick={() => { setNumClips(n); setCustomClips(''); }}
+                  style={{
+                    padding: '14px 0',
+                    borderRadius: 12,
+                    border: numClips === n && customClips === ''
+                      ? '2px solid #6366f1'
+                      : '1px solid rgba(255,255,255,0.1)',
+                    background: numClips === n && customClips === ''
+                      ? 'rgba(99,102,241,0.2)'
+                      : 'rgba(255,255,255,0.04)',
+                    color: numClips === n && customClips === '' ? '#818cf8' : 'var(--text-secondary)',
+                    fontWeight: 700,
+                    fontSize: 18,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s',
+                    fontFamily: "'Space Grotesk', sans-serif",
+                    boxShadow: numClips === n && customClips === '' ? '0 0 15px rgba(99,102,241,0.25)' : 'none',
+                  }}
+                  onMouseEnter={e => {
+                    if (numClips !== n || customClips !== '') {
+                      (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.4)';
+                      (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.08)';
+                    }
+                  }}
+                  onMouseLeave={e => {
+                    if (numClips !== n || customClips !== '') {
+                      (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.1)';
+                      (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)';
+                    }
+                  }}
+                >
+                  {n}
+                  {n === 5 && <div style={{ fontSize: 9, fontWeight: 500, opacity: 0.6, marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Default</div>}
+                </button>
+              ))}
+            </div>
+
+            {/* Custom input */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                Or enter a custom number (1–20)
+              </label>
+              <input
+                type="number"
+                className="input-field"
+                placeholder="e.g. 7"
+                value={customClips}
+                onChange={e => {
+                  setCustomClips(e.target.value);
+                  setNumClips('');
+                }}
+                min={1}
+                max={20}
+                style={{ width: '100%' }}
+              />
+            </div>
+
+            {/* Caption Style Selector */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                Caption Style
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                {[
+                  { key: 'dynamic', label: '✨ Modern Pop', desc: 'Lumina Synth anim' },
+                  { key: 'impact', label: '💥 Bold Impact', desc: 'Uppercase yellow' },
+                  { key: 'minimal', label: '📝 Minimalist', desc: 'Clean small text' },
+                  { key: 'none', label: '🚫 No Captions', desc: 'Raw vertical output' },
+                ].map(opt => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setCaptionStyle(opt.key)}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 12,
+                      border: captionStyle === opt.key ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
+                      background: captionStyle === opt.key ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
+                      color: captionStyle === opt.key ? '#818cf8' : 'var(--text-secondary)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s',
+                      textAlign: 'left',
+                      fontFamily: 'inherit',
+                      boxShadow: captionStyle === opt.key ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
+                    }}
+                    onMouseEnter={e => {
+                      if (captionStyle !== opt.key) {
+                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
+                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
+                      }
+                    }}
+                    onMouseLeave={e => {
+                      if (captionStyle !== opt.key) {
+                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                      }
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{opt.label}</div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Shorts Layout Mode Selector */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                📐 Video Layout
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                {[
+                  { key: 'blur', label: '📱 Blurred Frame', desc: 'Subject + blurred top (like your example)' },
+                  { key: 'crop', label: '🔍 Smart Zoom', desc: 'AI face tracking & auto-crop' },
+                ].map(opt => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setReframeMode(opt.key)}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 12,
+                      border: reframeMode === opt.key ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
+                      background: reframeMode === opt.key ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
+                      color: reframeMode === opt.key ? '#818cf8' : 'var(--text-secondary)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s',
+                      textAlign: 'left',
+                      fontFamily: 'inherit',
+                      boxShadow: reframeMode === opt.key ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
+                    }}
+                    onMouseEnter={e => {
+                      if (reframeMode !== opt.key) {
+                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
+                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
+                      }
+                    }}
+                    onMouseLeave={e => {
+                      if (reframeMode !== opt.key) {
+                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                      }
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>{opt.label}</div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+
+
+            {/* Default callout */}
+            {numClips === '' && customClips === '' && (
+              <div style={{
+                padding: '10px 14px', borderRadius: 10, marginBottom: 20,
+                background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
+                fontSize: 12, color: '#818cf8', display: 'flex', alignItems: 'center', gap: 8,
+              }}>
+                <span>💡</span>
+                <span>Nothing selected — will use your default setting of <strong>5 clips</strong>.</span>
+              </div>
+            )}
+
+            {/* Action buttons */}
+            <div style={{ display: 'flex', gap: 12 }}>
+              <button
+                onClick={() => { setShowModal(false); setPendingUrl(''); setPendingFile(null); }}
+                style={{
+                  flex: 1, padding: '13px 0', borderRadius: 10,
+                  border: '1px solid rgba(255,255,255,0.1)',
+                  background: 'rgba(255,255,255,0.04)',
+                  color: 'var(--text-secondary)', fontSize: 14, fontWeight: 600, cursor: 'pointer',
+                  transition: 'all 0.15s',
+                }}
+                onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.08)'; }}
+                onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmAndProcess}
+                style={{
+                  flex: 2, padding: '13px 0', borderRadius: 10,
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                  color: '#fff', fontSize: 14, fontWeight: 700, cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  boxShadow: '0 4px 20px rgba(99,102,241,0.4)',
+                  fontFamily: "'Space Grotesk', sans-serif",
+                }}
+                onMouseEnter={e => {
+                  (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-1px)';
+                  (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 6px 25px rgba(99,102,241,0.55)';
+                }}
+                onMouseLeave={e => {
+                  (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)';
+                  (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 4px 20px rgba(99,102,241,0.4)';
+                }}
+              >
+                ⚡ Start Processing
+              </button>
+            </div>
+          </div>
+          <style>{`
+            @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+            @keyframes slideUp { from { opacity: 0; transform: translateY(30px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+          `}</style>
+        </div>
+      )}
+    </>
   );
 }
+

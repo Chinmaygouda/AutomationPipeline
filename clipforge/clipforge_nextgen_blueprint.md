@@ -159,3 +159,30 @@ Instead of a static center-crop, this module uses a lightweight, CPU-efficient O
     *   Improve the interactive preview player to show tracking bounds.
     *   Complete OAuth YouTube upload validation tests.
 *   **Deliverable:** Fully integrated web application running the NextGen automated pipeline.
+
+---
+
+## 4. Advanced Face Tracking Milestones
+
+### Milestone 1: Core Tracking Upgrade (Active)
+* **Goal**: Replace legacy Haar Cascades with MediaPipe Face Detection and introduce a Kalman Filter for smooth prediction-based tracking.
+* **Tasks**:
+  * Integrate `mediapipe` into the Python execution environment.
+  * Implement a fast MediaPipe Face detector in `backend/services/clip_cutter.py`.
+  * Write a NumPy-based Kalman Filter (constant-velocity model) to predict and smooth out X/Y tracking coordinates, replacing raw Exponential Moving Average (EMA).
+* **Deliverable**: High-accuracy face detection running on CPU with gimbal-smooth coordinate transitions.
+
+### Milestone 2: Bounding Box & Fallbacks
+* **Goal**: Minimize tracking failures by using person-detection fallbacks and frame interpolation.
+* **Tasks**:
+  * Add a Person/Body detection layer (using MediaPipe Pose or MobileNet SSD).
+  * Design a priority sequence: Face Detection $\rightarrow$ Body/Person Detection $\rightarrow$ Center Crop.
+  * Interpolate tracking coordinates between sampled frames (5 FPS sampling) to reduce CPU detection overhead.
+* **Deliverable**: Zero "camera snaps" when a subject turns around or is briefly occluded.
+
+### Milestone 3: Dynamic Zoom & Audio-Visual Speaker Detection
+* **Goal**: Add cinematic zoom matching and active speaker focus for group settings.
+* **Tasks**:
+  * Read face bounding-box dimensions to calculate dynamic crop scales (zoom in for far away, zoom out for close-ups), smoothed via a low-pass filter.
+  * Integrate lip-landmark tracking via MediaPipe Face Mesh to determine the active speaker and dynamically transition the camera focus.
+* **Deliverable**: Splitscreen/multi-person videos that naturally zoom and auto-pan to follow the speaking character.

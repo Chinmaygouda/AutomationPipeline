@@ -61,6 +61,9 @@ def upload_short(
     tags: list[str] = None,
     thumbnail_path: Path = None,
     privacy: str = "public",
+    made_for_kids: bool = False,
+    category: str = "22",
+    license_type: str = "youtube",
 ) -> dict:
     """
     Upload a video as a YouTube Short.
@@ -81,11 +84,12 @@ def upload_short(
             "title": short_title[:100],
             "description": short_desc[:5000],
             "tags": (tags or []) + ["shorts", "viral", "trending"],
-            "categoryId": "22",  # People & Blogs
+            "categoryId": category,
         },
         "status": {
             "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": False,
+            "selfDeclaredMadeForKids": made_for_kids,
+            "license": license_type,
         },
     }
 

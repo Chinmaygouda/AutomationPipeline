@@ -2,12 +2,14 @@
 Channel Monitor — watches YouTube channels for new videos and auto-triggers pipeline
 """
 import asyncio
+import uuid
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from backend.models.models import Channel, Video
 from backend.services.downloader import get_channel_videos
 from backend.core.config import settings
+from backend.models.db_sync import create_job_sync
 
 
 async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> list[str]:
@@ -68,9 +70,20 @@ async def run_channel_monitor(db: AsyncSession):
         for yt_id in new_ids:
             url = f"https://www.youtube.com/watch?v={yt_id}"
             print(f"[Monitor] New video found: {url} — queuing pipeline")
-            # Dispatch Celery task
-            process_video_task.delay(youtube_url=url, auto_publish=channel.auto_publish)
-            channel.clips_generated += 1
+
+            # Create a tracked Job row BEFORE dispatching so the UI can show progress
+            job_id = str(uuid.uuid4())
+            create_job_sync(job_id, url)
+
+            # Dispatch Celery task with the tracked job_id
+            process_video_task.delay(
+                youtube_url=url,
+                job_id=job_id,
+                auto_publish=channel.auto_publish,
+                channel_id=channel.id,
+            )
+            # NOTE: clips_generated is intentionally NOT incremented here.
+            # It will be incremented only after actual clip records are saved (Issue 7).
 
     await db.commit()
     print(f"[Monitor] Done checking channels.")

@@ -20,6 +20,9 @@ router = APIRouter(prefix="/api/videos", tags=["videos"])
 @router.post("/url")
 async def process_youtube_url(
     url: str = Form(...),
+    num_clips: int | None = Form(None),
+    caption_style: str | None = Form(None),
+    reframe_mode: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
@@ -33,26 +36,24 @@ async def process_youtube_url(
     # Clean up existing processed records for this YouTube ID if they exist to allow reprocessing
     from sqlalchemy import delete, update
     from backend.models.models import Clip
-    
+    import shutil
+
     existing_videos_result = await db.execute(select(Video).where(Video.youtube_id == yt_id))
     existing_videos = existing_videos_result.scalars().all()
     for ev in existing_videos:
         await db.execute(delete(Clip).where(Clip.video_id == ev.id))
+        # Issue 6 fix: remove output directory for this video from disk
+        video_output_dir = settings.OUTPUT_DIR / ev.id
+        if video_output_dir.exists():
+            try:
+                shutil.rmtree(video_output_dir)
+                print(f"[Reprocess] Removed output directory: {video_output_dir}")
+            except Exception as e:
+                print(f"[Reprocess] Failed to remove output directory {video_output_dir}: {e}")
         await db.delete(ev)
 
-    # Mark any other active jobs for this video URL as superseded
-    await db.execute(
-        update(Job)
-        .where(
-            Job.source_url == url,
-            Job.status.not_in(["done", "failed"])
-        )
-        .values(
-            status="failed",
-            error_message="Superseded by a new processing request.",
-            current_step="Superseded",
-        )
-    )
+    # Issue 6 fix: delete ALL historical Job rows for this URL (not just active ones)
+    await db.execute(delete(Job).where(Job.source_url == url))
     await db.commit()
 
     # Create job record
@@ -70,7 +71,7 @@ async def process_youtube_url(
 
     # Dispatch Celery task
     task = process_video_task.apply_async(
-        kwargs={"youtube_url": url, "job_id": job_id},
+        kwargs={"youtube_url": url, "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode},
         task_id=job_id
     )
     job.celery_task_id = task.id
@@ -82,6 +83,9 @@ async def process_youtube_url(
 @router.post("/upload")
 async def upload_video_file(
     file: UploadFile = File(...),
+    num_clips: int | None = Form(None),
+    caption_style: str | None = Form(None),
+    reframe_mode: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
@@ -114,7 +118,7 @@ async def upload_video_file(
 
     # Dispatch
     task = process_video_task.apply_async(
-        kwargs={"local_path": str(file_path), "job_id": job_id},
+        kwargs={"local_path": str(file_path), "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode},
         task_id=job_id
     )
     job.celery_task_id = task.id

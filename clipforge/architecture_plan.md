@@ -247,21 +247,23 @@ Publish to YouTube Shorts at scheduled time
 
 ### Phase 2: AI & Publishing Core (Week 2)
 - [x] Scene detection integration
-- [ ] Job status real-time updates (WebSocket)
-- [ ] YouTube OAuth setup & credentials guide
-- [ ] Direct publishing to YouTube Shorts (publish-now API)
+- [x] Job status real-time updates (WebSocket `/api/jobs/ws/{job_id}`)
+- [x] YouTube OAuth setup & credentials guide
+- [x] Direct publishing to YouTube Shorts (publish-now API)
+- [x] OAuth callback handler (`GET /api/publish/oauth-callback`)
 
 ### Phase 3: Advanced Media & Scheduling (Week 3)
-- [ ] 9:16 face reframing
-- [ ] Caption burn-in with styling
-- [ ] Publishing queue + scheduling UI
-- [ ] Thumbnail generation
+- [x] 9:16 face reframing (EMA dynamic tracking + static fallback)
+- [x] Caption burn-in with styling (ASS subtitles with gradient + animation)
+- [x] Publishing queue + scheduling UI
+- [x] Thumbnail generation
+- [x] Template overlay mode (custom background canvas)
 
 ### Phase 4: Automation (Week 4)
-- [ ] Channel URL monitoring
-- [ ] Celery Beat scheduler
-- [ ] Auto-pipeline trigger
-- [ ] Notification system
+- [x] Channel URL monitoring (APScheduler every 30 min)
+- [x] Celery Beat scheduler (task queue with auto-retry)
+- [x] Auto-pipeline trigger on new channel video
+- [x] Notification system (Discord/Slack webhook + SMTP email)
 
 ### Phase 5: Polish & Deploy (Week 5)
 - [ ] Docker Compose finalization

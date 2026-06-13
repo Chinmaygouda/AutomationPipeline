@@ -30,6 +30,36 @@ async def get_db():
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Add columns dynamically if they don't exist
+        for column_name, column_type in [
+            ("privacy", "VARCHAR(50) DEFAULT 'public'"),
+            ("made_for_kids", "BOOLEAN DEFAULT 0"),
+            ("age_restricted", "BOOLEAN DEFAULT 0"),
+            ("tags", "TEXT"),
+            ("category", "VARCHAR(100) DEFAULT '22'"),
+            ("license", "VARCHAR(100) DEFAULT 'youtube'"),
+            # Feature 1: PreUpload Metadata
+            ("description", "TEXT"),
+            ("pinned_comment", "VARCHAR(200)"),
+            ("srt_path", "VARCHAR(1000)"),
+            ("metadata_status", "VARCHAR(50) DEFAULT 'pending'"),
+            # Feature 2: PostUpload Optimization
+            ("analytics_views", "INTEGER DEFAULT 0"),
+            ("analytics_likes", "INTEGER DEFAULT 0"),
+            ("analytics_comments", "INTEGER DEFAULT 0"),
+            ("analytics_engagement_rate", "REAL DEFAULT 0.0"),
+            ("analytics_view_score", "REAL DEFAULT 0.0"),
+            ("analytics_last_checked", "VARCHAR(50)"),
+            ("analytics_check_count", "INTEGER DEFAULT 0"),
+            ("optimization_attempts", "INTEGER DEFAULT 0"),
+            ("last_optimized_at", "VARCHAR(50)"),
+        ]:
+            try:
+                from sqlalchemy import text
+                await conn.execute(text(f"ALTER TABLE clips ADD COLUMN {column_name} {column_type}"))
+            except Exception as e:
+                pass # Already exists
+
 
 
 async def cleanup_orphaned_jobs():

@@ -85,7 +85,7 @@ def build_candidate_windows(
             window_end = segments[j]["end"]
             duration = window_end - window_start
 
-            if duration >= min_dur:
+            if min_dur <= duration <= max_dur:
                 # Calculate base dialogue heuristic
                 heuristic_score = score_segment_heuristic(window_text.strip(), duration)
                 
@@ -212,7 +212,10 @@ Select exactly {top_n} segments. Score from 1-10. Focus on: emotional hooks, sur
             rankings = json.loads(json_match.group())
             clips = []
             for rank in rankings:
-                idx = rank.get("segment_index", 1) - 1
+                idx_val = rank.get("segment_index")
+                if idx_val is None or not isinstance(idx_val, int):
+                    continue
+                idx = idx_val - 1
                 if 0 <= idx < len(candidates):
                     c = candidates[idx]
                     

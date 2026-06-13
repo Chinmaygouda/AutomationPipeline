@@ -1,4 +1,5 @@
 """API Routes — Clips management"""
+from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -17,17 +18,36 @@ class UpdateClipRequest(BaseModel):
 
 
 @router.get("/")
-async def list_clips(video_id: str | None = None, db: AsyncSession = Depends(get_db)):
-    """List all generated clips, optionally filtered by video.
+async def list_clips(
+    video_id: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    db: AsyncSession = Depends(get_db)
+):
+    """List generated clips, optionally filtered by video and date range.
     JOINs with the Video table to include source_title and source_url.
     """
     query = (
         select(Clip, Video.title.label("source_title"), Video.youtube_url.label("source_url"))
         .outerjoin(Video, Clip.video_id == Video.id)
-        .order_by(desc(Clip.score))
+        .order_by(desc(Clip.created_at))
     )
     if video_id:
         query = query.where(Clip.video_id == video_id)
+
+    if from_date:
+        try:
+            start = datetime.fromisoformat(from_date)
+            query = query.where(Clip.created_at >= start)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="from_date must be ISO format YYYY-MM-DD or full timestamp")
+
+    if to_date:
+        try:
+            end = datetime.fromisoformat(to_date)
+            query = query.where(Clip.created_at <= end)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="to_date must be ISO format YYYY-MM-DD or full timestamp")
 
     result = await db.execute(query.limit(100))
     rows = result.all()  # each row is (Clip, source_title, source_url)
@@ -115,3 +135,145 @@ async def get_thumbnail(clip_id: str, db: AsyncSession = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Thumbnail not found on disk")
     return FileResponse(str(path), media_type="image/jpeg")
+
+
+# ── Feature 1: Metadata Review Routes ───────────────────────────────────────
+
+class MetadataUpdateRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    pinned_comment: str | None = None
+    privacy: str | None = None
+    made_for_kids: bool | None = None
+    category: str | None = None
+
+
+@router.get("/{clip_id}/metadata")
+async def get_clip_metadata_route(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Get full metadata for a clip to populate the review UI."""
+    import json
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    tags = []
+    if clip.tags:
+        try:
+            tags = json.loads(clip.tags)
+        except Exception:
+            tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
+    return {
+        "id": clip.id,
+        "title": clip.title,
+        "description": clip.description or "",
+        "tags": tags,
+        "pinned_comment": clip.pinned_comment or "",
+        "srt_path": clip.srt_path,
+        "metadata_status": clip.metadata_status,
+        "privacy": clip.privacy,
+        "made_for_kids": clip.made_for_kids,
+        "category": clip.category,
+        "publish_status": clip.publish_status,
+        "youtube_short_id": clip.youtube_short_id,
+        "analytics": {
+            "views": clip.analytics_views,
+            "likes": clip.analytics_likes,
+            "comments": clip.analytics_comments,
+            "engagement_rate": clip.analytics_engagement_rate,
+            "view_score": clip.analytics_view_score,
+            "check_count": clip.analytics_check_count,
+            "optimization_attempts": clip.optimization_attempts,
+        },
+    }
+
+
+@router.patch("/{clip_id}/metadata")
+async def update_clip_metadata(
+    clip_id: str, body: MetadataUpdateRequest, db: AsyncSession = Depends(get_db)
+):
+    """Update clip metadata from the review UI before publishing."""
+    import json
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if body.title is not None:
+        clip.title = body.title[:60]
+    if body.description is not None:
+        clip.description = body.description
+    if body.tags is not None:
+        clip.tags = json.dumps([t.lstrip("#") for t in body.tags[:20]])
+    if body.pinned_comment is not None:
+        clip.pinned_comment = body.pinned_comment[:100]
+    if body.privacy is not None:
+        clip.privacy = body.privacy
+    if body.made_for_kids is not None:
+        clip.made_for_kids = body.made_for_kids
+    if body.category is not None:
+        clip.category = body.category
+    await db.commit()
+    return {"message": "Metadata updated"}
+
+
+@router.post("/{clip_id}/publish")
+async def publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """
+    Upload clip to YouTube with the reviewed metadata.
+    Triggered when user clicks 'Publish' in the review UI.
+    """
+    import json
+    from datetime import datetime
+    from backend.services.publisher import upload_short
+    from backend.services.auto_optimizer import post_pinned_comment
+
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if not clip.output_path or not Path(clip.output_path).exists():
+        raise HTTPException(status_code=400, detail="Clip file not found on disk")
+    if clip.publish_status == "published":
+        return {"message": "Already published", "youtube_short_id": clip.youtube_short_id}
+
+    tags = []
+    if clip.tags:
+        try:
+            tags = json.loads(clip.tags)
+        except Exception:
+            tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
+
+    try:
+        result_yt = upload_short(
+            video_path=Path(clip.output_path),
+            title=clip.title or "My Short",
+            description=clip.description or "",
+            tags=tags,
+            thumbnail_path=Path(clip.thumbnail_path) if clip.thumbnail_path else None,
+            privacy=clip.privacy or "public",
+            made_for_kids=clip.made_for_kids or False,
+            category=clip.category or "22",
+        )
+        youtube_short_id = result_yt["id"]
+
+        # Post pinned comment if set
+        if clip.pinned_comment:
+            try:
+                post_pinned_comment(youtube_short_id, clip.pinned_comment)
+            except Exception as ce:
+                print(f"[Publish] Pinned comment failed: {ce}")
+
+        clip.publish_status = "published"
+        clip.youtube_short_id = youtube_short_id
+        clip.published_at = datetime.utcnow()
+        clip.metadata_status = "approved"
+        await db.commit()
+
+        return {
+            "message": "Published successfully",
+            "youtube_short_id": youtube_short_id,
+            "url": result_yt["url"],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"YouTube upload failed: {e}")
+

@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { listClips, deleteClip, downloadClipUrl, thumbnailUrl } from '@/lib/api';
+import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow } from '@/lib/api';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -175,9 +175,10 @@ export default function ClipsPage() {
   const [clips, setClips]             = useState<any[]>([]);
   const [loading, setLoading]         = useState(true);
   const [filter, setFilter]           = useState<'all' | 'draft' | 'published'>('all');
-  const [sortBy, setSortBy]           = useState<'score' | 'date' | 'duration'>('score');
+  const [sortBy, setSortBy]           = useState<'score' | 'date' | 'duration'>('date');
   const [groupBySource, setGroupBySource] = useState(false);
   const [search, setSearch]           = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [imgErrors, setImgErrors]     = useState<Set<string>>(new Set());
   const [previewClip, setPreviewClip] = useState<any | null>(null);
 
@@ -193,6 +194,60 @@ export default function ClipsPage() {
     if (!confirm('Delete this clip?')) return;
     await deleteClip(id);
     setClips(c => c.filter(x => x.id !== id));
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  const handleSelect = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectAll = () => {
+    if (selectedIds.size === processed.length) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(processed.map(c => c.id)));
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    if (!confirm(`Delete ${selectedIds.size} selected clip${selectedIds.size > 1 ? 's' : ''}?`)) return;
+    for (const id of Array.from(selectedIds)) {
+      try {
+        await deleteClip(id);
+      } catch (err) {
+        console.error('Bulk delete failed for', id, err);
+      }
+    }
+    setClips(c => c.filter(x => !selectedIds.has(x.id)));
+    setSelectedIds(new Set());
+  };
+
+  const handleBulkPublish = async () => {
+    if (selectedIds.size === 0) return;
+    if (!confirm(`Publish ${selectedIds.size} selected clip${selectedIds.size > 1 ? 's' : ''}?`)) return;
+    const failed: string[] = [];
+    for (const id of Array.from(selectedIds)) {
+      try {
+        await publishNow({ clip_id: id });
+      } catch (err) {
+        failed.push(id);
+      }
+    }
+    if (failed.length > 0) {
+      alert(`${failed.length} clip${failed.length > 1 ? 's' : ''} failed to publish.`);
+    }
+    setSelectedIds(new Set());
+    load();
   };
 
   // ── derived list ─────────────────────────────────────────────────────────
@@ -233,7 +288,10 @@ export default function ClipsPage() {
   }, [processed, groupBySource]);
 
   const formatDuration = (s: number) => `${Math.floor(s)}s`;
-  const formatDate     = (s: string) => new Date(s).toLocaleDateString();
+  const formatDate     = (s: string) => {
+    if (!s) return '—';
+    return new Date(s).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  };
 
   // ── render ────────────────────────────────────────────────────────────────
   return (
@@ -308,6 +366,27 @@ export default function ClipsPage() {
         <Pill active={groupBySource} onClick={() => setGroupBySource(v => !v)}>
           📁 Group by Source
         </Pill>
+
+        {selectedIds.size > 0 ? (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {selectedIds.size} selected
+            </span>
+            <button onClick={handleBulkPublish} className="btn-primary" style={{ padding: '8px 12px', fontSize: 12 }}>
+              🚀 Publish
+            </button>
+            <button onClick={handleBulkDelete} className="btn-danger" style={{ padding: '8px 12px', fontSize: 12 }}>
+              🗑 Delete
+            </button>
+            <button onClick={() => setSelectedIds(new Set())} className="btn-ghost" style={{ padding: '8px 12px', fontSize: 12 }}>
+              ✕ Clear
+            </button>
+          </div>
+        ) : (
+          <button onClick={handleSelectAll} className="btn-ghost" style={{ padding: '8px 12px', fontSize: 12 }}>
+            {selectedIds.size === processed.length ? '☐' : '☑'} Select all
+          </button>
+        )}
 
         {/* Result count */}
         <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
@@ -413,8 +492,18 @@ export default function ClipsPage() {
                       </div>
 
                       {/* Overlay badges */}
-                      <div style={{ position: 'absolute', top: 8, left: 8 }}>
-                        <ScoreRing score={clip.score} />
+                      <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 5 }}>
+                        <label
+                          onClick={e => e.stopPropagation()}
+                          style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.6)', borderRadius: 999, padding: '4px 8px', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(clip.id)}
+                            onChange={e => { e.stopPropagation(); handleSelect(clip.id); }}
+                            style={{ width: 14, height: 14, accentColor: '#8b5cf6' }}
+                          />
+                          <ScoreRing score={clip.score} />
+                        </label>
                       </div>
                       <div style={{ position: 'absolute', top: 8, right: 8 }}>
                         <span className="badge badge-muted" style={{ fontSize: 10 }}>

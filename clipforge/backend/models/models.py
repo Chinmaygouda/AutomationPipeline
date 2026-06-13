@@ -58,7 +58,32 @@ class Clip(Base):
     youtube_short_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    privacy: Mapped[str] = mapped_column(String(50), default="public")
+    made_for_kids: Mapped[bool] = mapped_column(Boolean, default=False)
+    age_restricted: Mapped[bool] = mapped_column(Boolean, default=False)
+    tags: Mapped[str | None] = mapped_column(Text, nullable=True)          # JSON array string
+    category: Mapped[str | None] = mapped_column(String(100), default="22")
+    license: Mapped[str | None] = mapped_column(String(100), default="youtube")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    # ── Feature 1: PreUpload Metadata ──────────────────────────────────────
+    pinned_comment: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    srt_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    metadata_status: Mapped[str] = mapped_column(String(50), default="pending")
+    # "pending" = not yet generated, "ready" = generated, awaiting review,
+    # "approved" = user clicked Publish
+
+    # ── Feature 2: PostUpload Optimization ─────────────────────────────────
+    analytics_views: Mapped[int] = mapped_column(Integer, default=0)
+    analytics_likes: Mapped[int] = mapped_column(Integer, default=0)
+    analytics_comments: Mapped[int] = mapped_column(Integer, default=0)
+    analytics_engagement_rate: Mapped[float] = mapped_column(Float, default=0.0)
+    analytics_view_score: Mapped[float] = mapped_column(Float, default=0.0)
+    analytics_last_checked: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    analytics_check_count: Mapped[int] = mapped_column(Integer, default=0)
+    optimization_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_optimized_at: Mapped[str | None] = mapped_column(String(50), nullable=True)
+
 
 
 class Job(Base):

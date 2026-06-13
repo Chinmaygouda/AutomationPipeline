@@ -65,10 +65,16 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         
         score = 0.0
         
+        # Identify models with negative pricing (usually meta-routers like openrouter/auto)
+        is_dynamic_pricing = (prompt_price < 0 or completion_price < 0)
+        
         # 2. Prefer Free Models (massive boost)
         is_free = (prompt_price == 0.0 and completion_price == 0.0)
         if is_free:
             score += 1000.0
+        elif is_dynamic_pricing:
+            # Generic penalty to meta-routers so they don't get falsely boosted by negative prices
+            score -= 500.0
         else:
             # Penalize price (higher cost = lower score)
             score -= (prompt_price + completion_price) * 100000.0

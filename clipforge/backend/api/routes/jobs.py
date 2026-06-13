@@ -1,8 +1,10 @@
 """API Routes — Jobs (real-time status polling + manual cancel)"""
-from fastapi import APIRouter, Depends, HTTPException
+import asyncio
+import json
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func
-from backend.models.database import get_db
+from backend.models.database import get_db, AsyncSessionLocal
 from backend.models.models import Job, JobStatus
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -84,9 +86,58 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
         except Exception as e:
             print(f"[ClipForge] Could not revoke Celery task: {e}")
 
-    # Mark as failed (cancelled)
-    job.status = JobStatus.FAILED.value
-    job.error_message = "Cancelled by user."
-    job.current_step = "Cancelled"
+    # Delete job record from database completely
+    await db.delete(job)
     await db.commit()
-    return {"message": "Job cancelled successfully", "job_id": job_id}
+    return {"message": "Job deleted successfully", "job_id": job_id}
+
+
+@router.websocket("/ws/{job_id}")
+async def job_status_ws(websocket: WebSocket, job_id: str):
+    """
+    WebSocket endpoint — streams real-time job status for a given job_id.
+    Sends a JSON update every second until job reaches terminal state (done/failed).
+    
+    Client usage:
+        const ws = new WebSocket(`ws://localhost:8000/api/jobs/ws/${jobId}`);
+        ws.onmessage = (e) => { const job = JSON.parse(e.data); console.log(job); };
+    """
+    await websocket.accept()
+    terminal_statuses = {JobStatus.DONE.value, JobStatus.FAILED.value}
+    last_payload: str = ""
+
+    try:
+        while True:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(select(Job).where(Job.id == job_id))
+                job = result.scalar_one_or_none()
+
+            if job is None:
+                await websocket.send_text(json.dumps({"error": "Job not found", "job_id": job_id}))
+                break
+
+            payload = json.dumps(_job_dict(job))
+
+            # Only push if something changed (avoids unnecessary re-renders)
+            if payload != last_payload:
+                await websocket.send_text(payload)
+                last_payload = payload
+
+            # Close gracefully once terminal
+            if job.status in terminal_statuses:
+                break
+
+            await asyncio.sleep(1.0)
+
+    except WebSocketDisconnect:
+        pass  # Client closed connection — clean exit
+    except Exception as e:
+        try:
+            await websocket.send_text(json.dumps({"error": str(e), "job_id": job_id}))
+        except Exception:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
