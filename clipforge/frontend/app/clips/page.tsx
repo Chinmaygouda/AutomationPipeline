@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { listClips, deleteClip, downloadClipUrl, thumbnailUrl } from '@/lib/api';
+import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, getClipMetadata } from '@/lib/api';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -26,11 +26,19 @@ function ScoreRing({ score }: { score: number }) {
 
 function PreviewModal({ clip, onClose }: { clip: any; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [meta, setMeta] = useState<any>(null);
+  
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
+
+  useEffect(() => {
+    getClipMetadata(clip.id).then(d => {
+      if(d && d.title) setMeta(d);
+    }).catch(()=>{});
+  }, [clip.id]);
 
   const sl = SCORE_LABEL(clip.score);
   return (
@@ -122,6 +130,39 @@ function PreviewModal({ clip, onClose }: { clip: any; onClose: () => void }) {
             <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 }}>
               <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}>SOURCE VIDEO</div>
               <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', lineHeight: 1.5, wordBreak: 'break-word' }}>{clip.source_title}</div>
+            </div>
+          )}
+
+          {/* AI Generated Metadata */}
+          {meta && (
+            <div style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: 12, padding: '12px 14px', marginBottom: 16 }}>
+              <div style={{ fontSize: 10, color: 'var(--success)', fontWeight: 600, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 4 }}>
+                ✨ AI METADATA READY
+              </div>
+              
+              <div style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>TITLE</div>
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.85)', lineHeight: 1.4 }}>{meta.title}</div>
+              </div>
+              
+              <div style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>DESCRIPTION & TAGS</div>
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', lineHeight: 1.4, maxHeight: 60, overflowY: 'auto' }}>
+                  {meta.description}
+                  {meta.hashtags && meta.hashtags.length > 0 && (
+                    <div style={{ color: 'var(--accent)', marginTop: 4 }}>
+                      {Array.isArray(meta.hashtags) ? meta.hashtags.join(' ') : meta.hashtags}
+                    </div>
+                  )}
+                </div>
+              </div>
+              
+              {meta.pinned_comment && (
+                <div>
+                  <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>PINNED COMMENT</div>
+                  <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', fontStyle: 'italic' }}>&quot;{meta.pinned_comment}&quot;</div>
+                </div>
+              )}
             </div>
           )}
 

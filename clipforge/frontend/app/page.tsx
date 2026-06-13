@@ -189,6 +189,7 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [url, setUrl] = useState('');
+  const [clipsCount, setClipsCount] = useState(3);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -228,7 +229,7 @@ export default function DashboardPage() {
     if (!url.trim()) return;
     setLoading(true); setError('');
     try {
-      const res = await submitYouTubeUrl(url);
+      const res = await submitYouTubeUrl(url, clipsCount);
       if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
       else setError(res.detail || 'Failed to start processing');
     } catch (e: any) { setError(e.message); }
@@ -239,7 +240,7 @@ export default function DashboardPage() {
     if (!file) return;
     setLoading(true); setError('');
     try {
-      const res = await uploadVideoFile(file);
+      const res = await uploadVideoFile(file, clipsCount);
       if (res.job_id) { setTimeout(refreshAll, 800); }
       else setError(res.detail || 'Failed to start processing');
     } catch (e: any) { setError(e.message || 'Failed to connect to backend server'); }
@@ -302,6 +303,19 @@ export default function DashboardPage() {
                 {loading ? '⏳' : '⚡ Generate'}
               </button>
             </div>
+          </div>
+
+          <div style={{ marginBottom: 16 }}>
+            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Clips to Generate</label>
+            <input
+              type="number"
+              min="1"
+              max="10"
+              className="input-field"
+              value={clipsCount}
+              onChange={e => setClipsCount(parseInt(e.target.value) || 3)}
+              style={{ width: '100px' }}
+            />
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>

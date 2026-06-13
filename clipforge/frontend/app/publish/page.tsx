@@ -1,7 +1,10 @@
 'use client';
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { listClips, getClip, publishNow, schedulePublish, getPublishQueue, getAuthStatus } from '@/lib/api';
+import {
+  listClips, publishNow, schedulePublish, getPublishQueue,
+  getAuthStatus, submitOAuthCode, getClipMetadata, startTracking,
+} from '@/lib/api';
 
 function PublishPageContent() {
   const searchParams = useSearchParams();
@@ -12,34 +15,91 @@ function PublishPageContent() {
   const [selectedClip, setSelectedClip] = useState<any>(null);
   const [queue, setQueue] = useState<any[]>([]);
   const [authInfo, setAuthInfo] = useState<{ authenticated: boolean; oauth_url?: string } | null>(null);
+  const [metaBadge, setMetaBadge] = useState<string>(''); // shows "✅ AI metadata loaded"
 
-  const [form, setForm] = useState({ title: '', description: '', privacy: 'public', scheduleDate: '' });
+  const [form, setForm] = useState({
+    title: '',
+    description: '',
+    privacy: 'public',
+    scheduleDate: '',
+    hashtags: '',
+  });
   const [publishing, setPublishing] = useState(false);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
 
+  const [oauthCode, setOauthCode] = useState('');
+  const [submittingCode, setSubmittingCode] = useState(false);
+
   useEffect(() => {
     getAuthStatus().then(setAuthInfo).catch(() => {});
+    getPublishQueue().then(setQueue).catch(() => {});
     listClips().then(data => {
       setClips(data);
       if (clipParam) {
         const found = data.find(c => c.id === clipParam);
-        if (found) {
-          setSelectedClip(found);
-          setForm(f => ({ ...f, title: found.title, description: found.description || '' }));
-        }
+        if (found) loadClip(found);
       }
     }).catch(() => {});
-    getPublishQueue().then(setQueue).catch(() => {});
   }, [clipParam]);
+
+  /** Load clip + fetch any stored AI metadata and merge into form */
+  const loadClip = async (clip: any) => {
+    setSelectedClip(clip);
+    setMetaBadge('');
+
+    // Start with clip defaults
+    let title = clip.title || '';
+    let description = clip.description || '';
+    let hashtags = '';
+
+    // Try to fetch stored AI metadata for the clip itself
+    if (clip.id) {
+      try {
+        const meta = await getClipMetadata(clip.id);
+        if (meta && meta.title) {
+          title = meta.title;
+          description = meta.description || description;
+          hashtags = Array.isArray(meta.hashtags) ? meta.hashtags.join(' ') : (meta.hashtags || '');
+          setMetaBadge('✅ AI metadata auto-filled from stored metadata');
+        }
+      } catch (_) {
+        // No metadata saved yet — use clip defaults silently
+      }
+    }
+
+    setForm(f => ({ ...f, title, description, hashtags }));
+  };
 
   const handleSelectClip = (clipId: string) => {
     const found = clips.find(c => c.id === clipId);
     if (found) {
-      setSelectedClip(found);
-      setForm(f => ({ ...f, title: found.title, description: found.description || '' }));
+      loadClip(found);
       router.push(`/publish?clip=${clipId}`);
     }
+  };
+
+  const handleSubmitCode = async () => {
+    if (!oauthCode) return;
+    setSubmittingCode(true); setError(''); setMsg('');
+    try {
+      await submitOAuthCode(oauthCode);
+      setMsg('✅ YouTube account connected successfully!');
+      setOauthCode('');
+      const newAuthStatus = await getAuthStatus();
+      setAuthInfo(newAuthStatus);
+    } catch (e: any) {
+      setError(e.message || 'Failed to submit authorization code');
+    }
+    setSubmittingCode(false);
+  };
+
+  /** Build final description: append hashtags if they aren't already in it */
+  const buildDescription = () => {
+    const tags = form.hashtags.trim();
+    if (!tags) return form.description;
+    if (form.description.includes(tags.split(' ')[0])) return form.description;
+    return `${form.description}\n\n${tags}`;
   };
 
   const handlePublishNow = async () => {
@@ -49,10 +109,20 @@ function PublishPageContent() {
       const res = await publishNow({
         clip_id: selectedClip.id,
         title: form.title,
-        description: form.description,
+        description: buildDescription(),
         privacy: form.privacy,
       });
-      setMsg(`🚀 Published! Video ID: ${res.video_id}`);
+      // Auto-start performance tracker (Phase 4)
+      let trackMsg = '';
+      if (res.video_id) {
+        try {
+          const tracked = await startTracking(selectedClip.video_id || selectedClip.id, res.video_id);
+          trackMsg = ` | Tracker started (task: ${tracked.task_id?.slice(0, 8)}...)`;
+        } catch (_) {
+          // Tracker failure is non-fatal
+        }
+      }
+      setMsg(`🚀 Published! YouTube ID: ${res.video_id}${trackMsg}`);
       getPublishQueue().then(setQueue).catch(() => {});
     } catch (e: any) {
       setError(e.message || 'Publishing failed');
@@ -88,6 +158,10 @@ function PublishPageContent() {
         </p>
       </div>
 
+      {/* Messages */}
+      {msg && <div className="glass" style={{ padding: 12, marginBottom: 16, borderColor: 'var(--success)', color: 'var(--success)', background: 'rgba(16,185,129,0.05)' }}>{msg}</div>}
+      {error && <div className="glass" style={{ padding: 12, marginBottom: 16, borderColor: 'var(--danger)', color: 'var(--danger)', background: 'rgba(239,68,68,0.05)' }}>{error}</div>}
+
       {/* Auth Status Panel */}
       {authInfo && !authInfo.authenticated && (
         <div className="glass" style={{ padding: 20, marginBottom: 24, borderColor: 'rgba(245,158,11,0.4)', background: 'rgba(245,158,11,0.06)' }}>
@@ -101,6 +175,28 @@ function PublishPageContent() {
                 🔗 Authorize Now
               </a>
             )}
+          </div>
+          <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              💡 <strong>If the redirected page says &quot;This page isn&apos;t working&quot;:</strong> Copy the full URL from your browser&apos;s address bar and paste it below to link your account manually.
+            </p>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <input
+                className="input-field"
+                placeholder="Paste the redirect URL or code here..."
+                value={oauthCode}
+                onChange={e => setOauthCode(e.target.value)}
+                style={{ flex: 1, height: 38, fontSize: 13 }}
+              />
+              <button
+                className="btn-primary"
+                onClick={handleSubmitCode}
+                disabled={submittingCode || !oauthCode}
+                style={{ height: 38, display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 120, background: 'var(--warning)' }}
+              >
+                {submittingCode ? 'Linking...' : 'Link Account'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -122,10 +218,20 @@ function PublishPageContent() {
             </select>
           </div>
 
+          {/* AI Metadata badge */}
+          {metaBadge && (
+            <div style={{ padding: '8px 12px', marginBottom: 16, borderRadius: 8, fontSize: 12, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', color: 'var(--success)' }}>
+              {metaBadge}
+            </div>
+          )}
+
           {selectedClip ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div>
-                <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Shorts Title</label>
+                <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>
+                  Shorts Title
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: 6 }}>(edit if needed)</span>
+                </label>
                 <input className="input-field" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} maxLength={100} />
                 <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginTop: 4, textAlign: 'right' }}>
                   {form.title.length}/100 chars (include #Shorts)
@@ -133,8 +239,19 @@ function PublishPageContent() {
               </div>
 
               <div>
-                <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Description</label>
-                <textarea className="input-field" rows={4} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} maxLength={5000} />
+                <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>
+                  Description
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: 6 }}>(auto-filled from AI metadata)</span>
+                </label>
+                <textarea className="input-field" rows={5} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} maxLength={5000} />
+              </div>
+
+              <div>
+                <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>
+                  Hashtags
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, marginLeft: 6 }}>(space-separated, added to description)</span>
+                </label>
+                <input className="input-field" value={form.hashtags} onChange={e => setForm(f => ({ ...f, hashtags: e.target.value }))} placeholder="#Shorts #viral #trending" />
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -174,37 +291,37 @@ function PublishPageContent() {
           )}
         </div>
 
-          {/* Publishing Queue */}
-          <div className="glass" style={{ padding: 24 }}>
-            <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>📋 Upload Queue</h2>
-            {queue.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: 36, marginBottom: 8 }}>📦</div>
-                <div style={{ fontSize: 13 }}>Queue is empty.</div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {queue.map(q => (
-                  <div key={q.id} style={{ padding: 12, borderRadius: 10, background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: 12 }}>
-                    <div style={{ fontWeight: 600, marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{q.title}</div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className={`badge ${q.publish_status === 'published' ? 'badge-success' : 'badge-warning'}`}>
-                        {q.publish_status}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                        {q.publish_status === 'published'
-                          ? `Published: ${q.published_at ? new Date(q.published_at).toLocaleDateString() : ''}`
-                          : `Scheduled: ${q.scheduled_at ? new Date(q.scheduled_at).toLocaleDateString() : ''}`
-                        }
-                      </span>
-                    </div>
+        {/* Publishing Queue */}
+        <div className="glass" style={{ padding: 24 }}>
+          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>📋 Upload Queue</h2>
+          {queue.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
+              <div style={{ fontSize: 36, marginBottom: 8 }}>📦</div>
+              <div style={{ fontSize: 13 }}>Queue is empty.</div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {queue.map(q => (
+                <div key={q.id} style={{ padding: 12, borderRadius: 10, background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: 12 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{q.title}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className={`badge ${q.publish_status === 'published' ? 'badge-success' : 'badge-warning'}`}>
+                      {q.publish_status}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                      {q.publish_status === 'published'
+                        ? `Published: ${q.published_at ? new Date(q.published_at).toLocaleDateString() : ''}`
+                        : `Scheduled: ${q.scheduled_at ? new Date(q.scheduled_at).toLocaleDateString() : ''}`
+                      }
+                    </span>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+    </div>
   );
 }
 
