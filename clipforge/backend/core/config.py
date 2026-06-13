@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     YOUTUBE_CLIENT_SECRET: str = ""
     YOUTUBE_REFRESH_TOKEN: str = ""
     YOUTUBE_TOKEN_FILE: str = "youtube_token.json"
+    YOUTUBE_OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/publish/oauth-callback"
 
     # Ollama (local AI)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
@@ -70,6 +71,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://127.0.0.1:3001",
         "http://127.0.0.1:3002",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
         "https://*.netlify.app"
     ]
 

@@ -9,6 +9,7 @@ import {
   getPublishQueue, 
   getAuthStatus, 
   getChannelInfo, 
+  submitOAuthCode,
   thumbnailUrl 
 } from '@/lib/api';
 
@@ -103,6 +104,7 @@ function PublishPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const clipParam = searchParams.get('clip');
+  const oauthSuccess = searchParams.get('oauth');
 
   const [clips, setClips] = useState<any[]>([]);
   const [selectedClip, setSelectedClip] = useState<any>(null);
@@ -129,8 +131,22 @@ function PublishPageContent() {
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
   const [thumbSrc, setThumbSrc] = useState<string>('');
+  
+  // OAuth manual code entry
+  const [oauthPasteUrl, setOAuthPasteUrl] = useState('');
+  const [submitAuthLoading, setSubmitAuthLoading] = useState(false);
 
   useEffect(() => {
+    // Handle OAuth callback redirect
+    if (oauthSuccess === 'success') {
+      setMsg('✅ YouTube account connected successfully! You can now publish videos.');
+      // Refresh auth status
+      getAuthStatus().then(setAuthInfo).catch(() => {});
+      // Clean up URL parameter
+      router.replace('/publish');
+      return;
+    }
+
     getAuthStatus().then(setAuthInfo).catch(() => {});
     listClips().then(data => {
       // Sort clips by date created / rating descending
@@ -232,6 +248,33 @@ function PublishPageContent() {
     setPublishing(false);
   };
 
+  const handleSubmitOAuthUrl = async () => {
+    const trimmedUrl = oauthPasteUrl.trim();
+    if (!trimmedUrl) {
+      setError('Please paste the authorization URL or code');
+      return;
+    }
+    
+    setSubmitAuthLoading(true);
+    setError('');
+    setMsg('');
+    
+    console.log('[OAuth] Submitting URL/code:', trimmedUrl);
+    console.log('[OAuth] Contains code=:', trimmedUrl.includes('code='));
+    
+    try {
+      await submitOAuthCode(trimmedUrl);
+      setMsg('✅ YouTube account connected successfully!');
+      setOAuthPasteUrl('');
+      // Refresh auth status
+      await getAuthStatus().then(setAuthInfo).catch(() => {});
+    } catch (e: any) {
+      console.error('[OAuth Error]', e);
+      setError(e.message || 'Failed to authenticate with YouTube. Make sure you pasted the complete URL with the code parameter.');
+    }
+    setSubmitAuthLoading(false);
+  };
+
   // Helper to get privacy details matching icon
   const getPrivacyDetails = () => {
     if (form.scheduleDate) {
@@ -276,6 +319,53 @@ function PublishPageContent() {
               </a>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Manual OAuth Code Entry for Desktop Apps */}
+      {authInfo && !authInfo.authenticated && (
+        <div className="glass" style={{ padding: 20, marginBottom: 28, borderColor: 'rgba(59,130,246,0.3)', background: 'rgba(59,130,246,0.05)' }}>
+          <h3 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)' }}>
+            💻 Or Paste Authorization Code
+          </h3>
+          <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
+            If you selected "Desktop application" in Google Cloud Console, paste the full redirect URL or authorization code below:
+          </p>
+          <textarea
+            placeholder="Paste the full URL (http://localhost:8080/?code=...) or just the authorization code"
+            value={oauthPasteUrl}
+            onChange={(e) => setOAuthPasteUrl(e.target.value)}
+            style={{
+              width: '100%',
+              minHeight: '80px',
+              padding: '10px 12px',
+              background: 'rgba(255,255,255,0.03)',
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              color: 'var(--text-primary)',
+              fontFamily: 'monospace',
+              fontSize: 12,
+              marginBottom: 12,
+              resize: 'vertical'
+            }}
+          />
+          <button
+            onClick={handleSubmitOAuthUrl}
+            disabled={submitAuthLoading || !oauthPasteUrl.trim()}
+            style={{
+              padding: '8px 16px',
+              background: submitAuthLoading ? 'rgba(59,130,246,0.5)' : 'var(--accent)',
+              color: '#fff',
+              border: 'none',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: submitAuthLoading || !oauthPasteUrl.trim() ? 'not-allowed' : 'pointer',
+              opacity: submitAuthLoading || !oauthPasteUrl.trim() ? 0.5 : 1
+            }}
+          >
+            {submitAuthLoading ? '⏳ Authenticating...' : '✓ Submit Authorization Code'}
+          </button>
         </div>
       )}
 

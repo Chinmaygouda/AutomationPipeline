@@ -100,7 +100,7 @@ def check_and_transcode_av1(video_path: Path) -> Path:
             temp_path = video_path.with_name(video_path.stem + "_h264.mp4")
             trans_cmd = [
                 "ffmpeg", "-y", "-i", str(video_path),
-                "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "17",
                 "-c:a", "copy",
                 str(temp_path)
             ]
@@ -233,33 +233,37 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                 # Cut raw clip
                 asyncio.run(cut_clip(video_file, raw_clip, clip.start, clip.end))
 
-                # Reframe to 9:16 — uses REFRAME_MODE from settings if not overridden
-                resolved_reframe_mode = reframe_mode if reframe_mode is not None else settings.REFRAME_MODE
-                template_path = _find_default_template()
-                asyncio.run(reframe_to_vertical(
-                    raw_clip, vertical_clip,
-                    mode=resolved_reframe_mode,
-                    template_path=template_path,
-                ))
-
-                # Generate ASS captions (styled) for this clip
+                # Generate ASS/SRT caption files first
                 clip_segments = get_segments_in_range(segments, clip.start, clip.end)
-                # Adjust timestamps relative to clip start
                 adjusted_segs = [
                     {**seg, "start": seg["start"] - clip.start, "end": seg["end"] - clip.start}
                     for seg in clip_segments
                 ]
                 resolved_style = caption_style if caption_style is not None else settings.DEFAULT_CAPTION_STYLE
+                
+                sub_file = None
+                use_ass = False
                 if adjusted_segs and resolved_style.lower() != "none":
                     try:
                         generate_ass(adjusted_segs, ass_file, style_mode=resolved_style)
-                        asyncio.run(burn_captions(vertical_clip, final_clip, ass_file, use_ass=True))
+                        sub_file = ass_file
+                        use_ass = True
                     except Exception as ass_err:
-                        print(f"[Pipeline] ASS burn failed ({ass_err}), falling back to SRT")
+                        print(f"[Pipeline] ASS generation failed ({ass_err}), falling back to SRT")
                         generate_srt(adjusted_segs, srt_file)
-                        asyncio.run(burn_captions(vertical_clip, final_clip, srt_file))
-                else:
-                    final_clip = vertical_clip
+                        sub_file = srt_file
+                        use_ass = False
+
+                # Reframe to 9:16 AND burn captions in a single pass — uses REFRAME_MODE from settings if not overridden
+                resolved_reframe_mode = reframe_mode if reframe_mode is not None else settings.REFRAME_MODE
+                template_path = _find_default_template()
+                asyncio.run(reframe_to_vertical(
+                    raw_clip, final_clip,
+                    mode=resolved_reframe_mode,
+                    template_path=template_path,
+                    srt_path=sub_file,
+                    use_ass=use_ass
+                ))
 
                 # Extract thumbnail
                 asyncio.run(extract_thumbnail(final_clip, thumb_file, time=1.0))
@@ -331,7 +335,7 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                 try:
                     if raw_clip.exists():
                         raw_clip.unlink()
-                    if final_clip != vertical_clip and final_clip.exists() and vertical_clip.exists():
+                    if vertical_clip.exists():
                         vertical_clip.unlink()
                     if ass_file.exists():
                         ass_file.unlink()

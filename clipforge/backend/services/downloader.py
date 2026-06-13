@@ -58,7 +58,7 @@ async def download_video(url: str, video_id: str, progress_callback=None) -> Pat
 
     cmd = [
         "yt-dlp",
-        "--format", "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[vcodec!*=av01]+bestaudio/best[vcodec!*=av01]/best",
+        "--format", "bestvideo[height<=2160][vcodec!=av01]+bestaudio/best[height<=2160][vcodec!=av01]/best",
         "--merge-output-format", "mp4",
         "--output", str(output_path),
         "--no-playlist",

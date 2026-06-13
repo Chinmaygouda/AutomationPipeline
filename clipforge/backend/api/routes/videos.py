@@ -33,28 +33,7 @@ async def process_youtube_url(
     if not yt_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL")
 
-    # Clean up existing processed records for this YouTube ID if they exist to allow reprocessing
-    from sqlalchemy import delete, update
-    from backend.models.models import Clip
-    import shutil
 
-    existing_videos_result = await db.execute(select(Video).where(Video.youtube_id == yt_id))
-    existing_videos = existing_videos_result.scalars().all()
-    for ev in existing_videos:
-        await db.execute(delete(Clip).where(Clip.video_id == ev.id))
-        # Issue 6 fix: remove output directory for this video from disk
-        video_output_dir = settings.OUTPUT_DIR / ev.id
-        if video_output_dir.exists():
-            try:
-                shutil.rmtree(video_output_dir)
-                print(f"[Reprocess] Removed output directory: {video_output_dir}")
-            except Exception as e:
-                print(f"[Reprocess] Failed to remove output directory {video_output_dir}: {e}")
-        await db.delete(ev)
-
-    # Issue 6 fix: delete ALL historical Job rows for this URL (not just active ones)
-    await db.execute(delete(Job).where(Job.source_url == url))
-    await db.commit()
 
     # Create job record
     job_id = str(uuid.uuid4())

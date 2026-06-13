@@ -276,6 +276,7 @@ def build_dynamic_crop_coords(
                     
                     if best_face:
                         bx_x, bx_y, bx_w, bx_h = best_face["box"]
+                        face_ratio = bx_h / h_f
                         
                         # Less aggressive zoom (keep it between 0.9 and 1.0)
                         zoom_scale = 0.9 + (face_ratio - 0.1) * (1.0 - 0.9) / (0.3 - 0.1)
@@ -369,6 +370,36 @@ def build_dynamic_crop_coords(
                 coords.append((cx_clamped, cy_clamped, smooth_w, smooth_h))
 
         cap.release()
+        
+        if coords:
+            # Lock crop dimensions (w, h) for the entire clip to prevent FFmpeg from dropping frames or freezing
+            import numpy as np
+            final_w = int(np.median([c[2] for c in coords]))
+            if final_w % 2 != 0:
+                final_w += 1
+            final_h = int(final_w * 16 / 9)
+            if final_h % 2 != 0:
+                final_h += 1
+            
+            # Ensure final_h does not exceed height
+            if final_h > height:
+                final_h = (height // 2) * 2
+                final_w = int(final_h * 9 / 16)
+                final_w = (final_w // 2) * 2
+
+            # Ensure final_w does not exceed width
+            if final_w > width:
+                final_w = (width // 2) * 2
+                final_h = int(final_w * 16 / 9)
+                final_h = (final_h // 2) * 2
+                
+            fixed_coords = []
+            for cx, cy, _, _ in coords:
+                cx_clamped = (int(max(0, min(width - final_w, cx))) // 2) * 2
+                cy_clamped = (int(max(0, min(height - final_h, cy))) // 2) * 2
+                fixed_coords.append((cx_clamped, cy_clamped, final_w, final_h))
+            coords = fixed_coords
+
         return (coords if coords else [(default_x, default_y, crop_w, crop_h)]), (frame_indices if coords else [0]), fps, total_frames
 
     except Exception as e:
@@ -446,9 +477,9 @@ async def cut_clip(input_path: Path, output_path: Path, start: float, end: float
         "-i", str(input_path),
         "-t", str(duration),
         "-c:v", "libx264",
-        "-c:a", "aac",
-        "-preset", "fast",
-        "-crf", "23",
+        "-c:a", "copy",
+        "-preset", "ultrafast",
+        "-crf", "17",
         str(output_path)
     ])
     if code != 0:
@@ -463,6 +494,8 @@ async def reframe_to_vertical(
     output_path: Path,
     mode: str = None,
     template_path: Path = None,
+    srt_path: Path = None,
+    use_ass: bool = False,
 ) -> Path:
     """
     Convert video to vertical 9:16 format (1080x1920) for Shorts/Reels/TikTok.
@@ -496,9 +529,21 @@ async def reframe_to_vertical(
             f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
             f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
         )
+        if srt_path:
+            sub_path_str = str(srt_path).replace("\\", "/")
+            if use_ass:
+                vf += f",ass={sub_path_str}"
+            else:
+                style = (
+                    "FontName=Arial,FontSize=16,Bold=1,"
+                    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                    "Outline=2,Shadow=1,Alignment=2,MarginV=60"
+                )
+                vf += f",subtitles={sub_path_str}:force_style='{style}'"
+
         code, _, err = await run_ffmpeg([
             "-i", str(input_path), "-vf", vf,
-            "-c:v", "libx264", "-c:a", "aac", "-preset", "fast", "-crf", "23",
+            "-c:v", "libx264", "-c:a", "aac", "-preset", "fast", "-crf", "18",
             str(output_path)
         ])
         if code != 0:
@@ -517,13 +562,25 @@ async def reframe_to_vertical(
                 f"[1:v]scale={target_w}:-2:force_original_aspect_ratio=decrease[fg];"
                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1"
             )
+            if srt_path:
+                sub_path_str = str(srt_path).replace("\\", "/")
+                if use_ass:
+                    vf_complex += f",ass={sub_path_str}"
+                else:
+                    style = (
+                        "FontName=Arial,FontSize=16,Bold=1,"
+                        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                        "Outline=2,Shadow=1,Alignment=2,MarginV=60"
+                    )
+                    vf_complex += f",subtitles={sub_path_str}:force_style='{style}'"
+
             code, _, err = await run_ffmpeg([
                 "-loop", "1", "-i", str(bg_path),
                 "-i", str(input_path),
                 "-filter_complex", vf_complex,
                 "-map", "1:a?",
                 "-c:v", "libx264", "-c:a", "aac",
-                "-preset", "fast", "-crf", "23",
+                "-preset", "fast", "-crf", "18",
                 "-shortest",
                 str(output_path)
             ])
@@ -557,11 +614,13 @@ async def reframe_to_vertical(
 
     # ── Case 5: Crop mode — Kalman dynamic face tracking + dynamic zoom ────────
     else:
-        crop_h = height
-        crop_w = int(height * 9 / 16)
+        crop_h = (height // 2) * 2
+        crop_w = int(crop_h * 9 / 16)
+        crop_w = (crop_w // 2) * 2
         if crop_w > width:
-            crop_w = width
-            crop_h = int(width * 16 / 9)
+            crop_w = (width // 2) * 2
+            crop_h = int(crop_w * 16 / 9)
+            crop_h = (crop_h // 2) * 2
 
         # Run Kalman face tracking + dynamic zoom across sampled frames
         cmd_file_path = None
@@ -593,7 +652,7 @@ async def reframe_to_vertical(
                 # Write to temp command file (x, y, w, h per frame for dynamic zoom+pan)
                 cmd_file_path = output_path.parent / f"{output_path.stem}_crop_cmd.txt"
                 with open(cmd_file_path, "w", encoding="utf-8") as f_cmd:
-                    for idx_frame, (cx, cy, cw, ch) in enumerate(all_coords):
+                     for idx_frame, (cx, cy, cw, ch) in enumerate(all_coords):
                         t = idx_frame / fps
                         f_cmd.write(f"{t:.4f} crop x {cx};\n")
                         f_cmd.write(f"{t:.4f} crop y {cy};\n")
@@ -608,7 +667,8 @@ async def reframe_to_vertical(
                     f"setsar=1,"
                     f"sendcmd=f='{cmd_path_str}',"
                     f"crop={init_w}:{init_h}:{init_x}:{init_y},"
-                    f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                    f"scale={target_w}:{target_h}:flags=lanczos:force_original_aspect_ratio=decrease,"
+                    f"unsharp=5:5:0.8:3:3:0.4,"
                     f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
                 )
             else:
@@ -618,13 +678,27 @@ async def reframe_to_vertical(
             print(f"[Reframe] Dynamic crop failed ({dyn_err}) — using static face detection")
             crop_x = await asyncio.to_thread(detect_best_crop_x, input_path, crop_w, width, height)
             crop_y = (height - crop_h) // 2
+            crop_x = (crop_x // 2) * 2
+            crop_y = (crop_y // 2) * 2
             vf = (
                 f"setsar=1,"
                 f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
-                f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                f"scale={target_w}:{target_h}:flags=lanczos:force_original_aspect_ratio=decrease,"
+                f"unsharp=5:5:0.8:3:3:0.4,"
                 f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
             )
 
+    if srt_path:
+        sub_path_str = str(srt_path).replace("\\", "/")
+        if use_ass:
+            vf += f",ass={sub_path_str}"
+        else:
+            style = (
+                "FontName=Arial,FontSize=16,Bold=1,"
+                "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                "Outline=2,Shadow=1,Alignment=2,MarginV=60"
+            )
+            vf += f",subtitles={sub_path_str}:force_style='{style}'"
 
     try:
         code, _, err = await run_ffmpeg([
@@ -633,7 +707,7 @@ async def reframe_to_vertical(
             "-c:v", "libx264",
             "-c:a", "aac",
             "-preset", "fast",
-            "-crf", "23",
+            "-crf", "18",
             str(output_path)
         ])
     finally:

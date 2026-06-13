@@ -27,7 +27,10 @@ class PublishRequest(BaseModel):
 
 
 class OAuthCallbackRequest(BaseModel):
-    code: str
+    # Either provide the raw authorization `code` or the full redirect URL
+    # that Google redirected to (e.g. "http://localhost:8080/?code=...&state=...").
+    code: str | None = None
+    redirect_url: str | None = None
 
 
 @router.get("/auth-status")
@@ -60,7 +63,7 @@ async def get_oauth_url_route():
         "web": {
             "client_id": settings.YOUTUBE_CLIENT_ID,
             "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": [f"http://localhost:8000/api/publish/oauth-callback"],
+            "redirect_uris": [settings.YOUTUBE_OAUTH_REDIRECT_URI],
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
         }
@@ -68,7 +71,7 @@ async def get_oauth_url_route():
     from google_auth_oauthlib.flow import Flow
     SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
     flow = Flow.from_client_config(client_config, scopes=SCOPES)
-    flow.redirect_uri = "http://localhost:8000/api/publish/oauth-callback"
+    flow.redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="consent", access_type="offline")
     return {"url": auth_url}
 
@@ -90,7 +93,7 @@ async def oauth_callback(request: Request):
         "web": {
             "client_id": settings.YOUTUBE_CLIENT_ID,
             "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": ["http://localhost:8000/api/publish/oauth-callback"],
+            "redirect_uris": [settings.YOUTUBE_OAUTH_REDIRECT_URI],
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
         }
@@ -98,15 +101,97 @@ async def oauth_callback(request: Request):
     from google_auth_oauthlib.flow import Flow
     SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
     flow = Flow.from_client_config(client_config, scopes=SCOPES)
-    flow.redirect_uri = "http://localhost:8000/api/publish/oauth-callback"
+    flow.redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
     flow.fetch_token(code=code)
     creds = flow.credentials
     token_file = Path(settings.YOUTUBE_TOKEN_FILE)
     token_file.write_text(creds.to_json())
     print(f"[OAuth] YouTube token saved to {token_file}")
-    # Redirect user back to frontend settings page
+    # Redirect user back to frontend publish page
     frontend_origin = settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "http://localhost:3000"
-    return RedirectResponse(url=f"{frontend_origin}/settings?oauth=success")
+    return RedirectResponse(url=f"{frontend_origin}/publish?oauth=success")
+
+
+@router.post("/oauth-callback")
+async def oauth_callback_post(body: OAuthCallbackRequest):
+    """
+    Accept POSTed JSON containing either `code` or a full `redirect_url` (paste from browser).
+    Exchanges the authorization code for tokens and saves them to `youtube_token.json`.
+    """
+    print(f"[OAuth] Received request body: code={body.code}, redirect_url={body.redirect_url}")
+    
+    # Extract code from either the code field or a full redirect URL
+    code = None
+    redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
+    redirect_uris_to_try = [redirect_uri]  # Will be expanded below
+    
+    if body.redirect_url:
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(body.redirect_url)
+        qs = parse_qs(parsed.query)
+        code = qs.get("code", [None])[0]
+        
+        # Build redirect_uri from the pasted URL, but try multiple formats
+        # because Google might have registered it with or without trailing slash
+        base_uri = f"{parsed.scheme}://{parsed.netloc}"
+        path_uri = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.path and parsed.path != "/" else base_uri
+        
+        print(f"[OAuth] Detected pasted URL base: {base_uri}")
+        print(f"[OAuth] Path from URL: {parsed.path}")
+        
+        # Try the path version first, then fall back to base
+        redirect_uris_to_try = [path_uri, base_uri]
+        redirect_uri = path_uri  # Default to use
+        print(f"[OAuth] Will try redirect_uris in order: {redirect_uris_to_try}")
+    elif body.code:
+        code = body.code
+        print(f"[OAuth] Using configured redirect_uri: {redirect_uri}")
+
+    if not code:
+        print(f"[OAuth] Error: code is None, redirect_url={body.redirect_url}")
+        raise HTTPException(status_code=400, detail="Missing OAuth code or redirect_url in request body")
+
+    if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
+        raise HTTPException(status_code=400, detail="YouTube API credentials not configured in .env")
+
+    from google_auth_oauthlib.flow import Flow
+    SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
+    
+    # Try to exchange token with each redirect_uri variant
+    last_error = None
+    for attempt_redirect_uri in redirect_uris_to_try:
+        try:
+            client_config = {
+                "web": {
+                    "client_id": settings.YOUTUBE_CLIENT_ID,
+                    "client_secret": settings.YOUTUBE_CLIENT_SECRET,
+                    "redirect_uris": [attempt_redirect_uri],
+                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                }
+            }
+            flow = Flow.from_client_config(client_config, scopes=SCOPES)
+            flow.redirect_uri = attempt_redirect_uri
+            
+            # Exchange code for token
+            print(f"[OAuth] Attempting token exchange with redirect_uri: {attempt_redirect_uri}")
+            flow.fetch_token(code=code)
+            creds = flow.credentials
+            token_file = Path(settings.YOUTUBE_TOKEN_FILE)
+            token_file.write_text(creds.to_json())
+            print(f"[OAuth] ✅ YouTube token saved successfully with redirect_uri: {attempt_redirect_uri}")
+            return {"authenticated": True}
+        except Exception as e:
+            last_error = str(e)
+            print(f"[OAuth] ⚠️ Failed with redirect_uri '{attempt_redirect_uri}': {last_error}")
+            # Continue to next redirect_uri variant
+    
+    # All attempts failed
+    print(f"[OAuth Error] Token exchange failed with all redirect_uri variants")
+    raise HTTPException(
+        status_code=400, 
+        detail=f"OAuth token exchange failed: {last_error}. Ensure: (1) Code is fresh (not expired from retries), (2) Redirect URI in Google Cloud OAuth settings matches '{redirect_uris_to_try[0]}' or '{redirect_uris_to_try[-1] if len(redirect_uris_to_try) > 1 else 'configured'}'."
+    )
 
 
 @router.post("/publish-now")
