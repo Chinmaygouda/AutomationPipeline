@@ -27,52 +27,67 @@ async def list_clips(
     """List generated clips, optionally filtered by video and date range.
     JOINs with the Video table to include source_title and source_url.
     """
-    query = (
-        select(Clip, Video.title.label("source_title"), Video.youtube_url.label("source_url"))
-        .outerjoin(Video, Clip.video_id == Video.id)
-        .order_by(desc(Clip.created_at))
-    )
-    if video_id:
-        query = query.where(Clip.video_id == video_id)
+    try:
+        query = select(Clip).order_by(desc(Clip.created_at))
+        
+        if video_id:
+            query = query.where(Clip.video_id == video_id)
 
-    if from_date:
-        try:
-            start = datetime.fromisoformat(from_date)
-            query = query.where(Clip.created_at >= start)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="from_date must be ISO format YYYY-MM-DD or full timestamp")
+        if from_date:
+            try:
+                start = datetime.fromisoformat(from_date)
+                query = query.where(Clip.created_at >= start)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="from_date must be ISO format YYYY-MM-DD or full timestamp")
 
-    if to_date:
-        try:
-            end = datetime.fromisoformat(to_date)
-            query = query.where(Clip.created_at <= end)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="to_date must be ISO format YYYY-MM-DD or full timestamp")
+        if to_date:
+            try:
+                end = datetime.fromisoformat(to_date)
+                query = query.where(Clip.created_at <= end)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="to_date must be ISO format YYYY-MM-DD or full timestamp")
 
-    result = await db.execute(query.limit(100))
-    rows = result.all()  # each row is (Clip, source_title, source_url)
-
-    return [
-        {
-            "id": c.id,
-            "video_id": c.video_id,
-            "title": c.title,
-            "description": c.description,
-            "duration": c.duration,
-            "score": c.score,
-            "start_time": c.start_time,
-            "end_time": c.end_time,
-            "thumbnail_path": c.thumbnail_path,
-            "output_path": c.output_path,
-            "publish_status": c.publish_status,
-            "youtube_short_id": c.youtube_short_id,
-            "created_at": c.created_at.isoformat() if c.created_at else None,
-            # ── source video info ──────────────────────────────────────
-            "source_title": source_title,
-            "source_url": source_url,
-        }
-        for c, source_title, source_url in rows
-    ]
+        result = await db.execute(query.limit(100))
+        clips = result.scalars().all()
+        
+        # Get source video info for each clip
+        response = []
+        for clip in clips:
+            try:
+                # Fetch video info separately
+                video_result = await db.execute(select(Video).where(Video.id == clip.video_id))
+                video = video_result.scalar_one_or_none()
+                
+                # Handle datetime and other fields safely
+                item = {
+                    "id": clip.id,
+                    "video_id": clip.video_id,
+                    "title": clip.title or "Untitled",
+                    "description": clip.description,
+                    "duration": float(clip.duration) if clip.duration else 0,
+                    "score": float(clip.score) if clip.score else 0,
+                    "start_time": float(clip.start_time) if clip.start_time else 0,
+                    "end_time": float(clip.end_time) if clip.end_time else 0,
+                    "thumbnail_path": clip.thumbnail_path,
+                    "output_path": clip.output_path,
+                    "publish_status": clip.publish_status or "draft",
+                    "youtube_short_id": clip.youtube_short_id,
+                    "created_at": clip.created_at.isoformat() if clip.created_at else None,
+                    # ── source video info ──────────────────────────────────────
+                    "source_title": video.title if video else None,
+                    "source_url": video.youtube_url if video else None,
+                    # ── caption info ───────────────────────────────────────────
+                    "caption": clip.caption,
+                }
+                response.append(item)
+            except Exception as e:
+                print(f"Error processing clip {clip.id}: {e}")
+                continue
+        
+        return response
+    except Exception as e:
+        print(f"Error in list_clips: {e}")
+        raise HTTPException(status_code=500, detail=f"Error listing clips: {str(e)}")
 
 
 @router.get("/{clip_id}")

@@ -72,6 +72,12 @@ class Clip(Base):
     metadata_status: Mapped[str] = mapped_column(String(50), default="pending")
     # "pending" = not yet generated, "ready" = generated, awaiting review,
     # "approved" = user clicked Publish
+    
+    # ── Feature 3: Caption Overlay ─────────────────────────────────────────
+    caption: Mapped[str | None] = mapped_column(String(500), nullable=True)        # Assigned caption text
+    caption_style: Mapped[str | None] = mapped_column(String(100), default="top")  # Position: "top" or "bottom"
+    caption_font_size: Mapped[int] = mapped_column(Integer, default=24)            # Font size in pixels
+    caption_duration: Mapped[float | None] = mapped_column(Float, nullable=True)   # Duration to show caption (None = full video)
 
     # ── Feature 2: PostUpload Optimization ─────────────────────────────────
     analytics_views: Mapped[int] = mapped_column(Integer, default=0)

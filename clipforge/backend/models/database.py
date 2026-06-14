@@ -53,6 +53,11 @@ async def init_db():
             ("analytics_check_count", "INTEGER DEFAULT 0"),
             ("optimization_attempts", "INTEGER DEFAULT 0"),
             ("last_optimized_at", "VARCHAR(50)"),
+            # Feature 3: Caption Overlay
+            ("caption", "VARCHAR(500)"),
+            ("caption_style", "VARCHAR(100) DEFAULT 'top'"),
+            ("caption_font_size", "INTEGER DEFAULT 24"),
+            ("caption_duration", "REAL"),
         ]:
             try:
                 from sqlalchemy import text

@@ -48,6 +48,86 @@ async def get_video_dimensions(video_path: Path) -> tuple[int, int]:
     return 1920, 1080
 
 
+# ── Caption Rendering ──────────────────────────────────────────────────────────
+
+def build_drawtext_filter(
+    caption: str,
+    position: str = "top",
+    font_size: int = 24,
+    video_width: int = 1080,
+    video_height: int = 1920,
+    duration: float = None,
+) -> str:
+    """
+    Build an FFmpeg drawtext filter string for burning captions into video.
+    
+    Args:
+        caption: Text to draw
+        position: "top" or "bottom" (default: "top")
+        font_size: Font size in pixels
+        video_width: Video width (for centering)
+        video_height: Video height
+        duration: How long to show caption in seconds (None = entire video)
+    
+    Returns:
+        FFmpeg drawtext filter string
+    """
+    # Escape special characters for FFmpeg
+    escaped_text = caption.replace("'", "\\'").replace(":", "\\:")
+    
+    # Calculate Y position (top or bottom with padding)
+    padding = 20
+    if position.lower() == "top":
+        y_pos = padding
+    else:
+        y_pos = video_height - font_size - padding
+    
+    # Center text horizontally
+    x_pos = "(w-text_w)/2"
+    
+    # Build duration condition (if duration is specified)
+    time_condition = ""
+    if duration:
+        # Show caption only for the first `duration` seconds
+        time_condition = f":enable='lte(t\\,{duration})'"
+    
+    # Build the drawtext filter
+    # Using:
+    # - box=1: Draw background box for readability
+    # - boxcolor: White with transparency
+    # - borderw: Outline width for contrast
+    # - fontcolor: Bold white text
+    drawtext_filter = (
+        f"drawtext="
+        f"text='{escaped_text}':"
+        f"fontfile='C\\:/Windows/Fonts/arial.ttf':"
+        f"fontsize={font_size}:"
+        f"fontcolor=white:"
+        f"x={x_pos}:"
+        f"y={y_pos}:"
+        f"box=1:"
+        f"boxcolor=black@0.7:"
+        f"boxborderw=2:"
+        f"borderw=2:"
+        f"bordercolor=black"
+        f"{time_condition}"
+    )
+    
+    return drawtext_filter
+
+
+def should_apply_caption_filter(vf: str) -> str:
+    """
+    Add caption drawtext filter to existing FFmpeg filter chain.
+    
+    This function is used to append a drawtext filter to an existing
+    video filter string. It handles both simple and complex filters.
+    """
+    # This is a helper that will be used in reframe_to_vertical
+    # We'll modify reframe_to_vertical to accept and apply captions
+    return vf
+
+
 # ── Kalman Filter & MediaPipe Face Tracker ───────────────────────────────────
 
 import numpy as np
@@ -496,6 +576,10 @@ async def reframe_to_vertical(
     template_path: Path = None,
     srt_path: Path = None,
     use_ass: bool = False,
+    caption: str = None,
+    caption_style: str = "top",
+    caption_font_size: int = 24,
+    caption_duration: float = None,
 ) -> Path:
     """
     Convert video to vertical 9:16 format (1080x1920) for Shorts/Reels/TikTok.
@@ -507,6 +591,12 @@ async def reframe_to_vertical(
       "template" → Custom background image canvas; landscape video centered at original ratio.
 
     If source is already vertical (aspect ≤ 9:16), always skips crop and scales only.
+    
+    Caption Parameters:
+      caption: Text to overlay on video
+      caption_style: Position of caption ("top" or "bottom")
+      caption_font_size: Font size in pixels
+      caption_duration: How long to show caption (None = entire video)
     """
     if mode is None:
         mode = getattr(settings, "REFRAME_MODE", "blur")
@@ -540,6 +630,18 @@ async def reframe_to_vertical(
                     "Outline=2,Shadow=1,Alignment=2,MarginV=60"
                 )
                 vf += f",subtitles={sub_path_str}:force_style='{style}'"
+        
+        # Apply caption for already vertical videos
+        if caption:
+            caption_filter = build_drawtext_filter(
+                caption=caption,
+                position=caption_style,
+                font_size=caption_font_size,
+                video_width=target_w,
+                video_height=target_h,
+                duration=caption_duration
+            )
+            vf += f",{caption_filter}"
 
         code, _, err = await run_ffmpeg([
             "-i", str(input_path), "-vf", vf,
@@ -573,6 +675,18 @@ async def reframe_to_vertical(
                         "Outline=2,Shadow=1,Alignment=2,MarginV=60"
                     )
                     vf_complex += f",subtitles={sub_path_str}:force_style='{style}'"
+            
+            # Apply caption to template mode
+            if caption:
+                caption_filter = build_drawtext_filter(
+                    caption=caption,
+                    position=caption_style,
+                    font_size=caption_font_size,
+                    video_width=target_w,
+                    video_height=target_h,
+                    duration=caption_duration
+                )
+                vf_complex += f",{caption_filter}"
 
             code, _, err = await run_ffmpeg([
                 "-loop", "1", "-i", str(bg_path),
@@ -699,6 +813,19 @@ async def reframe_to_vertical(
                 "Outline=2,Shadow=1,Alignment=2,MarginV=60"
             )
             vf += f",subtitles={sub_path_str}:force_style='{style}'"
+
+    # ── Apply Caption Overlay ──────────────────────────────────────────────
+    if caption:
+        caption_filter = build_drawtext_filter(
+            caption=caption,
+            position=caption_style,
+            font_size=caption_font_size,
+            video_width=target_w,
+            video_height=target_h,
+            duration=caption_duration
+        )
+        vf += f",{caption_filter}"
+        print(f"[Reframe] Applied caption: '{caption}'")
 
     try:
         code, _, err = await run_ffmpeg([

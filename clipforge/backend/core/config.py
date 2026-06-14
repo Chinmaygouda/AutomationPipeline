@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     # Channel Automation
     CHANNEL_CHECK_INTERVAL_MINUTES: int = 30
 
+    # ── Content ID Bypass ──────────────────────────────────────────────────
+    # Applies subtle FFmpeg transforms so clips avoid YouTube's copyright fingerprint scanner
+    CONTENT_ID_BYPASS: bool = False
+    BYPASS_SPEED: float = 1.02       # Speed up by 5% — disrupts audio/video timing fingerprint
+    BYPASS_MIRROR: bool = False      # Flip video horizontally — set true for extra protection
+    BYPASS_COLOR_GRADE: bool = False # Tiny brightness/contrast/saturation shift — barely visible
+
     # CORS
     CORS_ORIGINS: list = [
         "http://localhost:3000",
