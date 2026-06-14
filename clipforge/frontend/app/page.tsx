@@ -199,6 +199,7 @@ export default function DashboardPage() {
   const [pendingUrl, setPendingUrl] = useState('');
   const [captionStyle, setCaptionStyle] = useState('dynamic');
   const [reframeMode, setReframeMode] = useState('blur');
+  const [burnCaptions, setBurnCaptions] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -307,6 +308,7 @@ export default function DashboardPage() {
     setCustomClips('');
     setCaptionStyle('dynamic');
     setReframeMode('blur');
+    setBurnCaptions(false);
     setShowModal(true);
   };
 
@@ -319,6 +321,7 @@ export default function DashboardPage() {
     setCustomClips('');
     setCaptionStyle('dynamic');
     setReframeMode('blur');
+    setBurnCaptions(false);
     setShowModal(true);
   };
 
@@ -329,11 +332,11 @@ export default function DashboardPage() {
     setLoading(true); setError('');
     try {
       if (pendingUrl) {
-        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode);
+        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode, burnCaptions);
         if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       } else if (pendingFile) {
-        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode);
+        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode, burnCaptions);
         if (res.job_id) { setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       }
@@ -814,7 +817,55 @@ export default function DashboardPage() {
               </div>
             </div>
 
-
+            {/* Burn Captions Toggle */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                🔥 Burn Captions
+              </label>
+              <button
+                type="button"
+                onClick={() => setBurnCaptions(!burnCaptions)}
+                style={{
+                  width: '100%',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: burnCaptions ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
+                  background: burnCaptions ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
+                  color: burnCaptions ? '#818cf8' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  boxShadow: burnCaptions ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
+                }}
+                onMouseEnter={e => {
+                  if (!burnCaptions) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (!burnCaptions) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                  }
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>
+                      {burnCaptions ? '✅ Enabled' : '⚫ Disabled'}
+                    </div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
+                      {burnCaptions ? 'Captions will be burned into video' : 'Captions will only show in metadata'}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 16 }}>
+                    {burnCaptions ? '🔥' : '❄️'}
+                  </div>
+                </div>
+              </button>
+            </div>
 
             {/* Default callout */}
             {numClips === '' && customClips === '' && (

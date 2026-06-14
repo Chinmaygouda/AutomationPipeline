@@ -67,16 +67,16 @@ def create_video_record(video_id: str, title: str, youtube_url: str, youtube_id:
 
 def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end: float,
                       duration: float, score: float, output_path: str, thumbnail_path: str,
-                      transcript_segment: str):
+                      transcript_segment: str, caption: str = None):
     """Save a generated Clip record synchronously."""
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
         """INSERT INTO clips (id, video_id, title, start_time, end_time, duration, score,
-           output_path, thumbnail_path, transcript_segment, publish_status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)""",
+           output_path, thumbnail_path, transcript_segment, caption, publish_status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)""",
         (clip_id, video_id, title, start, end, duration, score,
-         output_path, thumbnail_path, transcript_segment, datetime.utcnow().isoformat())
+         output_path, thumbnail_path, transcript_segment, caption, datetime.utcnow().isoformat())
     )
     conn.commit()
     conn.close()

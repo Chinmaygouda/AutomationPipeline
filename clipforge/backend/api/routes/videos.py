@@ -23,6 +23,7 @@ async def process_youtube_url(
     num_clips: int | None = Form(None),
     caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
+    burn_captions: bool = Form(False),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
@@ -50,7 +51,7 @@ async def process_youtube_url(
 
     # Dispatch Celery task
     task = process_video_task.apply_async(
-        kwargs={"youtube_url": url, "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode},
+        kwargs={"youtube_url": url, "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode, "burn_captions": burn_captions},
         task_id=job_id
     )
     job.celery_task_id = task.id
@@ -65,6 +66,7 @@ async def upload_video_file(
     num_clips: int | None = Form(None),
     caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
+    burn_captions: bool = Form(False),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
@@ -97,7 +99,7 @@ async def upload_video_file(
 
     # Dispatch
     task = process_video_task.apply_async(
-        kwargs={"local_path": str(file_path), "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode},
+        kwargs={"local_path": str(file_path), "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode, "burn_captions": burn_captions},
         task_id=job_id
     )
     job.celery_task_id = task.id

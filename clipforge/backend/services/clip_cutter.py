@@ -438,10 +438,8 @@ def build_dynamic_crop_coords(
                     kf.update(raw_x, raw_y)
                 else:
                     # Priority 4: Default Center Crop Fallback
-                    orig_R = kf.R.copy()
-                    kf.R = orig_R * 10.0
-                    kf.update(default_x, default_y)
-                    kf.R = orig_R
+                    # Let the filter coast instead of snapping back to center on every missed detection.
+                    pass
 
                 # Fetch and clamp position
                 cx, cy = kf.position
@@ -474,11 +472,29 @@ def build_dynamic_crop_coords(
                 final_h = (final_h // 2) * 2
                 
             fixed_coords = []
+            prev_x, prev_y = None, None
             for cx, cy, _, _ in coords:
                 cx_clamped = (int(max(0, min(width - final_w, cx))) // 2) * 2
                 cy_clamped = (int(max(0, min(height - final_h, cy))) // 2) * 2
+                if prev_x is not None:
+                    cx_clamped = int(prev_x + max(-24, min(24, cx_clamped - prev_x)))
+                    cy_clamped = int(prev_y + max(-16, min(16, cy_clamped - prev_y)))
                 fixed_coords.append((cx_clamped, cy_clamped, final_w, final_h))
-            coords = fixed_coords
+                prev_x, prev_y = cx_clamped, cy_clamped
+
+            # Extra temporal smoothing on the final crop path
+            smoothed_coords = []
+            prev_x, prev_y = None, None
+            for cx, cy, cw, ch in fixed_coords:
+                if prev_x is None:
+                    smoothed_coords.append((cx, cy, cw, ch))
+                else:
+                    smooth_x = int(prev_x + (cx - prev_x) * 0.25)
+                    smooth_y = int(prev_y + (cy - prev_y) * 0.25)
+                    smoothed_coords.append((smooth_x, smooth_y, cw, ch))
+                prev_x, prev_y = smoothed_coords[-1][0], smoothed_coords[-1][1]
+
+            coords = smoothed_coords
 
         return (coords if coords else [(default_x, default_y, crop_w, crop_h)]), (frame_indices if coords else [0]), fps, total_frames
 

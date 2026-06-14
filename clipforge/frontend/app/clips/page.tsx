@@ -117,6 +117,16 @@ function PreviewModal({ clip, onClose }: { clip: any; onClose: () => void }) {
             <span className={`badge ${STATUS_COLORS[clip.publish_status] || 'badge-muted'}`}>{clip.publish_status}</span>
           </div>
 
+          {/* Caption */}
+          {clip.caption && (
+            <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 }}>
+              <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}>📝 CAPTION</div>
+              <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.8)', lineHeight: 1.6, wordBreak: 'break-word', fontWeight: 500 }}>
+                "{clip.caption}"
+              </div>
+            </div>
+          )}
+
           {/* Source */}
           {clip.source_title && (
             <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 }}>

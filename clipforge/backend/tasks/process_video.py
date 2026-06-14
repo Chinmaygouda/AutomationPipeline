@@ -116,9 +116,10 @@ def check_and_transcode_av1(video_path: Path) -> Path:
 @celery_app.task(bind=True, name="process_video")
 def process_video_task(self, youtube_url: str = None, local_path: str = None,
                        job_id: str = None, auto_publish: bool = False, channel_id: str = None,
-                       num_clips: int = None, caption_style: str = None, reframe_mode: str = None):
+                       num_clips: int = None, caption_style: str = None, reframe_mode: str = None,
+                       burn_captions: bool = False, **kwargs):
     """
-    Full pipeline: Download → Transcribe → Score → Cut → Reframe → Caption
+    Full pipeline: Download → Transcribe → Score → Cut → Reframe → Caption → Burn (optional)
     """
     from backend.services.downloader import (
         get_video_info, download_video, extract_youtube_id
@@ -268,6 +269,39 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                 # Extract thumbnail
                 asyncio.run(extract_thumbnail(final_clip, thumb_file, time=1.0))
 
+                # Generate unique caption for the clip
+                caption_text = None
+                try:
+                    from backend.services.captions_manager import get_caption_for_clip
+                    caption_text = asyncio.run(get_caption_for_clip(
+                        title=clip.title,
+                        description=clip.text[:200] if clip.text else None,
+                        transcript=clip.text[:500] if clip.text else None,
+                    ))
+                except Exception as cap_err:
+                    print(f"[Pipeline] Caption generation failed for clip {clip_id}: {cap_err}")
+                    caption_text = None
+
+                # Burn captions into video if enabled
+                output_video_path = str(final_clip)
+                if burn_captions and caption_text:
+                    try:
+                        print(f"[Pipeline] Burning caption for clip {clip_id}: style={caption_style}, text={caption_text[:80]}")
+                        from backend.services.caption_burner import burn_caption_to_video
+                        burned_clip = clip_dir / "final_burned.mp4"
+                        output_video_path = asyncio.run(burn_caption_to_video(
+                            input_path=str(final_clip),
+                            output_path=str(burned_clip),
+                            caption=caption_text,
+                            style=resolved_style if 'resolved_style' in locals() else "modern_pop",
+                            position=caption_style if caption_style in {"top", "bottom", "center"} else "bottom",
+                            enable_burning=True
+                        ))
+                        print(f"[Pipeline] Caption burned successfully: {output_video_path}")
+                    except Exception as burn_err:
+                        print(f"[Pipeline] Caption burning failed for clip {clip_id}: {burn_err}. Using original video.")
+                        output_video_path = str(final_clip)
+
                 save_clip_record(
                     clip_id=clip_id,
                     video_id=video_id,
@@ -276,9 +310,10 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                     end=clip.end,
                     duration=clip.duration,
                     score=clip.score,
-                    output_path=str(final_clip),
+                    output_path=output_video_path,
                     thumbnail_path=str(thumb_file),
                     transcript_segment=clip.text[:500],
+                    caption=caption_text,
                 )
                 clips_saved += 1
 
