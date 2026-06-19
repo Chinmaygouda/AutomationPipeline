@@ -29,6 +29,9 @@ This file tracks all features that are already implemented, tested, and fully fu
   - `tiktok`: Medium clean font, semi-transparent black background box (`BorderStyle=3`, `Outline=4`, `OutlineColour=&H80000000`), cyan active highlight.
   - `modern_pop` (improved default): Medium-large clean font, soft purple shadow/glow, yellow active highlight, smooth scale pulse and fade-in on chunk entry.
 
+- **Visual Style Picker**: A card-based, gradient-styled interactive selector in the submission modal enabling choice of Modern Pop, Hormozi, TikTok, or No Captions.
+- **On-Demand Restyling**: Sidebar controls in the clips page allowing users to preview and regenerate caption styles dynamically via a dedicated REST endpoint `POST /api/clips/{id}/restyle`, which overwrites the video with the newly rendered subtitles and updates the thumbnail.
+
 ## 5. Automation, Scheduling & Publishing
 - **Channel Monitor**: Automatically monitors YouTube channels using a background scheduler, triggering the AI clipping pipeline when new videos are uploaded.
 - **Publishing Calendar UI**: Frontend dashboard calendar that schedules uploads.

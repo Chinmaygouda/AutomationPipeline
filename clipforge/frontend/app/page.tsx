@@ -307,7 +307,7 @@ export default function DashboardPage() {
     setPendingFile(null);
     setNumClips('');
     setCustomClips('');
-    setCaptionStyle('dynamic');
+    setCaptionStyle('modern_pop');
     setReframeMode('blur');
     setBurnCaptions(false);
     setHookTitle(true);
@@ -321,7 +321,7 @@ export default function DashboardPage() {
     setPendingUrl('');
     setNumClips('');
     setCustomClips('');
-    setCaptionStyle('dynamic');
+    setCaptionStyle('modern_pop');
     setReframeMode('blur');
     setBurnCaptions(false);
     setHookTitle(true);
@@ -732,15 +732,35 @@ export default function DashboardPage() {
 
             {/* Caption Style Selector */}
             <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                Caption Style
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                🎨 Caption Style
               </label>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 {[
-                  { key: 'dynamic', label: '✨ Modern Pop', desc: 'Lumina Synth anim' },
-                  { key: 'impact', label: '💥 Bold Impact', desc: 'Uppercase yellow' },
-                  { key: 'minimal', label: '📝 Minimalist', desc: 'Clean small text' },
-                  { key: 'none', label: '🚫 No Captions', desc: 'Raw vertical output' },
+                  {
+                    key: 'modern_pop',
+                    label: '✨ Modern Pop',
+                    desc: 'Purple glow · karaoke highlight',
+                    gradient: 'linear-gradient(135deg,#6366f1,#8b5cf6)',
+                  },
+                  {
+                    key: 'hormozi',
+                    label: '💥 Bold Hormozi',
+                    desc: 'Uppercase · thick outline · yellow',
+                    gradient: 'linear-gradient(135deg,#f59e0b,#ef4444)',
+                  },
+                  {
+                    key: 'tiktok',
+                    label: '📝 TikTok Box',
+                    desc: 'Dark bg box · cyan highlight',
+                    gradient: 'linear-gradient(135deg,#06b6d4,#3b82f6)',
+                  },
+                  {
+                    key: 'none',
+                    label: '🚫 No Captions',
+                    desc: 'Raw vertical output',
+                    gradient: 'linear-gradient(135deg,#374151,#1f2937)',
+                  },
                 ].map(opt => (
                   <button
                     key={opt.key}
@@ -749,30 +769,34 @@ export default function DashboardPage() {
                     style={{
                       padding: '12px 14px',
                       borderRadius: 12,
-                      border: captionStyle === opt.key ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
-                      background: captionStyle === opt.key ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
-                      color: captionStyle === opt.key ? '#818cf8' : 'var(--text-secondary)',
+                      border: captionStyle === opt.key ? '2px solid transparent' : '1px solid rgba(255,255,255,0.08)',
+                      background: captionStyle === opt.key
+                        ? `${opt.gradient.replace('linear-gradient', 'linear-gradient').replace(')', ',0.25)').replace('135deg,', '135deg,rgba(0,0,0,0.1) 0%,')}`
+                        : 'rgba(255,255,255,0.03)',
+                      backgroundImage: captionStyle === opt.key ? opt.gradient : 'none',
+                      backgroundClip: captionStyle === opt.key ? 'padding-box' : 'initial',
+                      boxShadow: captionStyle === opt.key ? `0 0 0 2px ${opt.gradient.includes('6366f1') ? '#6366f1' : opt.gradient.includes('f59e0b') ? '#f59e0b' : opt.gradient.includes('06b6d4') ? '#06b6d4' : '#374151'}` : 'none',
+                      color: '#fff',
                       cursor: 'pointer',
-                      transition: 'all 0.15s',
+                      transition: 'all 0.2s',
                       textAlign: 'left',
                       fontFamily: 'inherit',
-                      boxShadow: captionStyle === opt.key ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
-                    }}
-                    onMouseEnter={e => {
-                      if (captionStyle !== opt.key) {
-                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
-                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
-                      }
-                    }}
-                    onMouseLeave={e => {
-                      if (captionStyle !== opt.key) {
-                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                      }
+                      position: 'relative',
+                      overflow: 'hidden',
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>{opt.label}</div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>{opt.desc}</div>
+                    {captionStyle === opt.key && (
+                      <div style={{
+                        position: 'absolute', inset: 0,
+                        background: opt.gradient,
+                        opacity: 0.15,
+                        zIndex: 0,
+                      }} />
+                    )}
+                    <div style={{ position: 'relative', zIndex: 1 }}>
+                      <div style={{ fontWeight: 700, fontSize: 13, color: captionStyle === opt.key ? '#fff' : 'var(--text-secondary)' }}>{opt.label}</div>
+                      <div style={{ fontSize: 10, opacity: 0.65, marginTop: 3, color: captionStyle === opt.key ? 'rgba(255,255,255,0.85)' : 'var(--text-muted)' }}>{opt.desc}</div>
+                    </div>
                   </button>
                 ))}
               </div>

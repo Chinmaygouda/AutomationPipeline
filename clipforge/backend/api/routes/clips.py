@@ -17,6 +17,10 @@ class UpdateClipRequest(BaseModel):
     description: str | None = None
 
 
+class RestyleRequest(BaseModel):
+    caption_style: str
+
+
 @router.get("/")
 async def list_clips(
     video_id: str | None = None,
@@ -150,6 +154,79 @@ async def get_thumbnail(clip_id: str, db: AsyncSession = Depends(get_db)):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Thumbnail not found on disk")
     return FileResponse(str(path), media_type="image/jpeg")
+
+
+# ── Restyle Endpoint ────────────────────────────────────────────────────────
+
+@router.post("/{clip_id}/restyle")
+async def restyle_clip(clip_id: str, body: RestyleRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Re-burn captions onto a clip using a new style preset.
+    Re-generates the ASS subtitle file from the stored transcript segments
+    and produces a new final.mp4 in the same output directory.
+    """
+    import json as _json
+    import asyncio
+    import sqlite3
+    from backend.core.config import settings
+
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if not clip.output_path or not Path(clip.output_path).exists():
+        raise HTTPException(status_code=400, detail="Clip video file not found on disk")
+
+    style = body.caption_style.strip().lower()
+    if style not in {"modern_pop", "dynamic", "hormozi", "tiktok", "minimal", "impact", "none"}:
+        raise HTTPException(status_code=400, detail=f"Unknown caption style: {style}")
+
+    output_path = Path(clip.output_path)
+    clip_dir = output_path.parent
+
+    # ── Build segments from stored transcript text ────────────────────────────
+    raw_text = clip.transcript_segment or ""
+    # Try to parse as JSON list (some pipelines store as JSON)
+    try:
+        segs = _json.loads(raw_text)
+        if not isinstance(segs, list):
+            raise ValueError("not a list")
+    except Exception:
+        # Fallback: treat entire text as a single segment
+        duration = float(clip.end_time - clip.start_time) if clip.end_time and clip.start_time else 10.0
+        segs = [{"start": 0.0, "end": duration, "text": raw_text, "words": []}]
+
+    if style == "none" or not segs:
+        return {"message": "No captions — style set to none; no re-render performed"}
+
+    try:
+        from backend.services.clip_cutter import generate_ass, burn_captions, extract_thumbnail
+
+        # Generate new ASS file
+        ass_file = clip_dir / "captions_restyled.ass"
+        generate_ass(segs, ass_file, style_mode=style)
+
+        # Re-burn onto existing final.mp4 → produce restyled.mp4
+        restyled_path = clip_dir / "final_restyled.mp4"
+        await burn_captions(
+            input_path=output_path,
+            output_path=restyled_path,
+            srt_path=ass_file,
+            use_ass=True,
+        )
+
+        # Atomically replace final.mp4
+        restyled_path.replace(output_path)
+        ass_file.unlink(missing_ok=True)
+
+        # Re-generate thumbnail
+        thumb_path = Path(clip.thumbnail_path) if clip.thumbnail_path else clip_dir / "thumbnail.jpg"
+        await extract_thumbnail(output_path, thumb_path, time=1.0)
+
+        return {"message": f"Clip restyled to '{style}' successfully", "clip_id": clip_id}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Restyle failed: {e}")
 
 
 # ── Feature 1: Metadata Review Routes ───────────────────────────────────────
