@@ -6,6 +6,9 @@ RUN apt-get update && apt-get install -y \
     libglib2.0-0 \
     libgomp1 \
     wget \
+    fonts-noto-color-emoji \
+    fontconfig \
+    && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -200,6 +200,7 @@ export default function DashboardPage() {
   const [captionStyle, setCaptionStyle] = useState('dynamic');
   const [reframeMode, setReframeMode] = useState('blur');
   const [burnCaptions, setBurnCaptions] = useState(false);
+  const [hookTitle, setHookTitle] = useState(true);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -309,6 +310,7 @@ export default function DashboardPage() {
     setCaptionStyle('dynamic');
     setReframeMode('blur');
     setBurnCaptions(false);
+    setHookTitle(true);
     setShowModal(true);
   };
 
@@ -322,6 +324,7 @@ export default function DashboardPage() {
     setCaptionStyle('dynamic');
     setReframeMode('blur');
     setBurnCaptions(false);
+    setHookTitle(true);
     setShowModal(true);
   };
 
@@ -332,11 +335,11 @@ export default function DashboardPage() {
     setLoading(true); setError('');
     try {
       if (pendingUrl) {
-        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode, burnCaptions);
+        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode, burnCaptions, hookTitle);
         if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       } else if (pendingFile) {
-        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode, burnCaptions);
+        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode, burnCaptions, hookTitle);
         if (res.job_id) { setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       }
@@ -628,16 +631,20 @@ export default function DashboardPage() {
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           animation: 'fadeIn 0.2s ease',
         }}>
-          <div style={{
+          <div className="modal-scroll" style={{
             background: 'linear-gradient(135deg, rgba(25,28,40,0.98) 0%, rgba(18,22,36,0.99) 100%)',
             border: '1px solid rgba(99,102,241,0.3)',
             borderRadius: 20,
             padding: '36px 40px',
             width: '100%',
             maxWidth: 480,
+            maxHeight: '90vh',
+            overflowY: 'auto',
             boxShadow: '0 30px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05), inset 0 1px 0 rgba(255,255,255,0.08)',
             animation: 'slideUp 0.25s cubic-bezier(0.34,1.56,0.64,1)',
-          }}>
+            scrollbarWidth: 'thin',
+            scrollbarColor: 'rgba(99,102,241,0.4) transparent',
+          } as React.CSSProperties}>
             {/* Modal Header */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 8 }}>
               <div style={{
@@ -867,6 +874,56 @@ export default function DashboardPage() {
               </button>
             </div>
 
+            {/* Hook Title Toggle */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                🎯 Hook Title Overlay
+              </label>
+              <button
+                type="button"
+                onClick={() => setHookTitle(!hookTitle)}
+                style={{
+                  width: '100%',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: hookTitle ? '2px solid #f59e0b' : '1px solid rgba(255,255,255,0.08)',
+                  background: hookTitle ? 'rgba(245,158,11,0.12)' : 'rgba(255,255,255,0.03)',
+                  color: hookTitle ? '#fbbf24' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  boxShadow: hookTitle ? '0 0 12px rgba(245,158,11,0.2)' : 'none',
+                }}
+                onMouseEnter={e => {
+                  if (!hookTitle) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(245,158,11,0.3)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(245,158,11,0.06)';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (!hookTitle) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                  }
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>
+                      {hookTitle ? '✅ Enabled' : '⚫ Disabled'}
+                    </div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
+                      {hookTitle ? 'AI title burned as bold text at top of clip' : 'No static title overlay at top'}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 16 }}>
+                    {hookTitle ? '🔤' : '🚫'}
+                  </div>
+                </div>
+              </button>
+            </div>
+
             {/* Default callout */}
             {numClips === '' && customClips === '' && (
               <div style={{
@@ -922,6 +979,10 @@ export default function DashboardPage() {
           <style>{`
             @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
             @keyframes slideUp { from { opacity: 0; transform: translateY(30px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+            .modal-scroll::-webkit-scrollbar { width: 5px; }
+            .modal-scroll::-webkit-scrollbar-track { background: transparent; }
+            .modal-scroll::-webkit-scrollbar-thumb { background: rgba(99,102,241,0.4); border-radius: 99px; }
+            .modal-scroll::-webkit-scrollbar-thumb:hover { background: rgba(99,102,241,0.7); }
           `}</style>
         </div>
       )}

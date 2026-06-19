@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     WHISPER_MODEL: str = "base"  # tiny/base/small/medium/large
 
     # Clip Settings
-    MIN_CLIP_DURATION: int = 15
+    MIN_CLIP_DURATION: int = 23
     MAX_CLIP_DURATION: int = 60
     CLIPS_PER_VIDEO: int = 5
     REFRAME_MODE: str = "blur"  # crop | fit | blur | template

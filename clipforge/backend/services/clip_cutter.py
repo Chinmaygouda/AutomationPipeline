@@ -11,6 +11,7 @@ import asyncio
 import subprocess
 import json
 import os
+import textwrap
 from pathlib import Path
 from backend.core.config import settings
 
@@ -562,6 +563,122 @@ def detect_best_crop_x(video_path: Path, crop_w: int, width: int, height: int) -
     return default_x
 
 
+# ── Hook Title Bar Generator ─────────────────────────────────────────────────
+
+def _find_emoji_font() -> str | None:
+    """Find a Noto Color Emoji font installed in the system."""
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/truetype/noto-color-emoji/NotoColorEmoji.ttf",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def _find_bold_font() -> str | None:
+    """Find a bold sans-serif font installed in the system."""
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+async def burn_hook_title(
+    input_path: Path,
+    output_path: Path,
+    title: str,
+    video_width: int = 1080,
+    font_size: int = 55,
+    max_chars: int = 48,
+    y_offset: int = 36,
+) -> Path:
+    """
+    Burn a static hook-title directly on top of the video (no black bar background).
+    Renders white bold text with a thick dark shadow on a transparent PNG,
+    then overlays it at the top of the full-size video.
+    """
+    import tempfile
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        print("[HookTitle] Pillow not available — skipping hook title")
+        import shutil
+        shutil.copy2(str(input_path), str(output_path))
+        return output_path
+
+    # Truncate title to max_chars (1 line)
+    title = title.strip()
+    if len(title) > max_chars:
+        title = title[:max_chars - 1].rstrip() + "…"
+
+    # Load bold font
+    font_path = _find_bold_font()
+    try:
+        font = ImageFont.truetype(font_path, font_size) if font_path else ImageFont.load_default()
+    except Exception:
+        font = ImageFont.load_default()
+
+    # Create a tall-enough transparent canvas to hold the text
+    canvas_h = font_size + y_offset + 30
+    img = Image.new("RGBA", (video_width, canvas_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    x = 24
+    y = y_offset
+
+    # Draw thick dark stroke/shadow in all 8 directions for readability on any background
+    shadow_color = (0, 0, 0, 220)
+    for dx in range(-3, 4):
+        for dy in range(-3, 4):
+            if dx != 0 or dy != 0:
+                draw.text((x + dx, y + dy), title, font=font, fill=shadow_color)
+
+    # Draw white text on top
+    draw.text((x, y), title, font=font, fill=(255, 255, 255, 255))
+
+    # Save transparent PNG to temp file
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        tmp_png = Path(tmp.name)
+    img.save(str(tmp_png), "PNG")
+
+    # FFmpeg: overlay transparent text PNG at top of full video (no scaling)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        code, _, err = await run_ffmpeg([
+            "-i", str(input_path),
+            "-i", str(tmp_png),
+            "-filter_complex",
+            "[0:v][1:v]overlay=0:0,setsar=1[out]",
+            "-map", "[out]",
+            "-map", "0:a?",
+            "-c:v", "libx264",
+            "-c:a", "aac",
+            "-preset", "fast",
+            "-crf", "18",
+            str(output_path)
+        ])
+    finally:
+        try:
+            tmp_png.unlink()
+        except Exception:
+            pass
+
+    if code != 0:
+        raise RuntimeError(f"[HookTitle] FFmpeg overlay failed: {err}")
+
+    print(f"[HookTitle] Burned hook title: '{title}'")
+    return output_path
+
+
 # ── Core Cut ────────────────────────────────────────────────────────────────
 
 async def cut_clip(input_path: Path, output_path: Path, start: float, end: float) -> Path:
@@ -596,6 +713,7 @@ async def reframe_to_vertical(
     caption_style: str = "top",
     caption_font_size: int = 24,
     caption_duration: float = None,
+    hook_title_text: str = None,
 ) -> Path:
     """
     Convert video to vertical 9:16 format (1080x1920) for Shorts/Reels/TikTok.
@@ -863,6 +981,23 @@ async def reframe_to_vertical(
 
     if code != 0:
         raise RuntimeError(f"FFmpeg reframe failed: {err}")
+
+    # ── Hook Title Overlay (post-reframe pass) ─────────────────────────────
+    if hook_title_text:
+        titled_path = output_path.with_suffix(".titled.mp4")
+        try:
+            await burn_hook_title(
+                input_path=output_path,
+                output_path=titled_path,
+                title=hook_title_text,
+            )
+            # Replace the reframed output with the titled version
+            titled_path.replace(output_path)
+        except Exception as ht_err:
+            print(f"[HookTitle] Failed — skipping title overlay: {ht_err}")
+            if titled_path.exists():
+                titled_path.unlink()
+
     return output_path
 
 
@@ -926,15 +1061,103 @@ def generate_srt(segments: list[dict], output_path: Path) -> Path:
 
 # ── ASS Subtitle Generator (Styled) ─────────────────────────────────────────
 
+def chunk_words(words: list[dict], max_words: int = 3, max_duration: float = 1.5, max_gap: float = 0.3) -> list[list[dict]]:
+    """
+    Group words into small readable visual chunks.
+    Splits when:
+    - Count reaches max_words (default 3)
+    - Duration reaches max_duration (default 1.5s)
+    - Gap between words exceeds max_gap (default 0.3s)
+    - The word ends with punctuation (., !, ?, ,)
+    """
+    chunks = []
+    current_chunk = []
+    
+    for w in words:
+        word_text = w["word"].strip()
+        word_start = w["start"]
+        word_end = w["end"]
+        
+        if current_chunk:
+            chunk_start = current_chunk[0]["start"]
+            chunk_duration = word_end - chunk_start
+            prev_word = current_chunk[-1]
+            gap = word_start - prev_word["end"]
+            
+            # Check for punctuation on previous word
+            prev_text = prev_word["word"].strip()
+            ends_in_punctuation = prev_text and prev_text[-1] in {'.', '?', '!', ','}
+            
+            if (len(current_chunk) >= max_words or
+                chunk_duration > max_duration or
+                gap > max_gap or
+                ends_in_punctuation):
+                chunks.append(current_chunk)
+                current_chunk = []
+                
+        current_chunk.append({
+            "word": word_text,
+            "start": word_start,
+            "end": word_end
+        })
+        
+    if current_chunk:
+        chunks.append(current_chunk)
+        
+    return chunks
+
+
+def get_all_words(segments: list[dict]) -> list[dict]:
+    """
+    Extract all words from segments. If a segment does not have a 'words' list,
+    interpolate the word timings linearly across the segment's start and end.
+    """
+    all_words = []
+    for seg in segments:
+        seg_start = float(seg.get("start", 0.0))
+        seg_end = float(seg.get("end", 0.0))
+        seg_text = seg.get("text", "").strip()
+        
+        words = seg.get("words", [])
+        if not words:
+            # Interpolate word timings
+            words_split = seg_text.split()
+            if words_split:
+                n = len(words_split)
+                dur = max(0.01, seg_end - seg_start)
+                avg_dur = dur / n
+                words = []
+                for idx, w in enumerate(words_split):
+                    w_start = seg_start + idx * avg_dur
+                    w_end = w_start + avg_dur
+                    words.append({
+                        "word": w,
+                        "start": w_start,
+                        "end": w_end
+                    })
+        
+        for w in words:
+            all_words.append({
+                "word": w.get("word", "").strip(),
+                "start": float(w.get("start", seg_start)),
+                "end": float(w.get("end", seg_end))
+            })
+            
+    all_words.sort(key=lambda x: x["start"])
+    return all_words
+
+
 def generate_ass(segments: list[dict], output_path: Path, video_w: int = 1080, video_h: int = 1920, style_mode: str = "dynamic") -> Path:
     """
     Generate an Advanced SubStation Alpha (.ass) subtitle file with:
-      - Clean styling customized via style_mode (dynamic, impact, minimal)
-      - Word-level splitting for readability on vertical videos
+      - Premium styling presets (hormozi, tiktok, modern_pop)
+      - Word-by-word active highlighting (karaoke style)
+      - Smart chunking for short-form visual flow
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     def fmt_ass_time(seconds: float) -> str:
+        seconds = max(0.0, seconds)
         h = int(seconds // 3600)
         m = int((seconds % 3600) // 60)
         s = int(seconds % 60)
@@ -945,48 +1168,71 @@ def generate_ass(segments: list[dict], output_path: Path, video_w: int = 1080, v
     white        = "&H00FFFFFF"
     black        = "&H00000000"
     yellow_pop   = "&H0000FFFF"  # bright yellow for emphasis words
-    indigo_pop   = "&H00FFC0C0"  # soft indigo/violet tint pop (matches Lumina Synth)
     shadow_alpha = "&H88000000"  # semi-transparent shadow
 
     mode = style_mode.lower() if style_mode else "dynamic"
 
-    # Style defaults
+    # Style defaults (Modern Pop / Dynamic)
     font_name = "Arial"
+    font_size_def = 60
     bold = -1
     outline = 3
-    shadow = 1
-    margin_v = 140
+    shadow = 2
+    border_style = 1
+    primary_colour = white
+    secondary_colour = yellow_pop
+    outline_colour = black
+    back_colour = "&H00FFC0C0"  # soft indigo shadow glow
+    margin_v = 160
     uppercase = False
     animate = True
+    active_color_code = "&H00FFFF&"  # Yellow active highlight in events
 
-    if mode == "impact":
-        font_name = "Impact"
-        font_size_def = 48
-        font_size_emp = 52
+    if mode in ("hormozi", "impact"):
+        font_name = "Arial"  # Standard system bold font
+        font_size_def = 75
+        bold = -1
+        outline = 6
+        shadow = 0
+        border_style = 1
         primary_colour = white
         secondary_colour = yellow_pop
-        outline = 4
-        shadow = 2
-        margin_v = 150
+        outline_colour = black
+        back_colour = black
+        margin_v = 180
         uppercase = True
+        animate = False
+        active_color_code = "&H00FFFF&"  # Yellow active highlight
+    elif mode == "tiktok":
+        font_name = "Arial"
+        font_size_def = 52
+        bold = -1
+        outline = 4
+        shadow = 0
+        border_style = 3  # background box mode
+        primary_colour = white
+        secondary_colour = yellow_pop
+        outline_colour = "&H80000000"  # semi-transparent black background box
+        back_colour = black
+        margin_v = 150
+        uppercase = False
+        animate = False
+        active_color_code = "&HFFFF00&"  # Neon Cyan active highlight (BB=FF, GG=FF, RR=00)
     elif mode == "minimal":
         font_name = "Arial"
-        font_size_def = 34
-        font_size_emp = 34
+        font_size_def = 36
+        bold = 0
+        outline = 1.5
+        shadow = 0
+        border_style = 1
         primary_colour = white
         secondary_colour = white
-        bold = 0
-        outline = 1
-        shadow = 0
+        outline_colour = black
+        back_colour = black
         margin_v = 100
+        uppercase = False
         animate = False
-    else:  # dynamic (Default)
-        font_name = "Arial"
-        font_size_def = 42
-        font_size_emp = 46
-        primary_colour = white
-        secondary_colour = indigo_pop
-        margin_v = 140
+        active_color_code = "&HFFFFFF&"  # No color change
 
     header = f"""\uFEFF[Script Info]
 ScriptType: v4.00+
@@ -997,45 +1243,53 @@ YCbCr Matrix: TV.601
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size_def},{primary_colour},{secondary_colour},{black},{shadow_alpha},{bold},0,0,0,100,100,0,0,1,{outline},{shadow},2,40,40,{margin_v},1
-Style: Emphasis,{font_name},{font_size_emp},{secondary_colour},{primary_colour},{black},{shadow_alpha},{bold},0,0,0,105,105,0,0,1,{outline},{shadow},2,40,40,{margin_v},1
+Style: Default,{font_name},{font_size_def},{primary_colour},{secondary_colour},{outline_colour},{back_colour},{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,40,40,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
+    # Extract all words from the segments
+    words = get_all_words(segments)
+    
+    # Run the smart chunking algorithm
+    chunks = chunk_words(words, max_words=3, max_duration=1.5, max_gap=0.3)
+
     lines = []
-    for seg in segments:
-        start = fmt_ass_time(seg["start"])
-        end   = fmt_ass_time(seg["end"])
-        text  = seg["text"].strip()
-        if uppercase:
-            text = text.upper()
-
-        # Split long lines
-        words = text.split()
-        if len(words) > 7:
-            mid = len(words) // 2
-            line1 = " ".join(words[:mid])
-            line2 = " ".join(words[mid:])
-            display = f"{line1}\\N{line2}"
-        else:
-            display = text
-
-        if animate:
-            # Pop-in animation: \fad(150,100) = 150ms fade-in, 100ms fade-out
-            # \t(\fscx105\fscy105) = slight scale pulse on entry
-            animated_text = rf"{{\fad(150,100)\t(0,200,\fscx105\fscy105)\t(200,400,\fscx100\fscy100)}}{display}"
-        else:
-            animated_text = display
-
-        # Check if this line contains high-energy words → use Emphasis style
-        energy_words = {"why", "what", "how", "never", "always", "stop", "wait",
-                        "amazing", "insane", "crazy", "best", "worst", "secret",
-                        "truth", "real", "shocking", "unbelievable"}
-        style = "Emphasis" if any(w.lower() in energy_words for w in words) else "Default"
-
-        lines.append(f"Dialogue: 0,{start},{end},{style},,0,0,0,,{animated_text}")
+    for chunk in chunks:
+        chunk_start = chunk[0]["start"]
+        chunk_end = chunk[-1]["end"]
+        
+        # Output one Dialogue line per active word in the chunk
+        for active_idx, active_word in enumerate(chunk):
+            start = fmt_ass_time(active_word["start"])
+            
+            # The event ends when the next word starts, or when the chunk ends if it's the last word
+            if active_idx < len(chunk) - 1:
+                end = fmt_ass_time(chunk[active_idx + 1]["start"])
+            else:
+                end = fmt_ass_time(chunk_end)
+                
+            # Reconstruct the line text with the active word highlighted
+            formatted_words = []
+            for idx, w in enumerate(chunk):
+                word_text = w["word"]
+                if uppercase:
+                    word_text = word_text.upper()
+                
+                if idx == active_idx:
+                    # Highlight the active word using inline primary color tag
+                    formatted_words.append(f"{{\\1c{active_color_code}}}{word_text}{{\\r}}")
+                else:
+                    formatted_words.append(word_text)
+                    
+            text_line = " ".join(formatted_words)
+            
+            # Apply entrance animation ONLY to the first word event in the chunk (if animate is enabled)
+            if animate and active_idx == 0:
+                text_line = rf"{{\fad(80,0)\t(0,100,\fscx106\fscy106)\t(100,200,\fscx100\fscy100)}}{text_line}"
+                
+            lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text_line}")
 
     with open(output_path, "w", encoding="utf-8-sig") as f:
         f.write(header)

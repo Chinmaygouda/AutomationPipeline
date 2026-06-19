@@ -24,39 +24,56 @@ def load_model():
 
 def transcribe_via_groq(video_path: Path) -> dict:
     """Extract audio and send to Groq API."""
-    print(f"[Whisper] Transcribing via Groq API...")
-    
-    # 1. Extract audio file (mono, 16kHz mp3 is lightweight and high quality)
+    print(f"[Groq] Transcribing via Groq API...")
+
+    # 1. Extract audio file (mono, 16kHz mp3)
     temp_dir = tempfile.gettempdir()
     audio_path = Path(temp_dir) / f"{video_path.stem}_audio.mp3"
-    
+
     try:
-        # Extract audio using ffmpeg
         cmd = [
             "ffmpeg", "-y", "-i", str(video_path),
             "-vn", "-acodec", "libmp3lame", "-ac", "1", "-ar", "16000",
+            "-q:a", "5",       # variable bitrate ~130kbps — smaller file
             str(audio_path)
         ]
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        
-        # 2. Upload audio file to Groq Whisper endpoint
+
+        # Groq hard limit is 25 MB
+        file_size_mb = audio_path.stat().st_size / (1024 * 1024)
+        print(f"[Groq] Audio file size: {file_size_mb:.1f} MB")
+        if file_size_mb > 24.5:
+            raise ValueError(
+                f"Audio file too large for Groq ({file_size_mb:.1f} MB > 24.5 MB limit). "
+                "Falling back to local Whisper."
+            )
+
+        # 2. Send to Groq Whisper endpoint
         url = "https://api.groq.com/openai/v1/audio/transcriptions"
         headers = {"Authorization": f"Bearer {settings.GROQ_API_KEY}"}
-        
+
         with open(audio_path, "rb") as f:
-            files = {"file": (audio_path.name, f, "audio/mp3")}
+            files = {"file": (audio_path.name, f, "audio/mpeg")}
             data = {
                 "model": settings.GROQ_MODEL,
                 "response_format": "verbose_json",
                 "language": "en",
-                "temperature": "0.0"
             }
-            
+
             with httpx.Client(timeout=180.0) as client:
                 response = client.post(url, headers=headers, files=files, data=data)
-                response.raise_for_status()
+
+                if not response.is_success:
+                    # Log the actual Groq error body so we can debug it
+                    try:
+                        err_body = response.json()
+                    except Exception:
+                        err_body = response.text
+                    print(f"[Groq] API error {response.status_code}: {err_body}")
+                    response.raise_for_status()
+
                 result = response.json()
-                
+
         return {
             "text": result.get("text", "").strip(),
             "segments": [
@@ -71,7 +88,6 @@ def transcribe_via_groq(video_path: Path) -> dict:
             ],
         }
     finally:
-        # Cleanup temporary audio file
         if audio_path.exists():
             try:
                 os.remove(audio_path)

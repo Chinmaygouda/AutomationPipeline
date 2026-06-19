@@ -64,8 +64,9 @@ def score_segment_heuristic(segment_text: str, duration: float) -> float:
 def build_candidate_windows(
     segments: list[dict],
     video_path: Path = None,
-    min_dur: int = 15,
-    max_dur: int = 60
+    min_dur: int = 23,
+    max_dur: int = 60,
+    max_filtered: int = 20
 ) -> list[dict]:
     """Slide a window over transcript segments and visual scene changes to build hybrid candidates."""
     from backend.services.scene_detector import detect_scenes
@@ -163,7 +164,7 @@ def build_candidate_windows(
                     break
         if not is_overlapping:
             filtered.append(c)
-            if len(filtered) >= 20:
+            if len(filtered) >= max_filtered:
                 break
     return filtered
 
@@ -174,9 +175,11 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
         return []
 
     # Build prompt
+    # Send at least 10 candidates to the model, but include more when the user asked for more clips
+    slice_len = min(len(candidates), max(10, top_n))
     segments_text = "\n".join([
         f"[Segment {i+1}] ({c['start']:.1f}s - {c['end']:.1f}s, {c['duration']:.1f}s)\n{c['text'][:300]}"
-        for i, c in enumerate(candidates[:10])  # Send top 10 to AI
+        for i, c in enumerate(candidates[:slice_len])
     ])
 
     prompt = f"""You are a viral short-form video expert. Analyze these video transcript segments and pick the {top_n} most viral-worthy clips for YouTube Shorts/TikTok.
@@ -261,12 +264,44 @@ async def find_best_clips(
     top_n: int = 5
 ) -> list[ClipCandidate]:
     """Full pipeline: window → heuristic → AI rank."""
+    # Determine video length from transcript segments or scene detector (best effort)
+    video_length = 0.0
+    if segments:
+        try:
+            video_length = float(segments[-1].get("end", 0.0))
+        except Exception:
+            video_length = 0.0
+    else:
+        from backend.services.scene_detector import detect_scenes
+        scenes = detect_scenes(video_path) if (video_path and video_path.exists()) else []
+        if scenes:
+            video_length = float(scenes[-1][1])
+
+    # Compute how many non-overlapping clips of minimum duration fit in the video
+    min_dur = settings.MIN_CLIP_DURATION
+    if video_length and video_length > 0:
+        max_possible = max(1, int(video_length // min_dur))
+    else:
+        max_possible = settings.CLIPS_PER_VIDEO
+
+    # Respect explicit request but cap by what can realistically fit in video
+    effective_top_n = top_n
+    if effective_top_n > max_possible:
+        effective_top_n = max_possible
+
+    # Expand candidate pool when user asks for more than default
+    if effective_top_n > settings.CLIPS_PER_VIDEO:
+        max_filtered = max(effective_top_n, 20)
+    else:
+        max_filtered = 20
+
     candidates = build_candidate_windows(
         segments,
         video_path=video_path,
-        min_dur=settings.MIN_CLIP_DURATION,
-        max_dur=settings.MAX_CLIP_DURATION
+        min_dur=min_dur,
+        max_dur=settings.MAX_CLIP_DURATION,
+        max_filtered=max_filtered
     )
     if not candidates:
         return []
-    return await ai_score_candidates(candidates, top_n=min(top_n, settings.CLIPS_PER_VIDEO))
+    return await ai_score_candidates(candidates, top_n=effective_top_n)

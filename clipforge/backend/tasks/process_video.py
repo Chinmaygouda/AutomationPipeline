@@ -117,7 +117,7 @@ def check_and_transcode_av1(video_path: Path) -> Path:
 def process_video_task(self, youtube_url: str = None, local_path: str = None,
                        job_id: str = None, auto_publish: bool = False, channel_id: str = None,
                        num_clips: int = None, caption_style: str = None, reframe_mode: str = None,
-                       burn_captions: bool = False, **kwargs):
+                       burn_captions: bool = False, hook_title: bool = None, **kwargs):
     """
     Full pipeline: Download → Transcribe → Score → Cut → Reframe → Caption → Burn (optional)
     """
@@ -258,12 +258,17 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                 # Reframe to 9:16 AND burn captions in a single pass — uses REFRAME_MODE from settings if not overridden
                 resolved_reframe_mode = reframe_mode if reframe_mode is not None else settings.REFRAME_MODE
                 template_path = _find_default_template()
+                # Determine hook title text: use scorer clip title (always available at this point)
+                hook_title_text = None
+                if hook_title is True or (hook_title is None and getattr(settings, 'HOOK_TITLE_DEFAULT', True)):
+                    hook_title_text = clip.title if clip.title else None
                 asyncio.run(reframe_to_vertical(
                     raw_clip, final_clip,
                     mode=resolved_reframe_mode,
                     template_path=template_path,
                     srt_path=sub_file,
-                    use_ass=use_ass
+                    use_ass=use_ass,
+                    hook_title_text=hook_title_text,
                 ))
 
                 # Extract thumbnail
