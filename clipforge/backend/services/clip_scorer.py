@@ -202,26 +202,50 @@ Select exactly {top_n} segments. Score from 1-10. Focus on: emotional hooks, sur
     # Route and generate via dynamic broker
     raw_text = await route_and_generate(prompt)
 
+    if not raw_text or not isinstance(raw_text, str):
+        print(f"[AI Scorer] Received invalid/empty raw_text: {raw_text}")
+        raise RuntimeError("LLM response was empty or invalid.")
+
     try:
-        # Parse JSON from response (handling reasoning models like DeepSeek-R1)
+        # Parse JSON from response (handling reasoning models like DeepSeek-R1 / Gemini)
         clean_text = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL).strip()
-        # Strip markdown block indicators if any
-        clean_text = re.sub(r'^```json\s*', '', clean_text, flags=re.IGNORECASE)
-        clean_text = re.sub(r'^```\s*', '', clean_text)
-        clean_text = re.sub(r'\s*```$', '', clean_text).strip()
-        
-        json_match = re.search(r'\[.*\]', clean_text, re.DOTALL)
-        if json_match:
-            rankings = json.loads(json_match.group())
+        # Strip markdown fences if any (```json ... ``` or ``` ... ```)
+        clean_text = re.sub(r'^```[a-zA-Z]*\s*', '', clean_text, flags=re.MULTILINE)
+        clean_text = re.sub(r'\s*```\s*$', '', clean_text, flags=re.MULTILINE).strip()
+
+        # Robustly find the FIRST valid JSON array in the text using json.JSONDecoder
+        # This avoids greedy-regex issues where [.*] over-captures nested brackets.
+        rankings = None
+        decoder = json.JSONDecoder()
+        search_text = clean_text
+        pos = 0
+        while pos < len(search_text):
+            bracket_pos = search_text.find('[', pos)
+            if bracket_pos == -1:
+                break
+            try:
+                obj, end_pos = decoder.raw_decode(search_text, bracket_pos)
+                if isinstance(obj, list):
+                    rankings = obj
+                    break
+            except json.JSONDecodeError:
+                pass
+            pos = bracket_pos + 1
+
+        if rankings is not None:
             clips = []
             for rank in rankings:
                 idx_val = rank.get("segment_index")
-                if idx_val is None or not isinstance(idx_val, int):
+                if idx_val is None:
                     continue
-                idx = idx_val - 1
+                # Accept both int and float (some models return 1.0)
+                try:
+                    idx = int(idx_val) - 1
+                except (TypeError, ValueError):
+                    continue
                 if 0 <= idx < len(candidates):
                     c = candidates[idx]
-                    
+
                     # Prevent selection of highly overlapping clips (max 30% overlap ratio)
                     is_overlapping = False
                     for existing in clips:
@@ -233,25 +257,27 @@ Select exactly {top_n} segments. Score from 1-10. Focus on: emotional hooks, sur
                             if (overlap_duration / min_duration) > 0.3:
                                 is_overlapping = True
                                 break
-                    
+
                     if not is_overlapping:
                         clips.append(ClipCandidate(
                             start=c["start"],
                             end=c["end"],
                             duration=c["duration"],
                             text=c["text"],
-                            score=rank.get("viral_score", 5.0),
+                            score=float(rank.get("viral_score", 5.0)),
                             title=rank.get("title", "Untitled Clip"),
                             reason=rank.get("reason", ""),
                         ))
-                        # Limit to top_n non-overlapping clips
                         if len(clips) >= top_n:
                             break
-            return clips
+            if clips:
+                return clips
     except Exception as e:
-        print(f"[AI Scorer] Failed to parse LLM response: {e}. Raw response: {raw_text}")
+        print(f"[AI Scorer] Failed to parse LLM response: {e}")
+        print(f"[AI Scorer] Raw LLM output was:\n{raw_text[:2000]}")
 
-    # Fail cleanly rather than return inaccurate heuristic fallbacks
+    # Fail cleanly — log the raw response so future debugging is easy
+    print(f"[AI Scorer] Unparseable raw LLM output:\n{raw_text[:2000]}")
     raise RuntimeError(
         "Could not parse the AI response format for clip selection. "
         "The model output did not return the expected viral score JSON format."
