@@ -1,62 +1,55 @@
-# Phase 1: Smart Chunking & Premium Karaoke Subtitle Styles
+# Phase 1: PostgreSQL Database Migration & Unified Connection Pool
 
 ## 🎯 Goal
-Upgrade the caption engine inside [clip_cutter.py](file:///d:/automation%20video%20clips/clipforge/backend/services/clip_cutter.py) to parse word-level timestamps, partition them into short readable phrases (smart chunking), and render them using three premium subtitle presets (`hormozi`, `tiktok`, `modern_pop`) with word-by-word active highlighting.
+Replace the embedded SQLite database (`aiosqlite` + `sqlite3`) with PostgreSQL to eliminate database locks, WAL corruption, and transaction deadlocks in multi-process Celery worker environments.
 
 ---
 
 ## 🛠️ Implementation Tasks
 
-### 1. Smart Word-Level Transcript Chunking
-- Implement `chunk_words(words: list[dict], max_words=3, max_duration=1.5, max_gap=0.3) -> list[list[dict]]`:
-  - Input: list of word dictionaries `[{"word": str, "start": float, "end": float}, ...]`
-  - Output: list of chunked word lists
-  - Split boundary rules:
-    - Current word count $\ge 3$
-    - Current chunk duration $> 1.5$ seconds
-    - Silence gap between previous word end and next word start $> 0.3$ seconds
-    - Previous word ends with punctuation (`.`, `?`, `!`, `,`)
+### 1. PostgreSQL Service & Dependency Setup
+- **Target Files:** `docker-compose.yml`, `backend/requirements.txt`, `backend/core/config.py`
+- Add `postgres:16-alpine` container service to `docker-compose.yml` with health checks.
+- Add `asyncpg` and `psycopg2-binary` to `backend/requirements.txt`.
+- Update `backend/core/config.py` to add PostgreSQL database configuration settings:
+  ```python
+  POSTGRES_USER: str = "clipforge"
+  POSTGRES_PASSWORD: str = "clipforge_secret"
+  POSTGRES_SERVER: str = "db"
+  POSTGRES_PORT: int = 5432
+  POSTGRES_DB: str = "clipforge"
+  DATABASE_URL: str = "postgresql+asyncpg://clipforge:clipforge_secret@db:5432/clipforge"
+  SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge:clipforge_secret@db:5432/clipforge"
+  ```
 
-### 2. Word-Level Timestamp Interpolation (Groq Fallback)
-- Implement safety fallback in case `words` list is empty or missing:
-  - If a segment has no `"words"` list, calculate length $N$ of words.
-  - Divide segment duration $(end - start)$ by $N$ to estimate start/end times for each word.
-  - Construct a virtual `"words"` list for the segment.
+### 2. Unified SQLAlchemy Session Factory & Connection Resilience
+- **Target Files:** `backend/models/database.py`, `backend/models/db_sync.py`
+- Replace raw `aiosqlite` pragmas in `database.py` with resilient SQLAlchemy `create_async_engine`:
+  ```python
+  engine = create_async_engine(
+      settings.DATABASE_URL,
+      pool_size=20,
+      max_overflow=10,
+      pool_pre_ping=True,  # Auto-reconnect broken idle connections
+      pool_recycle=3600    # Recycle connections hourly to prevent stale sockets
+  )
+  AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+  ```
+- Refactor `db_sync.py` to use a thread-safe synchronous engine pool (`create_engine(settings.SYNC_DATABASE_URL, pool_pre_ping=True)`) instead of raw `sqlite3.connect()` calls.
 
-### 3. Word-Level Timed Dialogue Events in ASS Generator
-- Modify `generate_ass(segments, output_path, video_w, video_h, style_mode)`:
-  - Extract all word dicts in the clip's time range.
-  - Fall back to linear interpolation if word-level data is missing.
-  - Run the `chunk_words` algorithm to group them.
-  - For each chunk:
-    - Determine start of chunk = `chunk[0]["start"]` and end of chunk = `chunk[-1]["end"]`.
-    - Generate sequential Dialogue lines for each word in the chunk.
-    - If there are $M$ words in the chunk, output $M$ dialogue lines:
-      - Line $j$ spans from `chunk[j]["start"]` to `chunk[j+1]["start"]` (or `chunk[-1]["end"]` for the last word).
-      - In line $j$, color the $j$-th word in the style's `active_color` (using `{\1c&HBBGGRR&}`) and other words in `inactive_color` (reset using `{\r}`).
+### 3. Alembic Database Migration Setup
+- **Target Files:** `backend/alembic.ini`, `backend/alembic/env.py`, `backend/alembic/versions/`
+- Initialize Alembic migration environment in `backend/alembic`.
+- Create initial migration script generating proper indexes for `videos.youtube_id`, `clips.video_id`, and `jobs.status`.
 
-### 4. Style Preset Metrics & Configurations
-- **Hormozi style** (`hormozi`):
-  - Font: Bold Sans (e.g. `Arial` or `DejaVu Sans`), all letters UPPERCASE.
-  - Size: Very large (FontSize=75).
-  - Colors: Active word yellow (`&H00FFFF&`), inactive words white (`&HFFFFFF&`).
-  - Outline: Extra thick black outline (`Outline=6`, `OutlineColour=&H00000000`), no shadow.
-  - Placement: Centered bottom (`Alignment=2`, `MarginV=180` to stay clear of TikTok overlays).
-- **TikTok Box style** (`tiktok`):
-  - Font: Clean Sans (e.g. `Arial` or `DejaVu Sans`).
-  - Size: Medium (FontSize=52).
-  - Box Backdrop: Semi-transparent black background box (`BorderStyle=3`, `Outline=4`, `OutlineColour=&H80000000`).
-  - Colors: Active word cyan/yellow (`&H00FFFF&`), inactive words white (`&HFFFFFF&`).
-  - Placement: Centered bottom (`Alignment=2`, `MarginV=150`).
-- **Modern Pop style** (`modern_pop`):
-  - Font: Clean Sans, bold.
-  - Size: Medium-large (FontSize=60).
-  - Colors: Active word yellow (`&H00FFFF&`), inactive words white/light-gray.
-  - Shadow/Glow: Violet/indigo shadow glow (`Shadow=2`, `BackColour=&H00FFC0C0`), medium black outline (`Outline=3`).
-  - Animation: Smooth scale pulse + fade-in on chunk entry `{\fad(80,80)\t(0,100,\fscx106\fscy106)\t(100,200,\fscx100\fscy100)}`.
-  - Placement: Centered bottom (`Alignment=2`, `MarginV=160`).
+### 4. Data Migration Script from SQLite
+- **Target File:** `backend/scripts/migrate_sqlite_to_postgres.py`
+- Build a robust migration script that reads existing records from `clipforge.db` and writes them into PostgreSQL, preserving UUIDs, timestamps, and clip foreign keys.
 
 ---
 
-## 🚀 Deployment Status
-- **Post-Phase Action**: Do not deploy immediately. Proceed to **Phase 2** (Visual Style Picker UI) first so users can select and use these styles from the frontend.
+## 🧪 Verification & Acceptance Criteria
+
+1. **Concurrent Write Test:** Run 10 parallel Celery pipeline workers writing job status updates simultaneously. Ensure 0 database lock errors occur.
+2. **Auto-Reconnect Test:** Simulate database service restart. Verify `pool_pre_ping=True` seamlessly reconnects without raising unhandled 500 errors.
+3. **Alembic Test:** Verify `alembic upgrade head` runs cleanly on fresh container startups.

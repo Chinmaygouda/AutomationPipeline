@@ -1,27 +1,54 @@
-# Phase 5: Split-Screen Templates & Brand Overlays
+# Phase 5: Celery Pipeline Modularization & Fault Tolerance DAG
 
 ## 🎯 Goal
-Implement dual-video split-screen templates (e.g. podcast/anime clip on top, gaming/satisfying video on bottom) and custom logo watermarks to further personalize and enhance video quality.
+Decompose the 400+ line monolithic `process_video_task` into a modular Celery DAG task chain (`download_task | transcribe_task | score_task | reframe_task | caption_task | publish_task`) with exponential backoff retries, Redis priority queues, and a Dead Letter Queue (DLQ).
 
 ---
 
 ## 🛠️ Implementation Tasks
 
-### 1. Logo Watermark Overlay Support
-- Add a configuration field `BRAND_LOGO_PATH` in `config.py` pointing to a local PNG.
-- Update `reframe_to_vertical` in [clip_cutter.py](file:///d:/automation%20video%20clips/clipforge/backend/services/clip_cutter.py):
-  - If a watermark is configured, add a secondary input option `-i logo.png` and append a filter block to overlay the logo in the top-right or bottom-right corner of the video.
+### 1. Granular Task Decomposition
+- **Target Files:** `backend/tasks/pipeline_tasks.py` (NEW), `backend/tasks/process_video.py`
+- Split the monolithic task into modular Celery sub-tasks:
+  - `download_video_task(job_id, video_url)`
+  - `transcribe_audio_task(job_id, video_id)`
+  - `score_clips_task(job_id, video_id)`
+  - `reframe_clip_task(job_id, clip_id)`
+  - `render_captions_task(job_id, clip_id)`
+  - `publish_clip_task(job_id, clip_id)`
 
-### 2. Dual-Video Split-Screen Filter
-- Implement support for secondary video tracks (like satisfying gameplay clips stored in a templates folder).
-- Update the FFmpeg filter graph to:
-  - Crop and scale the main video to the top half of the 1080x1920 canvas (`1080x960`).
-  - Crop and scale the satisfying background video to the bottom half (`1080x960`).
-  - Use `vstack` or `overlay` in FFmpeg filter complex to stack them vertically.
-  - Mix only the audio of the main video, ignoring the audio of the background gameplay.
+### 2. Priority Queue Routing (High vs Background)
+- **Target Files:** `backend/core/celery_app.py`, `backend/api/routes/videos.py`
+- Configure 3 distinct Redis execution queues:
+  - `high_priority`: Manual user uploads & single clip restyles (processed instantly).
+  - `default`: Automated YouTube channel monitoring jobs.
+  - `low_priority`: Analytics processing & periodic disk cleanup jobs.
+
+### 3. Celery Canvas Chain & State Machine
+- **Target Files:** `backend/core/celery_app.py`, `backend/api/routes/videos.py`
+- Wire sub-tasks into a Celery Canvas chain:
+  ```python
+  pipeline = chain(
+      download_video_task.s(job_id),
+      transcribe_audio_task.s(),
+      score_clips_task.s(),
+      group(reframe_clip_task.s(clip_id) for clip_id in clip_ids)
+  )
+  ```
+- Store intermediate task results in PostgreSQL after each step so failed pipelines can resume from the exact point of failure.
+
+### 4. Retry Topology & Dead Letter Queue (DLQ)
+- **Target File:** `backend/core/celery_app.py`
+- Configure per-task retry limits and backoff:
+  ```python
+  @celery_app.task(bind=True, max_retries=3, default_retry_delay=10, autoretry_for=(NetworkError,))
+  ```
+- Add Dead Letter Queue routing for tasks exceeding maximum retries, logging root-cause tracebacks to the database.
 
 ---
 
-## 🚀 Deployment Status
-- **Post-Phase Action**: **🚀 DEPLOY TARGET 3**.
-- Complete full regression testing on the video compilation engine and deploy Phase 4 (Emojis) and Phase 5 (Layouts/Watermarks) to release the complete, feature-rich multi-media content generation system.
+## 🧪 Verification & Acceptance Criteria
+
+1. **Priority Preemption Test:** Trigger a background channel check. Simultaneously submit a manual video upload. Confirm manual video task jumps to front of queue in `high_priority`.
+2. **Partial Failure Recovery Test:** Simulate a crash during `render_captions_task`. Trigger pipeline retry and verify it resumes from caption rendering without re-downloading or re-transcribing audio.
+3. **DLQ Verification:** Trigger a permanent failure (corrupted video file). Verify task is gracefully rejected to DLQ and job status is updated to `failed` with detailed error logs.

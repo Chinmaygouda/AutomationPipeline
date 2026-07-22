@@ -1,44 +1,39 @@
-# Phase 3: Automated Copyright Verification & Mitigation
+# Phase 3: Face-Aware Dynamic Caption Safe Zone & Active Speaker Engine
 
 ## 🎯 Goal
-Protect the user's YouTube channels from copyright strikes by implementing a "Private-First-Verification" workflow. Clips are uploaded as Private, checked automatically for YouTube Content ID claims, and programmatically promoted to Public only if they are clean.
+Integrate MediaPipe face bounding-box tracking metadata and active speaker lip-variance detection into the reframing and caption layout calculator—guaranteeing zero subtitle occlusion over speaker mouths/eyes, keeping text out of native social media UI regions, and automatically switching camera focus to whichever speaker is actively talking.
 
 ---
 
 ## 🛠️ Implementation Tasks
 
-### 1. Database Model Updates
-- Add fields to the `clips` table in [models.py](file:///d:/automation%20video%20clips/clipforge/backend/models/models.py) or relevant database files:
-  - `youtube_privacy_status`: String (`private`, `unlisted`, `public`)
-  - `copyright_checked`: Boolean (Default `False`)
-  - `copyright_status`: String (`clean`, `claimed`, `blocked`, `pending`)
-  - `copyright_claim_details`: JSON text containing description of matching work/owner if claimed.
+### 1. Active Speaker Lip-Sync Variance Detector
+- **Target Files:** `backend/services/clip_cutter.py`, `backend/services/speaker_detector.py` (NEW)
+- Track lip distance variance across consecutive MediaPipe FaceMesh landmarks:
+  - Measures upper vs lower lip landmark distance variation $\Delta d_{lips}$ per frame.
+  - Identifies which face bounding box is actively speaking during each word phrase chunk $[t_{start}, t_{end}]$.
+  - Automatically pans the 9:16 crop window to focus on the active speaker.
 
-### 2. Private-First Upload Implementation
-- Modify `upload_short` in [publisher.py](file:///d:/automation%20video%20clips/clipforge/backend/services/publisher.py):
-  - Force `privacyStatus` to `"private"` (or `"unlisted"`) upon initial upload regardless of default settings, to prevent public exposure prior to verification.
-  - Set database fields: `youtube_privacy_status = "private"`, `copyright_status = "pending"`.
+### 2. Social Media Native UI Safe-Zone Boundary Engine
+- **Target Files:** `backend/services/caption_positioner.py` (NEW)
+- Define strict native platform UI occlusion boundaries on 9:16 vertical canvas (1080x1920):
+  - **Top Exclusion Zone (0% - 14% height, Y: 0 - 268px):** Reserved for platform search bars, channel avatars, and sound titles.
+  - **Bottom Exclusion Zone (82% - 100% height, Y: 1574 - 1920px):** Reserved for video titles, hashtags, sound waveforms, and action buttons.
+  - **Right Exclusion Zone (85% - 100% width, X: 918 - 1080px):** Reserved for Like, Comment, Share, and Remix vertical icon stack.
+  - **Allowed Vertical Range:** Y = 15% (288px) to Y = 80% (1536px).
 
-### 3. Copyright Status Check Task (Celery)
-- Add a new Celery task `verify_clip_copyright(clip_id, youtube_video_id)`:
-  - Wait for **3 minutes** (to allow YouTube's Content ID processing to complete).
-  - Call the YouTube Data API `videos().list(part="contentDetails,status", id=youtube_video_id).execute()`.
-  - Extract:
-    - `status.rejectionReason`
-    - `contentDetails.contentRating` (checks for any content-restriction blocks)
-    - Any active Content ID policy claims (if available in client response).
-  - Update SQLite database:
-    - If a claim or block is detected: set `copyright_status = "claimed"` (or `"blocked"`), save details. Keep video private.
-    - If no claim/block is detected: set `copyright_status = "clean"`, `copyright_checked = True`.
-- If clean, call `youtube.videos().update()` to update the video's `privacyStatus` to `"public"`. Update the DB record `youtube_privacy_status = "public"`.
-
-### 4. Alert & Notification Integration
-- If a video is flagged/claimed:
-  - Send an alert webhook (Discord, Slack) or email notification using `backend/services/notifier.py` with details of the matching copyright material.
-  - Expose a "Copyright Status" badge on the frontend dashboard next to the clip.
+### 3. Dynamic Collision-Free Position Calculator
+- **Target Files:** `backend/services/caption_positioner.py`, `backend/services/overlay_engine.py`
+- Build layout optimizer `calculate_optimal_caption_position(phrase_chunk, face_metadata)`:
+  - Computes active speaker face bounding box region over that temporal window.
+  - **Primary Placement Rule (Lower Safe Zone):** Attempt positioning at $Y = 72\%$ height. If $Y = 72\%$ collides with speaker mouth/chin (i.e. $Y_{caption\_top} < Y_{face\_bottom} + 0.05$), automatically shift caption DOWN to $Y = 78\%$.
+  - **Secondary Placement Rule (Upper Safe Zone):** If active speaker is low in frame, dynamically shift caption UP to $Y = 22\%$.
+  - **Temporal Smoothing Filter:** Apply Exponential Moving Average (EMA, $\alpha = 0.12$) to vertical $Y$-coordinates across consecutive phrase chunks to eliminate abrupt vertical jumps.
 
 ---
 
-## 🚀 Deployment Status
-- **Post-Phase Action**: **🚀 DEPLOY TARGET 2**.
-- Deploy the updated database models, publishing services, and Celery task logic to active worker environments. This ensures immediate legal protection for all newly generated uploads.
+## 🧪 Verification & Acceptance Criteria
+
+1. **Active Speaker Camera Switching:** Test on a podcast interview clip. Confirm crop window automatically pans to Speaker A when Speaker A talks, and switches to Speaker B when Speaker B replies.
+2. **Occlusion Prevention Test:** Verify 100% of subtitle text stays outside active speaker face bounding boxes.
+3. **Social UI Safe Zone Test:** Overlay clips onto YouTube Shorts, TikTok, and Instagram Reels player UI mockups. Verify zero text overlaps with platform icons.
