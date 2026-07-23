@@ -404,7 +404,7 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
 
                         # Start performance tracker
                         try:
-                            from backend.new_files.performance_tracker import start_tracking
+                            from backend.services.performance_tracker import start_tracking
                             start_tracking(clip_id, youtube_short_id)
                         except Exception as tracker_err:
                             print(f"[Pipeline] Could not start tracker for {clip_id}: {tracker_err}")

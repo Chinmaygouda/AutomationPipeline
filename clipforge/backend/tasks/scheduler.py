@@ -96,7 +96,7 @@ async def run_auto_publisher():
 
                     # ── Schedule performance tracker (5-min delay inside) ──
                     try:
-                        from backend.new_files.performance_tracker import start_tracking
+                        from backend.services.performance_tracker import start_tracking
                         task_id = start_tracking(clip.id, publish_result["id"])
                         logger.info(
                             "[AutoPublisher] ⏱  Performance tracker scheduled "
