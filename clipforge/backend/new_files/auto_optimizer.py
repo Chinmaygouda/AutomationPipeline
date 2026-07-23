@@ -156,36 +156,41 @@ def _upsert_metadata_sqlite(video_id: str, meta: dict):
 def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num: int) -> None:
     """
     Save SEO analysis snapshot to seo_analysis table after each optimization.
-    This is the write side of the seo_analysis loop — the read side (_get_seo_analysis)
-    already exists. Without this, the table stays empty forever.
+    Matches exact DB schema: clip_id, seo_score, ctr_score, discoverability_score,
+    missing_keywords, recommended_hashtags, weak_hashtags, seo_json, created_at.
     """
     conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
     conn.execute(
         """CREATE TABLE IF NOT EXISTS seo_analysis (
-               id              INTEGER PRIMARY KEY AUTOINCREMENT,
-               clip_id         TEXT NOT NULL,
-               seo_json        TEXT NOT NULL,
-               seo_score       REAL,
-               ctr_score       REAL,
-               poll_num        INTEGER,
-               created_at      TEXT
+               clip_id                 VARCHAR PRIMARY KEY,
+               seo_score               FLOAT NOT NULL,
+               ctr_score               FLOAT NOT NULL,
+               discoverability_score   FLOAT NOT NULL,
+               missing_keywords        TEXT NOT NULL,
+               recommended_hashtags    TEXT NOT NULL,
+               weak_hashtags           TEXT NOT NULL,
+               seo_json                TEXT NOT NULL,
+               created_at              DATETIME NOT NULL
            )"""
     )
-    # Build a structured SEO snapshot from the generated metadata
+    # Build structured SEO snapshot
     tags = meta.get("tags", [])
     hashtags = meta.get("hashtags", [])
     title = meta.get("title", "")
 
-    # Heuristic SEO score: based on title length, tag count, hashtag count
-    title_score = min(len(title) / 60.0, 1.0) * 40       # 40 pts for full title
-    tag_score = min(len(tags) / 15.0, 1.0) * 30           # 30 pts for 15 tags
-    hashtag_score = min(len(hashtags) / 5.0, 1.0) * 30    # 30 pts for 5 hashtags
+    title_score = min(len(title) / 60.0, 1.0) * 40
+    tag_score = min(len(tags) / 15.0, 1.0) * 30
+    hashtag_score = min(len(hashtags) / 5.0, 1.0) * 30
     seo_score = round(title_score + tag_score + hashtag_score, 1)
 
-    # CTR score heuristic: title starts with emotion/number + has emoji
     has_emoji = any(ord(c) > 127 for c in title)
     starts_strong = title and title[0].isupper()
     ctr_score = round((50 if has_emoji else 0) + (50 if starts_strong else 0), 1)
+    disc_score = round((seo_score + ctr_score) / 2.0, 1)
+
+    rec_hashtags = json.dumps(hashtags[:5])
+    missing_kw = json.dumps([])
+    weak_tags = json.dumps([])
 
     seo_json = json.dumps({
         "title": title,
@@ -193,6 +198,7 @@ def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num:
         "hashtags": hashtags,
         "seo_score": seo_score,
         "ctr_score": ctr_score,
+        "discoverability_score": disc_score,
         "view_score_at_optimization": current_score,
         "missing_keywords": [],
         "weak_hashtags": [],
@@ -201,14 +207,19 @@ def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num:
     })
 
     conn.execute(
-        """INSERT INTO seo_analysis (clip_id, seo_json, seo_score, ctr_score, poll_num, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT OR REPLACE INTO seo_analysis
+               (clip_id, seo_score, ctr_score, discoverability_score,
+                missing_keywords, recommended_hashtags, weak_hashtags, seo_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             clip_id,
-            seo_json,
             seo_score,
             ctr_score,
-            poll_num,
+            disc_score,
+            missing_kw,
+            rec_hashtags,
+            weak_tags,
+            seo_json,
             datetime.now(timezone.utc).isoformat(),
         ),
     )
