@@ -21,10 +21,12 @@ router = APIRouter(prefix="/api/videos", tags=["videos"])
 async def process_youtube_url(
     url: str = Form(...),
     num_clips: int | None = Form(None),
+    clips_count: int | None = Form(3),
     caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
     burn_captions: bool = Form(False),
     hook_title: bool | None = Form(None),
+    clip_mode: str | None = Form("ai_highlights"),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
@@ -34,8 +36,6 @@ async def process_youtube_url(
     yt_id = extract_youtube_id(url)
     if not yt_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL")
-
-
 
     # Create job record
     job_id = str(uuid.uuid4())
@@ -52,7 +52,17 @@ async def process_youtube_url(
 
     # Dispatch Celery task
     task = process_video_task.apply_async(
-        kwargs={"youtube_url": url, "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode, "burn_captions": burn_captions, "hook_title": hook_title},
+        kwargs={
+            "youtube_url": url,
+            "job_id": job_id,
+            "num_clips": num_clips or clips_count,
+            "clips_count": clips_count or num_clips,
+            "caption_style": caption_style,
+            "reframe_mode": reframe_mode,
+            "burn_captions": burn_captions,
+            "hook_title": hook_title,
+            "clip_mode": clip_mode,
+        },
         task_id=job_id
     )
     job.celery_task_id = task.id
@@ -65,10 +75,12 @@ async def process_youtube_url(
 async def upload_video_file(
     file: UploadFile = File(...),
     num_clips: int | None = Form(None),
+    clips_count: int | None = Form(3),
     caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
     burn_captions: bool = Form(False),
     hook_title: bool | None = Form(None),
+    clip_mode: str | None = Form("ai_highlights"),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
@@ -101,7 +113,19 @@ async def upload_video_file(
 
     # Dispatch
     task = process_video_task.apply_async(
-        kwargs={"local_path": str(file_path), "job_id": job_id, "num_clips": num_clips, "caption_style": caption_style, "reframe_mode": reframe_mode, "burn_captions": burn_captions, "hook_title": hook_title},
+        kwargs={
+            "local_path": str(file_path),
+            "job_id": job_id,
+            "num_clips": num_clips or clips_count,
+            "clips_count": clips_count or num_clips,
+            "caption_style": caption_style,
+            "reframe_mode": reframe_mode,
+            "burn_captions": burn_captions,
+            "hook_title": hook_title,
+            "clip_mode": clip_mode,
+        },
+        task_id=job_id
+    )
         task_id=job_id
     )
     job.celery_task_id = task.id

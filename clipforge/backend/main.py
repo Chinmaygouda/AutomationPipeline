@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from backend.models.database import init_db, cleanup_orphaned_jobs, AsyncSessionLocal
 from backend.core.config import settings
-from backend.api.routes import videos, clips, jobs, channels, publish
+from backend.api.routes import videos, clips, jobs, channels, publish, analytics
 from backend.core.diagnostics import run_diagnostics
 
 
@@ -25,55 +25,15 @@ async def scheduled_channel_check():
 
 
 async def scheduled_publish_check():
-    """Check and publish queued clips whose scheduled time has arrived."""
-    from datetime import datetime
-    from sqlalchemy import select
-    from backend.models.models import Clip
-    from backend.services.publisher import upload_short
-    from pathlib import Path
+    """Run every minute to check for scheduled clips and publish them."""
+    from backend.tasks.scheduler import run_auto_publisher
+    await run_auto_publisher()
 
-    async with AsyncSessionLocal() as db:
-        now = datetime.utcnow()
-        result = await db.execute(
-            select(Clip).where(
-                Clip.publish_status == "queued",
-                Clip.scheduled_at <= now
-            )
-        )
-        clips = result.scalars().all()
-        for clip in clips:
-            if not clip.output_path or not Path(clip.output_path).exists():
-                print(f"[Scheduled Publish] File for clip {clip.id} not found on disk. Marking as failed.")
-                clip.publish_status = "failed"
-                continue
 
-            try:
-                print(f"[Scheduled Publish] Publishing clip {clip.id} to YouTube...")
-                # Run synchronous upload_short in thread pool to prevent blocking the event loop
-                clip_tags = [t.strip() for t in clip.tags.split(",") if t.strip()] if clip.tags else []
-                publish_result = await loop.run_in_executor(
-                    None,
-                    lambda: upload_short(
-                        video_path=Path(clip.output_path),
-                        title=clip.title,
-                        description=clip.description or clip.transcript_segment or "",
-                        thumbnail_path=Path(clip.thumbnail_path) if clip.thumbnail_path else None,
-                        privacy=clip.privacy or "public",
-                        made_for_kids=clip.made_for_kids or False,
-                        category=clip.category or "22",
-                        license_type=clip.license or "youtube",
-                        tags=clip_tags,
-                    )
-                )
-                clip.publish_status = "published"
-                clip.youtube_short_id = publish_result["id"]
-                clip.published_at = datetime.utcnow()
-                print(f"[Scheduled Publish] Successfully published clip {clip.id}: {publish_result['url']}")
-            except Exception as e:
-                print(f"[Scheduled Publish] Failed to publish clip {clip.id}: {e}")
-                clip.publish_status = "failed"
-
-        await db.commit()
+async def scheduled_tracker_check():
+    """Run every minute to run the real-time delayed optimization check."""
+    from backend.tasks.scheduler import run_tracker_job
+    await run_tracker_job()
 
 
 # ── App Lifespan ────────────────────────────────────────────────────────────
@@ -101,17 +61,27 @@ async def lifespan(app: FastAPI):
         id="channel_monitor",
         replace_existing=True,
     )
-    # Schedule publish check to run every minute (Issue 5)
+
     scheduler.add_job(
         scheduled_publish_check,
         "interval",
         minutes=1,
-        id="scheduled_publish",
+        id="auto_publisher",
         replace_existing=True,
     )
+
+    scheduler.add_job(
+        scheduled_tracker_check,
+        "interval",
+        minutes=1,
+        id="realtime_tracker",
+        replace_existing=True,
+    )
+    
     scheduler.start()
     print(f"[ClipForge] Channel monitor scheduled every {settings.CHANNEL_CHECK_INTERVAL_MINUTES} min")
-    print("[ClipForge] Scheduled publish queue executor started (every 1 min)")
+    print("[ClipForge] Auto-publisher scheduled every 1 min")
+    print("[ClipForge] Real-time delayed tracker scheduled every 1 min")
 
     yield
 
@@ -150,6 +120,7 @@ app.include_router(clips.router)
 app.include_router(jobs.router)
 app.include_router(channels.router)
 app.include_router(publish.router)
+app.include_router(analytics.router)   # Phase 4 — performance tracking
 
 # ── Static Files (output videos/thumbnails) ─────────────────────────────────
 app.mount("/outputs", StaticFiles(directory=str(settings.OUTPUT_DIR)), name="outputs")

@@ -32,8 +32,11 @@ async def list_clips(
     JOINs with the Video table to include source_title and source_url.
     """
     try:
-        query = select(Clip).order_by(desc(Clip.created_at))
-        
+        query = (
+            select(Clip, Video.title.label("source_title"), Video.youtube_url.label("source_url"))
+            .outerjoin(Video, Clip.video_id == Video.id)
+            .order_by(desc(Clip.created_at))
+        )
         if video_id:
             query = query.where(Clip.video_id == video_id)
 

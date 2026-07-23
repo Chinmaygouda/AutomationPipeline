@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -139,7 +139,7 @@ function PublishPageContent() {
   useEffect(() => {
     // Handle OAuth callback redirect
     if (oauthSuccess === 'success') {
-      setMsg('✅ YouTube account connected successfully! You can now publish videos.');
+      setMsg('Γ£à YouTube account connected successfully! You can now publish videos.');
       // Refresh auth status
       getAuthStatus().then(setAuthInfo).catch(() => {});
       // Clean up URL parameter
@@ -226,7 +226,7 @@ function PublishPageContent() {
           category: form.category,
           license: form.license
         });
-        setMsg(`📅 Scheduled for ${new Date(form.scheduleDate).toLocaleString()}`);
+        setMsg(`≡ƒôà Scheduled for ${new Date(form.scheduleDate).toLocaleString()}`);
       } else {
         const res = await publishNow({
           clip_id: selectedClip.id,
@@ -239,7 +239,7 @@ function PublishPageContent() {
           category: form.category,
           license: form.license
         });
-        setMsg(`🚀 Upload Successful! Video ID: ${res.video_id}`);
+        setMsg(`≡ƒÜÇ Upload Successful! Video ID: ${res.video_id}`);
       }
       getPublishQueue().then(setQueue).catch(() => {});
     } catch (e: any) {
@@ -264,7 +264,7 @@ function PublishPageContent() {
     
     try {
       await submitOAuthCode(trimmedUrl);
-      setMsg('✅ YouTube account connected successfully!');
+      setMsg('Γ£à YouTube account connected successfully!');
       setOAuthPasteUrl('');
       // Refresh auth status
       await getAuthStatus().then(setAuthInfo).catch(() => {});
@@ -294,7 +294,7 @@ function PublishPageContent() {
     <div className="animate-fade-up">
       <div style={{ marginBottom: 28 }}>
         <h1 style={{ fontSize: 28, fontWeight: 800, fontFamily: "'Space Grotesk', sans-serif" }} className="gradient-text">
-          🚀 Publish to YouTube Shorts
+          ≡ƒÜÇ Publish to YouTube Shorts
         </h1>
         <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
           Adjust audience configurations, descriptors, classification categories, and tags via our interactive simulator.
@@ -307,7 +307,7 @@ function PublishPageContent() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
             <div>
               <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--warning)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                ⚠️ YouTube Account Not Connected
+                ΓÜá∩╕Å YouTube Account Not Connected
               </h3>
               <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
                 OAuth credentials required to submit or schedule direct uploads.
@@ -315,7 +315,7 @@ function PublishPageContent() {
             </div>
             {authInfo.oauth_url && (
               <a href={authInfo.oauth_url} target="_blank" rel="noopener noreferrer" className="btn-primary" style={{ background: 'var(--warning)', boxShadow: 'none', color: '#0d141d' }}>
-                🔗 Connect Google Account
+                ≡ƒöù Connect Google Account
               </a>
             )}
           </div>
@@ -326,7 +326,7 @@ function PublishPageContent() {
       {authInfo && !authInfo.authenticated && (
         <div className="glass" style={{ padding: 20, marginBottom: 28, borderColor: 'rgba(59,130,246,0.3)', background: 'rgba(59,130,246,0.05)' }}>
           <h3 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)' }}>
-            💻 Or Paste Authorization Code
+            ≡ƒÆ╗ Or Paste Authorization Code
           </h3>
           <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
             If you selected "Desktop application" in Google Cloud Console, paste the full redirect URL or authorization code below:
@@ -364,7 +364,7 @@ function PublishPageContent() {
               opacity: submitAuthLoading || !oauthPasteUrl.trim() ? 0.5 : 1
             }}
           >
-            {submitAuthLoading ? '⏳ Authenticating...' : '✓ Submit Authorization Code'}
+            {submitAuthLoading ? 'ΓÅ│ Authenticating...' : 'Γ£ô Submit Authorization Code'}
           </button>
         </div>
       )}
@@ -375,7 +375,7 @@ function PublishPageContent() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div className="glass" style={{ padding: 20 }}>
             <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
-              🎬 Choose Clip
+              ≡ƒÄ¼ Choose Clip
             </h3>
             
             <div style={{ marginBottom: 16 }}>
@@ -388,7 +388,7 @@ function PublishPageContent() {
                 <option value="" disabled>-- Select generated clip --</option>
                 {clips.map(c => (
                   <option key={c.id} value={c.id}>
-                    {c.title} ({(c.score || 0).toFixed(1)} ★)
+                    {c.title} ({(c.score || 0).toFixed(1)} Γÿà)
                   </option>
                 ))}
               </select>
@@ -402,7 +402,7 @@ function PublishPageContent() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                   <span style={{ color: 'var(--text-muted)' }}>Scoring:</span>
-                  <span style={{ fontWeight: 600, color: 'var(--accent)' }}>{(selectedClip.score || 0).toFixed(1)} ★</span>
+                  <span style={{ fontWeight: 600, color: 'var(--accent)' }}>{(selectedClip.score || 0).toFixed(1)} Γÿà</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Timestamp:</span>
@@ -422,7 +422,7 @@ function PublishPageContent() {
               )}
               {error && (
                 <div style={{ padding: 12, background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)', color: 'var(--danger)', borderRadius: 8, fontSize: 13 }}>
-                  ⚠️ {error}
+                  ΓÜá∩╕Å {error}
                 </div>
               )}
             </div>
@@ -875,7 +875,7 @@ function PublishPageContent() {
                               padding: 0
                             }}
                           >
-                            ✖ Clear Scheduled Time
+                            Γ£û Clear Scheduled Time
                           </button>
                         )}
                       </div>
@@ -1097,7 +1097,7 @@ function PublishPageContent() {
             </div>
           ) : (
             <div className="glass" style={{ padding: '60px 40px', width: 360, height: 740, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', color: 'var(--text-muted)' }}>
-              <div style={{ fontSize: 48, marginBottom: 16 }}>📱</div>
+              <div style={{ fontSize: 48, marginBottom: 16 }}>≡ƒô▒</div>
               <h4 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>Simulator Offline</h4>
               <p style={{ fontSize: 12, lineHeight: 1.4 }}>
                 Select a video clip from the left dropdown list to initialize high-fidelity YouTube Mobile screen emulation.
@@ -1111,12 +1111,12 @@ function PublishPageContent() {
           
           <div className="glass" style={{ padding: 20 }}>
             <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-              📋 Publishing Queue
+              ≡ƒôï Publishing Queue
             </h3>
             
             {queue.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: 32, marginBottom: 8 }}>📦</div>
+                <div style={{ fontSize: 32, marginBottom: 8 }}>≡ƒôª</div>
                 <div style={{ fontSize: 12 }}>Queue empty. Broadcasts will display here.</div>
               </div>
             ) : (
@@ -1144,7 +1144,7 @@ function PublishPageContent() {
                         rel="noopener noreferrer" 
                         style={{ display: 'block', marginTop: 8, color: 'var(--accent)', textDecoration: 'none', fontSize: 10, fontWeight: 600 }}
                       >
-                        🔗 View Short on YouTube
+                        ≡ƒöù View Short on YouTube
                       </a>
                     )}
                   </div>

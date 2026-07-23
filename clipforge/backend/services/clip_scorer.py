@@ -20,6 +20,9 @@ class ClipCandidate:
     score: float
     title: str
     reason: str
+    description: str = ""
+    hashtags: str = ""
+    pinned_comment: str = ""
 
 
 def score_segment_heuristic(segment_text: str, duration: float) -> float:
@@ -64,13 +67,15 @@ def score_segment_heuristic(segment_text: str, duration: float) -> float:
 def build_candidate_windows(
     segments: list[dict],
     video_path: Path = None,
-    min_dur: int = 23,
+    min_dur: int = 15,
     max_dur: int = 60,
-    max_filtered: int = 20
+    max_filtered: int = 20,
+    scenes: list = None
 ) -> list[dict]:
     """Slide a window over transcript segments and visual scene changes to build hybrid candidates."""
-    from backend.services.scene_detector import detect_scenes
-    scenes = detect_scenes(video_path) if (video_path and video_path.exists()) else []
+    if scenes is None:
+        from backend.services.scene_detector import detect_scenes
+        scenes = detect_scenes(video_path) if (video_path and video_path.exists()) else []
 
     candidates = []
     n = len(segments)
@@ -182,7 +187,14 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
         for i, c in enumerate(candidates[:slice_len])
     ])
 
-    prompt = f"""You are a viral short-form video expert. Analyze these video transcript segments and pick the {top_n} most viral-worthy clips for YouTube Shorts/TikTok.
+    prompt = f"""You are an elite short-form video strategist and SEO copywriter. Analyze these video transcript segments and pick the {top_n} most viral-worthy clips for YouTube Shorts/TikTok.
+
+CRITICAL RULES FOR METADATA GENERATION:
+1. IGNORE SPONSORSHIPS: Strictly avoid sponsorships, brand intros, outros, or call-to-actions from the original video. Only select the core, high-value, highly engaging dialogue or action.
+2. SEARCH-DRIVEN SEO TITLES: Titles must be under 60 characters, starting with a strong emotional or curiosity hook, incorporating a primary search keyword naturally, and ending with 1 relevant emoji.
+3. CONTEXTUAL KEYWORD DESCRIPTIONS: Write a 3-4 sentence description that naturally integrates 2-3 searchable high-volume keywords from the transcript segment. Do not stuff keywords. Include a clear engagement call-to-action (CTA) inviting viewer feedback.
+4. HASHTAG STRATEGY: Generate exactly 4-5 niche-specific, content-aware hashtags based on the actual names of topics, people, entities, or concepts discussed in the segment. DO NOT use generic #viral, #fyp, #trending, or #explore.
+5. ENGAGING PINNED COMMENT: Generate a reply-sparking question under 80 characters targeted at the clip's audience to drive the comment section.
 
 SEGMENTS:
 {segments_text}
@@ -192,12 +204,15 @@ For each selected segment, respond with ONLY a JSON array (no markdown, no expla
   {{
     "segment_index": 1,
     "viral_score": 8.5,
-    "title": "Catchy short title under 60 chars",
-    "reason": "Why this is viral in one sentence"
+    "title": "<hook title under 60 chars>",
+    "reason": "Why this segment will perform well",
+    "description": "<natural search-optimized description with keywords>",
+    "hashtags": "#seoTag1 #seoTag2 #seoTag3 #seoTag4",
+    "pinned_comment": "<provocative/question comment>"
   }}
 ]
 
-Select exactly {top_n} segments. Score from 1-10. Focus on: emotional hooks, surprising facts, actionable advice, conflict, humor."""
+Select exactly {top_n} segments. Score from 1-10. Focus on emotional hooks, surprising facts, actionable advice, conflict, and humor."""
 
     # Route and generate via dynamic broker
     raw_text = await route_and_generate(prompt)
@@ -267,27 +282,57 @@ Select exactly {top_n} segments. Score from 1-10. Focus on: emotional hooks, sur
                             score=float(rank.get("viral_score", 5.0)),
                             title=rank.get("title", "Untitled Clip"),
                             reason=rank.get("reason", ""),
+                            description=rank.get("description", ""),
+                            hashtags=rank.get("hashtags", "#Shorts #viral"),
+                            pinned_comment=rank.get("pinned_comment", "")
                         ))
                         if len(clips) >= top_n:
                             break
+
             if clips:
                 return clips
     except Exception as e:
         print(f"[AI Scorer] Failed to parse LLM response: {e}")
-        print(f"[AI Scorer] Raw LLM output was:\n{raw_text[:2000]}")
+        print(f"[AI Scorer] Raw LLM output was:\n{raw_text[:2000] if raw_text else 'None'}")
 
-    # Fail cleanly — log the raw response so future debugging is easy
-    print(f"[AI Scorer] Unparseable raw LLM output:\n{raw_text[:2000]}")
-    raise RuntimeError(
-        "Could not parse the AI response format for clip selection. "
-        "The model output did not return the expected viral score JSON format."
-    )
+    # Heuristic fallback — always returns clips even if AI parsing fails or produces empty results.
+    sorted_candidates = sorted(candidates, key=lambda x: x.get("heuristic_score", 0), reverse=True)
+    fallback_clips: list[ClipCandidate] = []
+    for cand in sorted_candidates:
+        clip = ClipCandidate(
+            start=cand["start"],
+            end=cand["end"],
+            duration=cand["duration"],
+            text=cand["text"],
+            score=cand.get("heuristic_score", 0),
+            title="Untitled Clip",
+            reason="Fallback heuristic selection",
+            description="",
+            hashtags="#Shorts",
+            pinned_comment=""
+        )
+        overlap_ok = True
+        for existing in fallback_clips:
+            overlap_start = max(clip.start, existing.start)
+            overlap_end = min(clip.end, existing.end)
+            if overlap_start < overlap_end:
+                overlap_duration = overlap_end - overlap_start
+                min_duration = min(clip.duration, existing.duration)
+                if (overlap_duration / min_duration) > 0.3:
+                    overlap_ok = False
+                    break
+        if overlap_ok:
+            fallback_clips.append(clip)
+            if len(fallback_clips) >= top_n:
+                break
+    return fallback_clips
 
 
 async def find_best_clips(
     segments: list[dict],
     video_path: Path = None,
-    top_n: int = 5
+    top_n: int = 5,
+    scenes: list = None
 ) -> list[ClipCandidate]:
     """Full pipeline: window → heuristic → AI rank."""
     # Determine video length from transcript segments or scene detector (best effort)
@@ -326,7 +371,8 @@ async def find_best_clips(
         video_path=video_path,
         min_dur=min_dur,
         max_dur=settings.MAX_CLIP_DURATION,
-        max_filtered=max_filtered
+        max_filtered=max_filtered,
+        scenes=scenes
     )
     if not candidates:
         return []

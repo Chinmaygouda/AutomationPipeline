@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow, restyleClip } from '@/lib/api';
+import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow, restyleClip, getClipMetadata } from '@/lib/api';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -30,12 +30,19 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
   const [restyling, setRestyling] = useState(false);
   const [restyleMsg, setRestyleMsg] = useState('');
   const [videoVersion, setVideoVersion] = useState(0);
+  const [meta, setMeta] = useState<any>(null);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
+
+  useEffect(() => {
+    getClipMetadata(clip.id).then(d => {
+      if (d && d.title) setMeta(d);
+    }).catch(() => {});
+  }, [clip.id]);
 
   const handleRestyle = async () => {
     setRestyling(true);
@@ -210,6 +217,39 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
             )}
           </div>
 
+          {/* AI Generated Metadata */}
+          {meta && (
+            <div style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: 12, padding: '12px 14px', marginBottom: 16 }}>
+              <div style={{ fontSize: 10, color: 'var(--success)', fontWeight: 600, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 4 }}>
+                ✨ AI METADATA READY
+              </div>
+              
+              <div style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>TITLE</div>
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.85)', lineHeight: 1.4 }}>{meta.title}</div>
+              </div>
+              
+              <div style={{ marginBottom: 8 }}>
+                <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>DESCRIPTION & TAGS</div>
+                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', lineHeight: 1.4, maxHeight: 60, overflowY: 'auto' }}>
+                  {meta.description}
+                  {meta.hashtags && meta.hashtags.length > 0 && (
+                    <div style={{ color: 'var(--accent)', marginTop: 4 }}>
+                      {Array.isArray(meta.hashtags) ? meta.hashtags.join(' ') : meta.hashtags}
+                    </div>
+                  )}
+                </div>
+              </div>
+              
+              {meta.pinned_comment && (
+                <div>
+                  <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.4)', marginBottom: 2 }}>PINNED COMMENT</div>
+                  <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', fontStyle: 'italic' }}>&quot;{meta.pinned_comment}&quot;</div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
             <a href={downloadClipUrl(clip.id)} download
@@ -266,6 +306,14 @@ export default function ClipsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [imgErrors, setImgErrors]     = useState<Set<string>>(new Set());
   const [previewClip, setPreviewClip] = useState<any | null>(null);
+
+  const parseUTC = (dateStr: string) => {
+    if (!dateStr) return new Date(0);
+    const cleanStr = (dateStr.endsWith('Z') || dateStr.includes('+') || (dateStr.slice(10).includes('-')))
+      ? dateStr
+      : dateStr + 'Z';
+    return new Date(cleanStr);
+  };
 
   const load = () => {
     setLoading(true);
@@ -577,7 +625,7 @@ export default function ClipsPage() {
                       </div>
 
                       {/* Overlay badges */}
-                      <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 5 }}>
+                      <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 5, display: 'flex', alignItems: 'center', gap: 6 }}>
                         <label
                           onClick={e => e.stopPropagation()}
                           style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.6)', borderRadius: 999, padding: '4px 8px', cursor: 'pointer' }}>
@@ -589,6 +637,19 @@ export default function ClipsPage() {
                           />
                           <ScoreRing score={clip.score} />
                         </label>
+                        {clip.created_at && (Date.now() - parseUTC(clip.created_at).getTime()) < 3600000 && (
+                          <span style={{
+                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                            color: '#fff',
+                            padding: '2px 8px',
+                            borderRadius: 6,
+                            fontSize: 9,
+                            fontWeight: 800,
+                            boxShadow: '0 2px 8px rgba(16, 185, 129, 0.4)',
+                            letterSpacing: '0.05em',
+                          }}>NEW</span>
+                        )}
+                      </div>
                       </div>
                       <div style={{ position: 'absolute', top: 8, right: 8 }}>
                         <span className="badge badge-muted" style={{ fontSize: 10 }}>

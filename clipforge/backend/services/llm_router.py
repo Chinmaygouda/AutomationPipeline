@@ -19,7 +19,7 @@ async def fetch_openrouter_models() -> List[Dict[str, Any]]:
     """Fetch active models list from OpenRouter."""
     global _cached_models, _last_fetch_time
     now = time.time()
-    
+
     if _cached_models and (now - _last_fetch_time < CACHE_TTL):
         return _cached_models
 
@@ -36,7 +36,7 @@ async def fetch_openrouter_models() -> List[Dict[str, Any]]:
                     return _cached_models
     except Exception as e:
         print(f"[LLM Router] Failed to fetch OpenRouter models registry: {e}")
-        
+
     # Return previous cache if network request failed, otherwise return empty list
     return _cached_models or []
 
@@ -50,24 +50,24 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     - Exclude models with tiny context windows (< 4096 tokens).
     """
     ranked_list = []
-    
+
     for m in models:
         model_id = m.get("id", "").lower()
         context_length = m.get("context_length", 2048)
-        
+
         # 1. Filter out models with low context window
         if context_length < 4096:
             continue
-            
+
         pricing = m.get("pricing", {})
         prompt_price = float(pricing.get("prompt", 0.0))
         completion_price = float(pricing.get("completion", 0.0))
-        
+
         score = 0.0
-        
+
         # Identify models with negative pricing (usually meta-routers like openrouter/auto)
         is_dynamic_pricing = (prompt_price < 0 or completion_price < 0)
-        
+
         # 2. Prefer Free Models (massive boost)
         is_free = (prompt_price == 0.0 and completion_price == 0.0)
         if is_free:
@@ -76,7 +76,7 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             score -= 500.0
         else:
             score -= (prompt_price + completion_price) * 100000.0
-            
+
         # 3. Boost reasoning & quality instruction models (user prefers accuracy over speed)
         if "deepseek-r1" in model_id or "reasoning" in model_id:
             score += 300.0
@@ -88,7 +88,7 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             score += 120.0
         elif "llama-3" in model_id or "mistral-7b" in model_id or "gemma-2" in model_id:
             score += 50.0
-            
+
         # Keep track of key metadata
         ranked_list.append({
             "id": m.get("id"),
@@ -99,7 +99,7 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "prompt_price": prompt_price,
             "completion_price": completion_price
         })
-        
+
     # Sort in descending order of score
     ranked_list.sort(key=lambda x: x["score"], reverse=True)
     return ranked_list
@@ -111,9 +111,10 @@ async def get_ranked_openrouter_models() -> List[Dict[str, Any]]:
     if not models:
         # Hardcoded fallback list if OpenRouter models registry API is down
         return [
-            {"id": "deepseek/deepseek-r1", "name": "DeepSeek R1", "is_free": False},
-            {"id": "google/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "is_free": False},
-            {"id": "meta-llama/llama-3.3-70b-instruct", "name": "Llama 3.3 70B Instruct", "is_free": False}
+            {"id": "deepseek/deepseek-r1:free",              "name": "DeepSeek R1 (Free)",        "is_free": True,  "score": 1300},
+            {"id": "meta-llama/llama-3.3-70b-instruct:free", "name": "Llama 3.3 70B (Free)",      "is_free": True,  "score": 1150},
+            {"id": "google/gemini-2.5-flash",                "name": "Gemini 2.5 Flash",          "is_free": False, "score": 120},
+            {"id": "meta-llama/llama-3.3-70b-instruct",      "name": "Llama 3.3 70B Instruct",   "is_free": False, "score": 150},
         ]
     return rank_models(models)
 
@@ -132,11 +133,11 @@ async def query_openrouter(prompt: str, model_id: str) -> str:
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.3
     }
-    
+
     start_time = time.time()
     print(f"[LLM Router] Sending request to OpenRouter ({model_id})...")
     print(f"[LLM Router] Waiting for response (Reasoning models like DeepSeek-R1 can take up to 90 seconds to think)...")
-    
+
     # Increase timeout to 120s to allow full thinking time for reasoning models
     async with httpx.AsyncClient(timeout=120.0) as client:
         response = await client.post(url, headers=headers, json=payload)
@@ -173,7 +174,7 @@ async def query_nvidia_nim(prompt: str) -> str:
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.3
     }
-    
+
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(url, headers=headers, json=payload)
         response.raise_for_status()
@@ -190,7 +191,7 @@ async def query_local_ollama(prompt: str) -> str:
         "stream": False,
         "options": {"temperature": 0.3, "num_predict": 500}
     }
-    
+
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(url, json=payload)
         response.raise_for_status()
@@ -201,48 +202,58 @@ async def query_local_ollama(prompt: str) -> str:
 async def route_and_generate(prompt: str) -> str:
     """
     Main orchestration entry point:
-    1. Try the user-configured OPENROUTER_MODEL from Settings first (accuracy/preference focus).
-    2. Try remaining ranked OpenRouter models.
+    1. Try user-configured model first.
+    2. Try remaining ranked OpenRouter models (free first, then paid).
     3. Try Nvidia NIM (if key set).
-    4. If everything fails, raise RuntimeError.
+    4. Raise RuntimeError with full per-provider diagnostics if all fail.
     """
-    # ─── 1. User-Configured Model First ───────────────────────────────────────
+    errors = []
+
+    # ── 1. OpenRouter ─────────────────────────────────────────────────────────
     if settings.OPENROUTER_API_KEY and settings.OPENROUTER_API_KEY.strip():
-        user_model = settings.OPENROUTER_MODEL
+        user_model = getattr(settings, "OPENROUTER_MODEL", None)
         if user_model and user_model.strip():
             try:
                 print(f"[LLM Router] Trying user-configured model: {user_model}")
                 return await query_openrouter(prompt, user_model)
             except Exception as e:
                 print(f"[LLM Router] User model {user_model} failed: {e}. Trying fallback models...")
+                errors.append(f"User model ({user_model}): {e}")
 
-        # ─── 2. OpenRouter Ranked Fallback ────────────────────────────────────
-        ranked_models = await get_ranked_openrouter_models()
-        # Try top 3 fallback models
-        for model_info in ranked_models[:3]:
+        ranked = await get_ranked_openrouter_models()
+        free_models = [m for m in ranked if m.get("is_free")]
+        paid_models = [m for m in ranked if not m.get("is_free")]
+        candidates = free_models[:3] + paid_models[:2]
+
+        for model_info in candidates:
             model_id = model_info["id"]
-            if model_id == user_model:
-                continue  # already tried
+            if user_model and model_id == user_model:
+                continue
+            label = "FREE" if model_info.get("is_free") else "PAID"
             try:
-                print(f"[LLM Router] Routing to Ranked Fallback: {model_id} (Score: {model_info.get('score', 0):.0f})")
-                return await query_openrouter(prompt, model_id)
+                print(f"[LLM Router] → Trying OpenRouter [{label}]: {model_id}")
+                result = await query_openrouter(prompt, model_id)
+                if not result or not result.strip():
+                    raise ValueError("Model returned empty or null content.")
+                print(f"[LLM Router] ✅ OpenRouter '{model_id}' OK.")
+                return result
             except Exception as e:
-                print(f"[LLM Router] Fallback model {model_id} failed: {e}. Trying next...")
+                print(f"[LLM Router] ❌ OpenRouter '{model_id}' error: {e}")
+                errors.append(f"OpenRouter/{model_id}: {e}")
 
-    # ─── 3. Nvidia NIM Routing ────────────────────────────────────────────────
+    # ── 2. Nvidia NIM ─────────────────────────────────────────────────────────
     if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():
         try:
-            print(f"[LLM Router] Routing to Nvidia NIM: {settings.NVIDIA_MODEL}")
-            return await query_nvidia_nim(prompt)
+            print(f"[LLM Router] → Trying Nvidia NIM: {settings.NVIDIA_MODEL}")
+            result = await query_nvidia_nim(prompt)
+            if not result or not result.strip():
+                raise ValueError("Model returned empty or null content.")
+            print(f"[LLM Router] ✅ Nvidia NIM OK.")
+            return result
         except Exception as e:
-            print(f"[LLM Router] Nvidia NIM failed: {e}")
+            print(f"[LLM Router] ❌ Nvidia NIM error: {e}")
+            errors.append(f"Nvidia NIM: {e}")
 
-    # ─── Local Ollama is intentionally DISABLED ───────────────────────────────
-    # Only cloud providers (OpenRouter, Nvidia NIM) are permitted.
-    # Do NOT fall back to local models under any circumstances.
-
-    # ─── Absolute Failure ─────────────────────────────────────────────────────
     raise RuntimeError(
-        "All cloud AI providers (OpenRouter, Nvidia NIM) failed to respond. "
-        "Please check your internet connection or verify your API keys in Settings."
+        "All cloud AI providers failed. Errors: " + (" | ".join(errors) if errors else "API keys not set")
     )

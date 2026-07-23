@@ -8,6 +8,7 @@ from pathlib import Path
 from datetime import datetime
 from celery import Celery
 from backend.core.config import settings
+from backend.services.pipeline_analytics import start_phase, complete_phase
 
 celery_app = Celery(
     "clipforge",
@@ -116,10 +117,12 @@ def check_and_transcode_av1(video_path: Path) -> Path:
 @celery_app.task(bind=True, name="process_video")
 def process_video_task(self, youtube_url: str = None, local_path: str = None,
                        job_id: str = None, auto_publish: bool = False, channel_id: str = None,
-                       num_clips: int = None, caption_style: str = None, reframe_mode: str = None,
-                       burn_captions: bool = False, hook_title: bool = None, **kwargs):
+                       num_clips: int = None, clips_count: int = None, caption_style: str = None,
+                       reframe_mode: str = None, burn_captions: bool = False, hook_title: bool = None,
+                       clip_mode: str = "ai_highlights", **kwargs):
     """
-    Full pipeline: Download → Transcribe → Score → Cut → Reframe → Caption → Burn (optional)
+    Full pipeline: Download → Transcribe → Score/Split → Cut → Reframe → Caption
+    clip_mode: 'ai_highlights' (default AI scoring) or 'equal_split'
     """
     from backend.services.downloader import (
         get_video_info, download_video, extract_youtube_id
@@ -138,6 +141,7 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
     try:
         # ─── Step 1: Download ───────────────────────────────────────────
         update_job_sync(job_id, "downloading", 10, "Downloading video...")
+        _dl_start = start_phase(video_id, "video download")
 
         if youtube_url:
             info = asyncio.run(get_video_info(youtube_url))
@@ -145,11 +149,9 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
             title = info.get("title", "Untitled")
             duration = info.get("duration", 0)
 
-            # Update UI title to real video name as soon as we know it
             update_job_title_sync(job_id, title)
 
             def dl_progress(pct: float):
-                # Map yt-dlp 0–100% → job progress 10–24%
                 mapped = 10 + int(pct * 0.14)
                 update_job_sync(job_id, "downloading", mapped,
                                 f"Downloading video... {pct:.0f}%")
@@ -161,18 +163,14 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
             title = video_file.stem
             yt_id = None
             duration = 0
-            # Update UI title to the filename stem
             update_job_title_sync(job_id, title)
         else:
             raise ValueError("Must provide youtube_url or local_path")
 
         create_video_record(video_id, title, youtube_url or "", yt_id or "", str(video_file), duration, channel_id)
-
-        # Link the Job row to the Video it produced so the UI can navigate job → output
         link_job_video_sync(job_id, video_id)
-
-        # Ensure video is not AV1 before running heavy processing
         check_and_transcode_av1(video_file)
+        complete_phase(video_id, "video download", _dl_start)
 
         # ─── Step 1b: Audio check ───────────────────────────────────────
         max_vol = detect_audio_level(video_file)
@@ -181,29 +179,80 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
         elif max_vol <= -80.0:
             print(f"[Warning] Video has very low/no audio: {max_vol:.1f} dB. Proceeding with visual scene detection.")
 
-
-        # ─── Step 2: Transcribe ─────────────────────────────────────────
-        update_job_sync(job_id, "transcribing", 25, "Transcribing audio...")
+        # ─── Step 2: Transcribe & Detect Scenes in Parallel ─────────────
+        update_job_sync(job_id, "transcribing", 25, "Transcribing audio & detecting scenes...")
+        _tr_start = start_phase(video_id, "transcription")
+        _sd_start = start_phase(video_id, "scene detection")
 
         def transcribe_progress(pct: int, step: str):
-            update_job_sync(job_id, "transcribing", pct, step)
+            mapped_pct = 25 + int((pct - 25) * 15 / 75) if pct > 25 else pct
+            update_job_sync(job_id, "transcribing", mapped_pct, step)
+
+        async def run_parallel_tasks():
+            loop = asyncio.get_running_loop()
+            trans_fut = loop.run_in_executor(None, transcribe_video, video_file, transcribe_progress)
+            if clip_mode != "equal_split":
+                from backend.services.scene_detector import detect_scenes
+                scenes_fut = loop.run_in_executor(None, detect_scenes, video_file)
+            else:
+                async def empty_list():
+                    return []
+                scenes_fut = empty_list()
+                
+            return await asyncio.gather(trans_fut, scenes_fut)
 
         try:
-            transcript = transcribe_video(video_file, update_fn=transcribe_progress)
+            transcript, scenes = asyncio.run(run_parallel_tasks())
             segments = transcript.get("segments", [])
+
+            full_text = " ".join(s.get("text", "") for s in segments).strip()
+            if full_text:
+                import sqlite3 as _sq3
+                _c = _sq3.connect(str(settings.DB_PATH), timeout=30)
+                _c.execute("UPDATE videos SET transcript=? WHERE id=?", (full_text, video_id))
+                _c.commit()
+                _c.close()
+            complete_phase(video_id, "transcription", _tr_start)
+            complete_phase(video_id, "scene detection", _sd_start)
         except Exception as e:
-            print(f"[Transcription] Failed or skipped: {e}")
+            print(f"[Transcription/SceneDetection] Parallel processing error: {e}")
+            complete_phase(video_id, "transcription", _tr_start, success=False, error_message=str(e))
+            complete_phase(video_id, "scene detection", _sd_start, success=False, error_message=str(e))
             segments = []
+            scenes = []
 
-
-        # ─── Step 3: Find Best Clips (AI) ───────────────────────────────
+        # ─── Step 3: Find Best Clips (AI) or Equal Split ───────────────
         update_job_sync(job_id, "analyzing", 45, "AI analyzing viral moments...")
-        clips_to_generate = num_clips if num_clips is not None else settings.CLIPS_PER_VIDEO
-        best_clips = asyncio.run(find_best_clips(
-            segments=segments,
-            video_path=video_file,
-            top_n=clips_to_generate
-        ))
+        _sc_start = start_phase(video_id, "clip scoring")
+        target_clips = num_clips if num_clips is not None else (clips_count if clips_count is not None else settings.CLIPS_PER_VIDEO)
+
+        if clip_mode == "equal_split":
+            from backend.services.equal_splitter import generate_equal_split_segments
+            update_job_sync(job_id, "analyzing", 47, f"Splitting into {target_clips} equal clip(s)...")
+
+            class _ClipProxy:
+                def __init__(self, seg: dict):
+                    self.start     = seg["start"]
+                    self.end       = seg["end"]
+                    self.duration  = seg["duration"]
+                    self.title     = seg["title"]
+                    self.text      = seg["text"]
+                    self.score     = seg["score"]
+                    self.description   = seg["description"]
+                    self.hashtags      = seg["hashtags"]
+                    self.pinned_comment = seg["pinned_comment"]
+
+            raw_segs = generate_equal_split_segments(video_file, target_clips)
+            best_clips = [_ClipProxy(s) for s in raw_segs]
+        else:
+            best_clips = asyncio.run(find_best_clips(
+                segments=segments,
+                video_path=video_file,
+                top_n=target_clips,
+                scenes=scenes
+            ))
+
+        complete_phase(video_id, "clip scoring", _sc_start)
 
         if not best_clips:
             raise ValueError(
@@ -232,6 +281,7 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
 
             try:
                 # Cut raw clip
+                _ffmpeg_start = start_phase(clip_id, "ffmpeg processing")
                 asyncio.run(cut_clip(video_file, raw_clip, clip.start, clip.end))
 
                 # Generate ASS/SRT caption files first
@@ -258,7 +308,6 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                 # Reframe to 9:16 AND burn captions in a single pass — uses REFRAME_MODE from settings if not overridden
                 resolved_reframe_mode = reframe_mode if reframe_mode is not None else settings.REFRAME_MODE
                 template_path = _find_default_template()
-                # Determine hook title text: use scorer clip title (always available at this point)
                 hook_title_text = None
                 if hook_title is True or (hook_title is None and getattr(settings, 'HOOK_TITLE_DEFAULT', True)):
                     hook_title_text = clip.title if clip.title else None
@@ -273,40 +322,22 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
 
                 # Extract thumbnail
                 asyncio.run(extract_thumbnail(final_clip, thumb_file, time=1.0))
+                complete_phase(clip_id, "ffmpeg processing", _ffmpeg_start)
 
-                # Generate unique caption for the clip
-                caption_text = None
+                # Run content understanding ONCE for this clip
                 try:
-                    from backend.services.captions_manager import get_caption_for_clip
-                    caption_text = asyncio.run(get_caption_for_clip(
-                        title=clip.title,
-                        description=clip.text[:200] if clip.text else None,
-                        transcript=clip.text[:500] if clip.text else None,
+                    from backend.services.content_understanding import analyze_content
+                    clip_transcript_segment = clip.text[:800] if hasattr(clip, "text") else ""
+                    asyncio.run(analyze_content(
+                        clip_id=clip_id,
+                        transcript=clip_transcript_segment,
+                        clip_title=clip.title,
+                        scene_intensity=clip.score if hasattr(clip, "score") else 0.0,
                     ))
-                except Exception as cap_err:
-                    print(f"[Pipeline] Caption generation failed for clip {clip_id}: {cap_err}")
-                    caption_text = None
+                except Exception as _cu_err:
+                    print(f"[Pipeline] Content understanding error for {clip_id}: {_cu_err}")
 
-                # Burn captions into video if enabled
-                output_video_path = str(final_clip)
-                if burn_captions and caption_text:
-                    try:
-                        print(f"[Pipeline] Burning caption for clip {clip_id}: style={caption_style}, text={caption_text[:80]}")
-                        from backend.services.caption_burner import burn_caption_to_video
-                        burned_clip = clip_dir / "final_burned.mp4"
-                        output_video_path = asyncio.run(burn_caption_to_video(
-                            input_path=str(final_clip),
-                            output_path=str(burned_clip),
-                            caption=caption_text,
-                            style=resolved_style if 'resolved_style' in locals() else "modern_pop",
-                            position=caption_style if caption_style in {"top", "bottom", "center"} else "bottom",
-                            enable_burning=True
-                        ))
-                        print(f"[Pipeline] Caption burned successfully: {output_video_path}")
-                    except Exception as burn_err:
-                        print(f"[Pipeline] Caption burning failed for clip {clip_id}: {burn_err}. Using original video.")
-                        output_video_path = str(final_clip)
-
+                # Save clip record
                 save_clip_record(
                     clip_id=clip_id,
                     video_id=video_id,
@@ -315,25 +346,23 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                     end=clip.end,
                     duration=clip.duration,
                     score=clip.score,
-                    output_path=output_video_path,
+                    output_path=str(final_clip),
                     thumbnail_path=str(thumb_file),
-                    transcript_segment=clip.text[:500],
-                    caption=caption_text,
+                    transcript_segment=clip.text[:500] if hasattr(clip, "text") else "",
                 )
                 clips_saved += 1
 
-                # ── Generate LLM metadata for review ──────────────────────
+                # Generate LLM metadata for review
                 try:
                     from backend.services.metadata_generator import generate_metadata
                     import json as _json
-                    clip_text = clip.text or ""
+                    clip_text = getattr(clip, "text", "") or ""
                     metadata = asyncio.run(generate_metadata(
                         transcript=clip_text,
                         clip_title=clip.title,
                         clip_duration=clip.duration,
                         segments=adjusted_segs,
                     ))
-                    # Save SRT file if generated
                     srt_save_path = None
                     if metadata.get("srt_content"):
                         srt_save_path = str(clip_dir / "captions.srt")
@@ -346,32 +375,45 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                         pinned_comment=metadata["pinned_comment"],
                         srt_path=srt_save_path,
                     )
-                    print(f"[Pipeline] Metadata ready for clip {clip_id}: '{metadata['title']}'")
                 except Exception as meta_err:
                     print(f"[Pipeline] Metadata generation failed for clip {clip_id}: {meta_err}")
 
                 # Auto-publish if enabled
                 if auto_publish:
                     from backend.services.publisher import upload_short
+                    _up_start = start_phase(clip_id, "upload")
                     try:
+                        print(f"\n[Pipeline] 🚀 UPLOADING clip {i+1}/{total_clips} to YouTube...", flush=True)
                         result = upload_short(
                             video_path=final_clip,
                             title=clip.title,
-                            description=clip.text[:200],
+                            description=getattr(clip, "description", "") or (clip.text[:200] if hasattr(clip, "text") else ""),
                             thumbnail_path=thumb_file,
                         )
+                        youtube_short_id = result["id"]
+                        complete_phase(clip_id, "upload", _up_start)
+
                         import sqlite3
                         conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
                         conn.execute(
                             "UPDATE clips SET publish_status='published', youtube_short_id=?, published_at=? WHERE id=?",
-                            (result["id"], datetime.utcnow().isoformat(), clip_id)
+                            (youtube_short_id, datetime.utcnow().isoformat(), clip_id)
                         )
                         conn.commit()
                         conn.close()
+
+                        # Start performance tracker
+                        try:
+                            from backend.new_files.performance_tracker import start_tracking
+                            start_tracking(clip_id, youtube_short_id)
+                        except Exception as tracker_err:
+                            print(f"[Pipeline] Could not start tracker for {clip_id}: {tracker_err}")
+
                     except Exception as e:
+                        complete_phase(clip_id, "upload", _up_start, success=False, error_message=str(e))
                         print(f"[Pipeline] Auto-publish failed for clip {clip_id}: {e}")
 
-                # Clean up intermediate files to save disk space
+                # Clean up intermediate files
                 try:
                     if raw_clip.exists():
                         raw_clip.unlink()
@@ -382,11 +424,7 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                     if srt_file.exists():
                         srt_file.unlink()
                 except Exception as cleanup_err:
-                    print(f"[Cleanup] Failed to remove intermediate clip files for {clip_id}: {cleanup_err}")
-
             except Exception as clip_err:
-                # Issue 9 fix: one failing clip must not corrupt the whole job.
-                # Clean up its partial directory so no orphaned files remain.
                 print(f"[Pipeline] Clip {i+1}/{total_clips} failed, skipping: {clip_err}")
                 try:
                     import shutil

@@ -194,10 +194,12 @@ export default function DashboardPage() {
   const [url, setUrl] = useState('');
   const [numClips, setNumClips] = useState<number | ''>('');
   const [customClips, setCustomClips] = useState('');
+  const [clipsCount, setClipsCount] = useState(3);
+  const [clipMode, setClipMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
   const [showModal, setShowModal] = useState(false);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingUrl, setPendingUrl] = useState('');
-  const [captionStyle, setCaptionStyle] = useState('dynamic');
+  const [captionStyle, setCaptionStyle] = useState('modern_pop');
   const [reframeMode, setReframeMode] = useState('blur');
   const [burnCaptions, setBurnCaptions] = useState(false);
   const [hookTitle, setHookTitle] = useState(true);
@@ -405,6 +407,55 @@ export default function DashboardPage() {
                 {loading ? '⏳' : '⚡ Generate'}
               </button>
             </div>
+          </div>
+
+          <div style={{ marginBottom: 20 }}>
+            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Clips to Generate</label>
+            <input
+              type="number"
+              min="1"
+              max="10"
+              className="input-field"
+              value={clipsCount}
+              onChange={e => setClipsCount(parseInt(e.target.value) || 3)}
+              style={{ width: '100px' }}
+            />
+          </div>
+
+          {/* ── Clip Generation Mode toggle ── */}
+          <div style={{ marginBottom: 20 }}>
+            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 10 }}>
+              Clip Generation Mode
+            </label>
+            <div style={{
+              display: 'inline-flex', borderRadius: 10, overflow: 'hidden',
+              border: '1px solid var(--border)', background: 'var(--bg-secondary)',
+            }}>
+              {(
+                [['ai_highlights', '🧠 AI Highlights'], ['equal_split', '✂️ Equal Split']] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  onClick={() => setClipMode(mode)}
+                  style={{
+                    padding: '8px 18px', fontSize: 13, fontWeight: 600,
+                    cursor: 'pointer', border: 'none', transition: 'all 0.15s',
+                    background: clipMode === mode
+                      ? 'linear-gradient(135deg,#6366f1,#8b5cf6)'
+                      : 'transparent',
+                    color: clipMode === mode ? '#fff' : 'var(--text-secondary)',
+                    borderRight: mode === 'ai_highlights' ? '1px solid var(--border)' : 'none',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+              {clipMode === 'ai_highlights'
+                ? 'AI detects and scores the most engaging moments.'
+                : `Splits the video into ${clipsCount} equal segments.`}
+            </p>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
