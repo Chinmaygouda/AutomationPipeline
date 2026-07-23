@@ -1055,18 +1055,67 @@ async def burn_captions(
     input_path: Path,
     output_path: Path,
     srt_path: Path,
+    use_ass: bool = False,
 ) -> Path:
     """Burn styled SRT captions into video."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Style: white bold text, black outline, centered, positioned cleanly at the bottom
-    # Note: ffmpeg's subtitles filter for SRT defaults to PlayResY=288.
-    # Therefore, MarginV=30 is ~10% up from the bottom, and FontSize=14 is perfectly proportioned.
-    style = (
-        "FontName=Arial,FontSize=14,Bold=1,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-        "Outline=2,Shadow=1,Alignment=2,MarginV=30"
-    )
+    if use_ass:
+        sub_path_str = str(srt_path).replace("\\", "/")
+        vf = f"ass={sub_path_str}"
+    else:
+        style = (
+            "FontName=Arial,FontSize=14,Bold=1,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+            "Outline=2,Shadow=1,Alignment=2,MarginV=30"
+        )
+        sub_path_str = str(srt_path).replace("\\", "/")
+        vf = f"subtitles={sub_path_str}:force_style=\'{style}\'"
+
+    code, _, err = await run_ffmpeg([
+        "-i", str(input_path),
+        "-vf", vf,
+        "-c:v", "libx264",
+        "-c:a", "aac",
+        "-preset", "fast",
+        "-crf", "23",
+        str(output_path)
+    ])
+
+    if code != 0:
+        raise RuntimeError(f"Caption burn failed: {err}")
+    return output_path
+
+
+# ── SRT Caption Generator ────────────────────────────────────────────────────
+
+def generate_srt(segments: list[dict], output_path: Path) -> Path:
+    """Generate SRT subtitle file from Whisper segments."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def fmt_time(seconds: float) -> str:
+        h = int(seconds // 3600)
+        m = int((seconds % 3600) // 60)
+        s = int(seconds % 60)
+        ms = int((seconds % 1) * 1000)
+        return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        for i, seg in enumerate(segments, 1):
+            f.write(f"{i}\n")
+            start_ts = fmt_time(seg["start"])
+            end_ts = fmt_time(seg["end"])
+            f.write(f"{start_ts} --> {end_ts}\n")
+            text = seg["text"].strip()
+            words = text.split()
+            if len(words) > 8:
+                mid = len(words) // 2
+                text = " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
+            f.write(f"{text}\n\n")
+
+    return output_path
+
+
 # ── ASS Subtitle Generator (Styled) ─────────────────────────────────────────
 
 def chunk_words(words: list[dict], max_words: int = 3, max_duration: float = 1.5, max_gap: float = 0.3) -> list[list[dict]]:
