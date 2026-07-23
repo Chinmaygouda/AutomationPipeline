@@ -153,6 +153,71 @@ def _upsert_metadata_sqlite(video_id: str, meta: dict):
     conn.close()
 
 
+def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num: int) -> None:
+    """
+    Save SEO analysis snapshot to seo_analysis table after each optimization.
+    This is the write side of the seo_analysis loop — the read side (_get_seo_analysis)
+    already exists. Without this, the table stays empty forever.
+    """
+    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS seo_analysis (
+               id              INTEGER PRIMARY KEY AUTOINCREMENT,
+               clip_id         TEXT NOT NULL,
+               seo_json        TEXT NOT NULL,
+               seo_score       REAL,
+               ctr_score       REAL,
+               poll_num        INTEGER,
+               created_at      TEXT
+           )"""
+    )
+    # Build a structured SEO snapshot from the generated metadata
+    tags = meta.get("tags", [])
+    hashtags = meta.get("hashtags", [])
+    title = meta.get("title", "")
+
+    # Heuristic SEO score: based on title length, tag count, hashtag count
+    title_score = min(len(title) / 60.0, 1.0) * 40       # 40 pts for full title
+    tag_score = min(len(tags) / 15.0, 1.0) * 30           # 30 pts for 15 tags
+    hashtag_score = min(len(hashtags) / 5.0, 1.0) * 30    # 30 pts for 5 hashtags
+    seo_score = round(title_score + tag_score + hashtag_score, 1)
+
+    # CTR score heuristic: title starts with emotion/number + has emoji
+    has_emoji = any(ord(c) > 127 for c in title)
+    starts_strong = title and title[0].isupper()
+    ctr_score = round((50 if has_emoji else 0) + (50 if starts_strong else 0), 1)
+
+    seo_json = json.dumps({
+        "title": title,
+        "tags": tags,
+        "hashtags": hashtags,
+        "seo_score": seo_score,
+        "ctr_score": ctr_score,
+        "view_score_at_optimization": current_score,
+        "missing_keywords": [],
+        "weak_hashtags": [],
+        "recommended_hashtags": hashtags[:5],
+        "poll_num": poll_num,
+    })
+
+    conn.execute(
+        """INSERT INTO seo_analysis (clip_id, seo_json, seo_score, ctr_score, poll_num, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (
+            clip_id,
+            seo_json,
+            seo_score,
+            ctr_score,
+            poll_num,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    logger.info("[Optimizer] SEO snapshot saved for clip_id=%s (seo_score=%.1f, ctr=%.1f)",
+                clip_id, seo_score, ctr_score)
+
+
 def _log_optimization_sqlite(video_id: str, attempt: int, meta: dict, score: float | None):
     """Append an optimization attempt record to the 'optimizations' table."""
     conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
@@ -453,6 +518,14 @@ async def run_single_optimization(
         logger.info("[Optimizer] ✅  Metadata saved to local DB.")
     except Exception as exc:
         logger.error("[Optimizer] ❌  Local DB write failed: %s", exc)
+
+    # ── Step 6b: Save SEO analysis snapshot (Phase 1 wiring) ────────────────────
+    try:
+        await asyncio.get_event_loop().run_in_executor(
+            None, _save_seo_analysis, video_id, meta, current_score, poll_num
+        )
+    except Exception as exc:
+        logger.warning("[Optimizer] ⚠  SEO snapshot write failed (non-fatal): %s", exc)
 
     # ── Step 7: Post pinned comment (best-effort) ─────────────────────────
     _section("STEP 7 — Posting pinned comment")

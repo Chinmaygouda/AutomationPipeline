@@ -159,7 +159,7 @@ def start_tracking(video_id: str, youtube_video_id: str) -> str:
 
         if not existing:
             now = datetime.utcnow()
-            next_check = now + timedelta(hours=2)
+            next_check = now + timedelta(hours=2)  # Default: 2 hours after upload
             conn.execute(
                 """INSERT INTO video_tracking_queue
                        (id, clip_id, youtube_video_id, uploaded_at, next_check_at, optimization_attempts, status)

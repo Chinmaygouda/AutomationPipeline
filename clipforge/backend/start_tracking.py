@@ -100,7 +100,7 @@ def main():
     print(f"  initial wait   : {initial_wait}s ({initial_wait//60} min) — 5 min after publish")
     print(f"  recheck wait   : {recheck_wait}s ({recheck_wait//60} min) — between polls")
     print(f"  max polls      : {max_polls}")
-    print(f"  score threshold: 8.0  (lower → optimize)")
+    print(f"  score threshold: 8.0  (lower -> optimize)")
     print("=" * 60)
     print()
 
