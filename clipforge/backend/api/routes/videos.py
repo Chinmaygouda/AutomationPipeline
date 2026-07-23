@@ -20,6 +20,8 @@ router = APIRouter(prefix="/api/videos", tags=["videos"])
 @router.post("/url")
 async def process_youtube_url(
     url: str = Form(...),
+    clips_count: int = Form(3),
+    clip_mode: str = Form("ai_highlights"),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
@@ -70,7 +72,7 @@ async def process_youtube_url(
 
     # Dispatch Celery task
     task = process_video_task.apply_async(
-        kwargs={"youtube_url": url, "job_id": job_id},
+        kwargs={"youtube_url": url, "job_id": job_id, "clips_count": clips_count, "clip_mode": clip_mode},
         task_id=job_id
     )
     job.celery_task_id = task.id
@@ -82,6 +84,8 @@ async def process_youtube_url(
 @router.post("/upload")
 async def upload_video_file(
     file: UploadFile = File(...),
+    clips_count: int = Form(3),
+    clip_mode: str = Form("ai_highlights"),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
@@ -114,7 +118,7 @@ async def upload_video_file(
 
     # Dispatch
     task = process_video_task.apply_async(
-        kwargs={"local_path": str(file_path), "job_id": job_id},
+        kwargs={"local_path": str(file_path), "job_id": job_id, "clips_count": clips_count, "clip_mode": clip_mode},
         task_id=job_id
     )
     job.celery_task_id = task.id

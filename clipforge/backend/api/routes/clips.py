@@ -24,7 +24,7 @@ async def list_clips(video_id: str | None = None, db: AsyncSession = Depends(get
     query = (
         select(Clip, Video.title.label("source_title"), Video.youtube_url.label("source_url"))
         .outerjoin(Video, Clip.video_id == Video.id)
-        .order_by(desc(Clip.score))
+        .order_by(desc(Clip.created_at))  # newest clips first by default
     )
     if video_id:
         query = query.where(Clip.video_id == video_id)

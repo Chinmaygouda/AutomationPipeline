@@ -65,7 +65,18 @@ async def cut_clip(
     return output_path
 
 
-def detect_best_crop_x(video_path: Path, crop_w: int, width: int, height: int) -> int:
+_face_cascade = None
+
+def get_face_cascade():
+    global _face_cascade
+    if _face_cascade is None:
+        import cv2
+        cascade_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+        _face_cascade = cv2.CascadeClassifier(cascade_path)
+    return _face_cascade
+
+
+def detect_best_crop_x(video_path: Path, crop_w: int, width: int, height: int, start_sec: float = None, end_sec: float = None) -> int:
     """
     Scans the video using OpenCV face detection (Haar Cascade) to find the best horizontal crop X.
     Centers the crop around the main subject (median face X coordinate).
@@ -85,17 +96,23 @@ def detect_best_crop_x(video_path: Path, crop_w: int, width: int, height: int) -
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not fps or fps <= 0:
             fps = 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        cascade_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
-        face_cascade = cv2.CascadeClassifier(cascade_path)
-        if face_cascade.empty():
+        if start_sec is not None and end_sec is not None:
+            start_frame = int(start_sec * fps)
+            end_frame = min(int(end_sec * fps), int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+            total_frames = end_frame - start_frame
+        else:
+            start_frame = 0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        face_cascade = get_face_cascade()
+        if face_cascade is None or face_cascade.empty():
             cap.release()
             return default_x
 
         # Sample 1 frame per second (limit to max 30 frames to keep it fast)
         sample_interval = max(1, int(fps))
-        frame_indices = list(range(0, total_frames, sample_interval))
+        frame_indices = list(range(start_frame, start_frame + total_frames, sample_interval))
         if len(frame_indices) > 30:
             step = len(frame_indices) / 30
             frame_indices = [frame_indices[int(i * step)] for i in range(30)]
@@ -246,11 +263,13 @@ async def burn_captions(
     """Burn styled SRT captions into video."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Style: white bold text, black outline, centered
+    # Style: white bold text, black outline, centered, positioned cleanly at the bottom
+    # Note: ffmpeg's subtitles filter for SRT defaults to PlayResY=288.
+    # Therefore, MarginV=30 is ~10% up from the bottom, and FontSize=14 is perfectly proportioned.
     style = (
-        "FontName=Arial,FontSize=16,Bold=1,"
+        "FontName=Arial,FontSize=14,Bold=1,"
         "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-        "Outline=2,Shadow=1,Alignment=2,MarginV=60"
+        "Outline=2,Shadow=1,Alignment=2,MarginV=30"
     )
 
     vf = f"subtitles={str(srt_path).replace(chr(92), '/')}:force_style='{style}'"
@@ -293,4 +312,100 @@ def generate_srt(segments: list[dict], output_path: Path) -> Path:
                 text = " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
             f.write(f"{text}\n\n")
 
+    return output_path
+
+
+async def extract_final_clip(
+    input_path: Path,
+    output_path: Path,
+    start: float,
+    end: float,
+    srt_path: Path = None,
+    mode: str = None
+) -> Path:
+    """
+    Unified, single-pass video pipeline step:
+    1. Cut segment (seek start, limit duration).
+    2. Reframe (blur/fit/crop) to 9:16 vertical.
+    3. Burn subtitles/captions (if srt_path provided).
+    All done in a single FFmpeg command to eliminate intermediate files and multiple re-encodings.
+    """
+    if mode is None:
+        mode = getattr(settings, "REFRAME_MODE", "blur")
+
+    width, height = await get_video_dimensions(input_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    target_w, target_h = 1080, 1920
+    input_ratio = width / height
+    target_ratio = target_w / target_h
+
+    # Case 1: Source is already vertical or square — just scale + pad
+    if input_ratio <= target_ratio + 0.02:
+        vf = (
+            f"setsar=1,"
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+        )
+
+    # Case 2: Landscape + fit mode — letterbox
+    elif mode == "fit":
+        vf = (
+            f"setsar=1,"
+            f"scale={target_w}:-2:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+        )
+
+    # Case 3: Landscape + blur mode
+    elif mode == "blur":
+        vf = (
+            f"split[original][copy];"
+            f"[copy]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+            f"crop={target_w}:{target_h},"
+            f"boxblur=20:10[bg];"
+            f"[original]scale={target_w}:-2[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1"
+        )
+
+    # Case 4: Landscape + crop mode (smart face detection)
+    else:
+        crop_h = height
+        crop_w = int(height * 9 / 16)
+        if crop_w > width:
+            crop_w = width
+            crop_h = int(width * 16 / 9)
+        crop_x = await asyncio.to_thread(detect_best_crop_x, input_path, crop_w, width, height, start, end)
+        crop_y = (height - crop_h) // 2
+        vf = (
+            f"setsar=1,"
+            f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+        )
+
+    # Append subtitles if provided
+    if srt_path and srt_path.exists():
+        style = (
+            "FontName=Arial,FontSize=14,Bold=1,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+            "Outline=2,Shadow=1,Alignment=2,MarginV=30"
+        )
+        subtitles_filter = f"subtitles={str(srt_path).replace(chr(92), '/')}:force_style='{style}'"
+        vf = vf + f",{subtitles_filter}"
+
+    duration = end - start
+    code, _, err = await run_ffmpeg([
+        "-ss", str(start),
+        "-i", str(input_path),
+        "-t", str(duration),
+        "-vf", vf,
+        "-c:v", "libx264",
+        "-c:a", "aac",
+        "-preset", "fast",
+        "-crf", "23",
+        str(output_path)
+    ])
+
+    if code != 0:
+        raise RuntimeError(f"FFmpeg pipeline extraction failed: {err}")
     return output_path

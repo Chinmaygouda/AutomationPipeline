@@ -216,11 +216,19 @@ export default function ClipsPage() {
   const [clips, setClips]             = useState<any[]>([]);
   const [loading, setLoading]         = useState(true);
   const [filter, setFilter]           = useState<'all' | 'draft' | 'published'>('all');
-  const [sortBy, setSortBy]           = useState<'score' | 'date' | 'duration'>('score');
+  const [sortBy, setSortBy]           = useState<'score' | 'date' | 'duration'>('date');
   const [groupBySource, setGroupBySource] = useState(false);
   const [search, setSearch]           = useState('');
   const [imgErrors, setImgErrors]     = useState<Set<string>>(new Set());
   const [previewClip, setPreviewClip] = useState<any | null>(null);
+
+  const parseUTC = (dateStr: string) => {
+    if (!dateStr) return new Date(0);
+    const cleanStr = (dateStr.endsWith('Z') || dateStr.includes('+') || (dateStr.slice(10).includes('-')))
+      ? dateStr
+      : dateStr + 'Z';
+    return new Date(cleanStr);
+  };
 
   const load = () => {
     setLoading(true);
@@ -454,8 +462,20 @@ export default function ClipsPage() {
                       </div>
 
                       {/* Overlay badges */}
-                      <div style={{ position: 'absolute', top: 8, left: 8 }}>
+                      <div style={{ position: 'absolute', top: 8, left: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
                         <ScoreRing score={clip.score} />
+                        {clip.created_at && (Date.now() - parseUTC(clip.created_at).getTime()) < 3600000 && (
+                          <span style={{
+                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                            color: '#fff',
+                            padding: '2px 8px',
+                            borderRadius: 6,
+                            fontSize: 9,
+                            fontWeight: 800,
+                            boxShadow: '0 2px 8px rgba(16, 185, 129, 0.4)',
+                            letterSpacing: '0.05em',
+                          }}>NEW</span>
+                        )}
                       </div>
                       <div style={{ position: 'absolute', top: 8, right: 8 }}>
                         <span className="badge badge-muted" style={{ fontSize: 10 }}>

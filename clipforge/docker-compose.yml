@@ -17,6 +17,7 @@ services:
     container_name: clipforge_backend
     ports:
       - "8000:8000"
+      - "8080:8080"
     volumes:
       - ./backend:/app/backend
       - ./uploads:/app/uploads

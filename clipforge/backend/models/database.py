@@ -10,6 +10,15 @@ engine = create_async_engine(
     connect_args={"check_same_thread": False},
 )
 
+from sqlalchemy import event
+
+@event.listens_for(engine.sync_engine, "connect")
+def set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL;")
+    cursor.execute("PRAGMA synchronous=NORMAL;")
+    cursor.close()
+
 AsyncSessionLocal = async_sessionmaker(
     engine, class_=AsyncSession, expire_on_commit=False
 )
@@ -28,8 +37,16 @@ async def get_db():
 
 
 async def init_db():
+    from sqlalchemy import text
     async with engine.begin() as conn:
+        await conn.execute(text("PRAGMA journal_mode=WAL;"))
+        await conn.execute(text("PRAGMA synchronous=NORMAL;"))
         await conn.run_sync(Base.metadata.create_all)
+        # Attempt to add Phase 5 column to existing schema
+        try:
+            await conn.execute(text("ALTER TABLE videos ADD COLUMN auto_optimize BOOLEAN DEFAULT 1;"))
+        except Exception:
+            pass  # Ignore if it already exists
 
 
 async def cleanup_orphaned_jobs():

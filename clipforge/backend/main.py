@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from backend.models.database import init_db, cleanup_orphaned_jobs, AsyncSessionLocal
 from backend.core.config import settings
-from backend.api.routes import videos, clips, jobs, channels, publish
+from backend.api.routes import videos, clips, jobs, channels, publish, analytics
 
 
 # ── Scheduler ──────────────────────────────────────────────────────────────
@@ -21,6 +21,18 @@ async def scheduled_channel_check():
     from backend.services.channel_monitor import run_channel_monitor
     async with AsyncSessionLocal() as db:
         await run_channel_monitor(db)
+
+
+async def scheduled_publish_check():
+    """Run every minute to check for scheduled clips and publish them."""
+    from backend.tasks.scheduler import run_auto_publisher
+    await run_auto_publisher()
+
+
+async def scheduled_tracker_check():
+    """Run every minute to run the real-time delayed optimization check."""
+    from backend.tasks.scheduler import run_tracker_job
+    await run_tracker_job()
 
 
 # ── App Lifespan ────────────────────────────────────────────────────────────
@@ -39,8 +51,28 @@ async def lifespan(app: FastAPI):
         id="channel_monitor",
         replace_existing=True,
     )
+    
+    scheduler.add_job(
+        scheduled_publish_check,
+        "interval",
+        minutes=1,
+        id="auto_publisher",
+        replace_existing=True,
+    )
+
+    scheduler.add_job(
+        scheduled_tracker_check,
+        "interval",
+        minutes=1,
+        id="realtime_tracker",
+        replace_existing=True,
+    )
+    
     scheduler.start()
     print(f"[ClipForge] Channel monitor scheduled every {settings.CHANNEL_CHECK_INTERVAL_MINUTES} min")
+    print(f"[ClipForge] Auto-publisher scheduled every 1 min")
+    print(f"[ClipForge] Real-time delayed tracker scheduled every 1 min")
+
 
     yield
 
@@ -74,6 +106,7 @@ app.include_router(clips.router)
 app.include_router(jobs.router)
 app.include_router(channels.router)
 app.include_router(publish.router)
+app.include_router(analytics.router)   # Phase 4 — performance tracking
 
 # ── Static Files (output videos/thumbnails) ─────────────────────────────────
 app.mount("/outputs", StaticFiles(directory=str(settings.OUTPUT_DIR)), name="outputs")

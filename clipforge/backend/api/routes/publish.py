@@ -1,12 +1,12 @@
 """API Routes — YouTube Publishing"""
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Body
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from pydantic import BaseModel
 from pathlib import Path
 from backend.models.database import get_db
-from backend.models.models import Clip
+from backend.models.models import Clip, VideoMetadata
 
 router = APIRouter(prefix="/api/publish", tags=["publish"])
 
@@ -21,6 +21,88 @@ class PublishRequest(BaseModel):
 
 class OAuthCallbackRequest(BaseModel):
     code: str
+
+
+# ─── NEW: Save AI-generated metadata ─────────────────────────────────────────
+
+@router.get("/metadata/{video_id}")
+async def get_metadata(video_id: str, db: AsyncSession = Depends(get_db)):
+    """Fetch stored AI metadata for a video (used to auto-fill publish form)."""
+    result = await db.execute(select(VideoMetadata).where(VideoMetadata.video_id == video_id))
+    meta = result.scalar_one_or_none()
+    if not meta:
+        return {}  # Return empty dict — frontend treats this as "no metadata saved yet"
+    return {
+        "title": meta.title,
+        "description": meta.description,
+        "tags": meta.tags.split(",") if meta.tags else [],
+        "hashtags": meta.hashtags.split(",") if meta.hashtags else [],
+        "pinned_comment": meta.pinned_comment,
+        "caption_path": meta.caption_path,
+    }
+
+
+@router.post("/metadata/{video_id}")
+
+async def save_metadata(
+    video_id: str,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upsert AI-generated (or user-edited) metadata for a video."""
+    result = await db.execute(select(VideoMetadata).where(VideoMetadata.video_id == video_id))
+    existing = result.scalar_one_or_none()
+
+    tags_str = (
+        ",".join(payload.get("tags", []))
+        if isinstance(payload.get("tags"), list)
+        else payload.get("tags", "")
+    )
+    hashtags_str = (
+        ",".join(payload.get("hashtags", []))
+        if isinstance(payload.get("hashtags"), list)
+        else payload.get("hashtags", "")
+    )
+
+    if existing:
+        existing.title = payload.get("title", existing.title)
+        existing.description = payload.get("description", existing.description)
+        existing.tags = tags_str or existing.tags
+        existing.hashtags = hashtags_str or existing.hashtags
+        existing.pinned_comment = payload.get("pinned_comment", existing.pinned_comment)
+        existing.caption_path = payload.get("caption_path", existing.caption_path)
+    else:
+        meta = VideoMetadata(
+            video_id=video_id,
+            title=payload.get("title", "Untitled"),
+            description=payload.get("description", ""),
+            tags=tags_str,
+            hashtags=hashtags_str,
+            pinned_comment=payload.get("pinned_comment"),
+            caption_path=payload.get("caption_path"),
+        )
+        db.add(meta)
+
+    await db.commit()
+    return {"status": "saved", "video_id": video_id}
+
+
+# ─── EXISTING ROUTES (unchanged) ──────────────────────────────────────────────
+
+@router.post("/oauth-callback")
+async def oauth_callback(body: OAuthCallbackRequest):
+    """Exchange authorization code for credentials and save token."""
+    from backend.services.publisher import exchange_code_for_token
+    try:
+        code = body.code
+        if "code=" in code:
+            from urllib.parse import urlparse, parse_qs
+            parsed = urlparse(code)
+            code = parse_qs(parsed.query).get("code", [code])[0]
+        exchange_code_for_token(code)
+        return {"status": "success", "message": "YouTube authorized successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/auth-status")

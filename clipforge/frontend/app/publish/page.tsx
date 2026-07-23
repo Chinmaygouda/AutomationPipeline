@@ -37,7 +37,7 @@ function PublishPageContent() {
     listClips().then(data => {
       setClips(data);
       if (clipParam) {
-        const found = data.find(c => c.id === clipParam);
+        const found = data.find((c: any) => c.id === clipParam);
         if (found) loadClip(found);
       }
     }).catch(() => {});
@@ -210,7 +210,7 @@ function PublishPageContent() {
             <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Choose Clip</label>
             <select className="input-field" value={selectedClip?.id || ''} onChange={e => handleSelectClip(e.target.value)}>
               <option value="" disabled>-- Select a Clip to Publish --</option>
-              {clips.map(c => (
+              {clips.map((c: any) => (
                 <option key={c.id} value={c.id}>
                   {c.title} ({(c.score || 0).toFixed(1)} ★)
                 </option>

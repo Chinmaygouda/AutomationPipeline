@@ -37,6 +37,7 @@ class Video(Base):
     thumbnail_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     channel_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_optimize: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")  # Phase 5
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -92,3 +93,114 @@ class Channel(Base):
     last_video_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     clips_generated: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+class VideoMetadata(Base):
+    __tablename__ = "metadata"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    video_id: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    tags: Mapped[str | None] = mapped_column(String, nullable=True)  # comma‑separated
+    hashtags: Mapped[str | None] = mapped_column(String, nullable=True)  # comma‑separated
+    pinned_comment: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    caption_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+class VideoAnalytics(Base):
+    __tablename__ = "video_analytics"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    video_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    view_count: Mapped[int] = mapped_column(Integer, default=0)
+    like_count: Mapped[int] = mapped_column(Integer, default=0)
+    comment_count: Mapped[int] = mapped_column(Integer, default=0)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    view_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+class OptimizationLog(Base):
+    __tablename__ = "optimizations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    video_id: Mapped[str] = mapped_column(String, nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    new_title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    new_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_tags: Mapped[str | None] = mapped_column(String, nullable=True)
+    new_hashtags: Mapped[str | None] = mapped_column(String, nullable=True)
+    view_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class VideoTrackingQueue(Base):
+    __tablename__ = "video_tracking_queue"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(String, nullable=False)
+    youtube_video_id: Mapped[str] = mapped_column(String(50), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    next_check_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    optimization_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="active")
+
+
+class ContentAnalysis(Base):
+    __tablename__ = "content_analysis"
+
+    clip_id: Mapped[str] = mapped_column(String, primary_key=True)
+    niche: Mapped[str] = mapped_column(String(200), nullable=False)
+    topic: Mapped[str] = mapped_column(String(500), nullable=False)
+    emotions: Mapped[str] = mapped_column(String(500), nullable=False)
+    audience_type: Mapped[str] = mapped_column(String(500), nullable=False)
+    searchable_keywords: Mapped[str] = mapped_column(Text, nullable=False)
+    long_tail_keywords: Mapped[str] = mapped_column(Text, nullable=False)
+    hashtag_candidates: Mapped[str] = mapped_column(Text, nullable=False)
+    hook_type: Mapped[str] = mapped_column(String(200), nullable=False)
+    pacing: Mapped[str] = mapped_column(String(100), nullable=False)
+    sentiment_score: Mapped[float] = mapped_column(Float, nullable=False)
+    analysis_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SEOAnalysis(Base):
+    __tablename__ = "seo_analysis"
+
+    clip_id: Mapped[str] = mapped_column(String, primary_key=True)
+    seo_score: Mapped[float] = mapped_column(Float, nullable=False)
+    ctr_score: Mapped[float] = mapped_column(Float, nullable=False)
+    discoverability_score: Mapped[float] = mapped_column(Float, nullable=False)
+    missing_keywords: Mapped[str] = mapped_column(Text, nullable=False)
+    recommended_hashtags: Mapped[str] = mapped_column(Text, nullable=False)
+    weak_hashtags: Mapped[str] = mapped_column(Text, nullable=False)
+    seo_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class OptimizationContext(Base):
+    __tablename__ = "optimization_context"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(String, nullable=False)
+    previous_titles: Mapped[str] = mapped_column(Text, default="")
+    previous_descriptions: Mapped[str] = mapped_column(Text, default="")
+    previous_hashtags: Mapped[str] = mapped_column(Text, default="")
+    optimization_attempt: Mapped[int] = mapped_column(Integer, default=0)
+    optimization_reason: Mapped[str] = mapped_column(String(500), default="")
+    previous_scores: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class PipelineMetrics(Base):
+    __tablename__ = "pipeline_metrics"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(String, nullable=False)
+    phase_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    success: Mapped[bool] = mapped_column(Boolean, default=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+

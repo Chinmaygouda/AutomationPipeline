@@ -118,11 +118,79 @@ def upload_short(
         except Exception as e:
             print(f"[Publisher] Thumbnail upload failed: {e}")
 
+    # ── Insert tracking entry after successful upload ───────────────────────
+    try:
+        import sqlite3
+        import uuid
+        from datetime import datetime, timedelta
+
+        extracted_clip_id = Path(video_path).parent.name
+        if not extracted_clip_id or extracted_clip_id in ("uploads", "outputs", "backend", "tmp", "") or len(extracted_clip_id) < 10:
+            extracted_clip_id = video_id
+
+        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
+        now = datetime.utcnow()
+        next_check = now + timedelta(hours=2)
+        conn.execute(
+            """INSERT INTO video_tracking_queue
+                   (id, clip_id, youtube_video_id, uploaded_at, next_check_at, optimization_attempts, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(uuid.uuid4()),
+                extracted_clip_id,
+                video_id,
+                now.isoformat(),
+                next_check.isoformat(),
+                0,
+                "active"
+            )
+        )
+        conn.commit()
+        conn.close()
+        print(f"[Publisher] Successfully added {extracted_clip_id} to tracking queue (next check: {next_check.isoformat()})")
+    except Exception as db_err:
+        print(f"[Publisher] Failed to insert tracking entry: {db_err}")
+
     return {
         "id": video_id,
         "url": f"https://www.youtube.com/shorts/{video_id}",
         "title": short_title,
     }
+
+
+
+def update_video_metadata(
+    youtube_video_id: str,
+    title: str,
+    description: str,
+    tags: list[str] | None = None,
+) -> dict:
+    """
+    Update the title, description, and tags of an already-published YouTube video.
+    Used by the Phase 5 auto-optimizer.
+
+    Returns the updated video resource snippet.
+    """
+    youtube = get_youtube_client()
+
+    # Fetch current snippet (categoryId is required in the update body)
+    current = youtube.videos().list(
+        part="snippet",
+        id=youtube_video_id,
+    ).execute()
+    if not current.get("items"):
+        raise RuntimeError(f"Video '{youtube_video_id}' not found on YouTube.")
+
+    snippet = current["items"][0]["snippet"]
+    snippet["title"] = title[:100]
+    snippet["description"] = description[:5000]
+    snippet["tags"] = (tags or []) + ["shorts", "viral", "trending"]
+
+    response = youtube.videos().update(
+        part="snippet",
+        body={"id": youtube_video_id, "snippet": snippet},
+    ).execute()
+    return response.get("snippet", {})
 
 
 def get_channel_info() -> dict:
@@ -166,3 +234,26 @@ def get_oauth_url() -> str:
     flow.redirect_uri = "http://localhost:8080"
     auth_url, _ = flow.authorization_url(prompt="consent")
     return auth_url
+
+
+def exchange_code_for_token(code: str):
+    """Exchange OAuth authorization code for credentials and save token."""
+    client_config = {
+        "installed": {
+            "client_id": settings.YOUTUBE_CLIENT_ID,
+            "client_secret": settings.YOUTUBE_CLIENT_SECRET,
+            "redirect_uris": ["http://localhost:8080"],
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+    }
+    flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
+    flow.redirect_uri = "http://localhost:8080"
+    flow.fetch_token(code=code)
+    creds = flow.credentials
+    token_file = Path(settings.YOUTUBE_TOKEN_FILE)
+    # Ensure parent directory exists
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(token_file, "w") as f:
+        f.write(creds.to_json())
+
