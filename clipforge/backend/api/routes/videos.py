@@ -111,7 +111,6 @@ async def upload_video_file(
     db.add(job)
     await db.commit()
 
-    # Dispatch
     task = process_video_task.apply_async(
         kwargs={
             "local_path": str(file_path),
@@ -122,10 +121,7 @@ async def upload_video_file(
             "reframe_mode": reframe_mode,
             "burn_captions": burn_captions,
             "hook_title": hook_title,
-            "clip_mode": clip_mode,
         },
-        task_id=job_id
-    )
         task_id=job_id
     )
     job.celery_task_id = task.id

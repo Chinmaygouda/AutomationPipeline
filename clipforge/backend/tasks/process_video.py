@@ -421,9 +421,8 @@ def process_video_task(self, youtube_url: str = None, local_path: str = None,
                         vertical_clip.unlink()
                     if ass_file.exists():
                         ass_file.unlink()
-                    if srt_file.exists():
-                        srt_file.unlink()
                 except Exception as cleanup_err:
+                    pass
             except Exception as clip_err:
                 print(f"[Pipeline] Clip {i+1}/{total_clips} failed, skipping: {clip_err}")
                 try:
