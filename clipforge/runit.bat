@@ -11,10 +11,18 @@ echo [2/3] Checking Docker containers status...
 docker-compose ps
 
 echo.
+echo ===================================================
+echo 🔍 Handy Management Shortcuts:
+echo   - View Worker Logs  : logs-worker.bat
+echo   - View Backend Logs : logs-backend.bat
+echo   - Stop All Services : stopall.bat
+echo ===================================================
+echo.
+
 echo [3/3] Starting Next.js Frontend Dashboard...
 cd frontend
 npm run dev
 
 echo.
-echo ClipForge is shutting down...
+echo ClipForge frontend stopped.
 pause
