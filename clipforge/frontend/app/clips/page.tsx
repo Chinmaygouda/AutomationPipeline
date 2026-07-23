@@ -39,7 +39,7 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
   }, [onClose]);
 
   useEffect(() => {
-    getClipMetadata(clip.id).then(d => {
+    getClipMetadata(clip.id).then((d: any) => {
       if (d && d.title) setMeta(d);
     }).catch(() => {});
   }, [clip.id]);
@@ -649,7 +649,6 @@ export default function ClipsPage() {
                             letterSpacing: '0.05em',
                           }}>NEW</span>
                         )}
-                      </div>
                       </div>
                       <div style={{ position: 'absolute', top: 8, right: 8 }}>
                         <span className="badge badge-muted" style={{ fontSize: 10 }}>
