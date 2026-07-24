@@ -24,4 +24,10 @@ RUN python -c "import whisper; whisper.load_model('base')"
 
 COPY . ./backend/
 
+RUN useradd -ms /bin/bash appuser && \
+    mkdir -p /app/uploads /app/outputs && \
+    chown -R appuser:appuser /app
+
+USER appuser
+
 EXPOSE 8000

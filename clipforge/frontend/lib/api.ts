@@ -164,3 +164,8 @@ export const schedulePublish = (data: {
   request<any>('/api/publish/schedule', { method: 'POST', body: JSON.stringify(data) });
 
 export const getPublishQueue = () => request<any[]>('/api/publish/queue');
+
+// ── Analytics ──────────────────────────────────────────────────────────
+export const getPipelineSummary = () => request<any>('/api/analytics/summary');
+export const getSEOAnalysis = (videoId: string) => request<any>(`/api/analytics/seo/${videoId}`);
+
