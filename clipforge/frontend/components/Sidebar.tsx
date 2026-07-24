@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 const nav = [
   { href: '/',            icon: '⚡', label: 'Dashboard' },
   { href: '/clips',       icon: '🎬', label: 'Clips Library' },
+  { href: '/analytics',   icon: '📊', label: 'Analytics' },
   { href: '/automation',  icon: '🤖', label: 'Automation' },
   { href: '/publish',     icon: '🚀', label: 'Publish' },
   { href: '/settings',    icon: '⚙️', label: 'Settings' },
