@@ -1,34 +1,28 @@
 import os
 import shutil
-import sqlite3
 from pathlib import Path
 
 # Paths
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "clipforge.db"
 OUTPUTS_DIR = BASE_DIR / "outputs"
 UPLOADS_DIR = BASE_DIR / "uploads"
 
 def cleanup():
     print("=== ClipForge Storage Cleanup ===")
     
-    # Connect to db to get list of active/processing jobs
-    if not DB_PATH.exists():
-        print(f"Database not found at {DB_PATH}")
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Job
+
+    try:
+        with SyncSessionLocal() as session:
+            active_jobs = session.query(Job).filter(Job.status.notin_(['done', 'failed'])).all()
+            active_video_ids = {job.video_id for job in active_jobs if job.video_id}
+            
+            done_jobs = session.query(Job).filter(Job.status == 'done').all()
+            done_video_ids = {job.video_id for job in done_jobs if job.video_id}
+    except Exception as e:
+        print(f"Database error: {e}")
         return
-        
-    conn = sqlite3.connect(str(DB_PATH))
-    cursor = conn.cursor()
-    
-    # Get active video_ids (status is not 'done' or 'failed')
-    cursor.execute("SELECT video_id FROM jobs WHERE status NOT IN ('done', 'failed')")
-    active_video_ids = {row[0] for row in cursor.fetchall() if row[0]}
-    
-    # Get all video_ids that are 'done'
-    cursor.execute("SELECT video_id FROM jobs WHERE status = 'done'")
-    done_video_ids = {row[0] for row in cursor.fetchall() if row[0]}
-    
-    conn.close()
     
     print(f"Found {len(active_video_ids)} active jobs and {len(done_video_ids)} completed jobs.")
     

@@ -1,7 +1,8 @@
 import logging
-import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
+from backend.models.database import SyncSessionLocal
+from backend.models.models import PipelineMetrics
 from backend.core.config import settings
 
 logger = logging.getLogger("clipforge.pipeline_analytics")
@@ -23,7 +24,7 @@ THRESHOLDS_MS = {
 
 def start_phase(clip_id: str, phase_name: str) -> datetime:
     """Marks the start of a pipeline phase."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     logger.info(
         f"[PipelineAnalytics] Phase '{phase_name}' started for clip_id={clip_id} at {now.isoformat()}"
     )
@@ -38,7 +39,7 @@ def complete_phase(
     error_message: str = None,
 ) -> int:
     """Marks the completion of a pipeline phase, calculates duration, and records metrics."""
-    completed_at = datetime.utcnow()
+    completed_at = datetime.now(timezone.utc)
     duration_delta = completed_at - started_at
     duration_ms = int(duration_delta.total_seconds() * 1000)
 
@@ -57,39 +58,19 @@ def complete_phase(
 
     # Store in database
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        # Ensure table exists
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS pipeline_metrics (
-                id TEXT PRIMARY KEY,
-                clip_id TEXT NOT NULL,
-                phase_name TEXT NOT NULL,
-                started_at TEXT NOT NULL,
-                completed_at TEXT NOT NULL,
-                duration_ms INTEGER NOT NULL,
-                success INTEGER NOT NULL,
-                error_message TEXT
-            )"""
-        )
-        conn.commit()
-
-        conn.execute(
-            """INSERT INTO pipeline_metrics
-               (id, clip_id, phase_name, started_at, completed_at, duration_ms, success, error_message)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                str(uuid.uuid4()),
-                clip_id,
-                phase_name,
-                started_at.isoformat(),
-                completed_at.isoformat(),
-                duration_ms,
-                1 if success else 0,
-                error_message,
-            ),
-        )
-        conn.commit()
-        conn.close()
+        with SyncSessionLocal() as session:
+            metric = PipelineMetrics(
+                id=str(uuid.uuid4()),
+                clip_id=clip_id,
+                phase_name=phase_name,
+                started_at=started_at,
+                completed_at=completed_at,
+                duration_ms=duration_ms,
+                success=success,
+                error_message=error_message
+            )
+            session.add(metric)
+            session.commit()
     except Exception as db_err:
         logger.error(f"[PipelineAnalytics] DB write error: {db_err}")
 

@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow, restyleClip, getClipMetadata } from '@/lib/api';
+import { listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow, getClipMetadata } from '@/lib/api';
+import { RetentionHeatmap } from '@/components/RetentionHeatmap';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -26,10 +27,6 @@ function ScoreRing({ score }: { score: number }) {
 
 function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () => void; onRestyled?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [restyleStyle, setRestyleStyle] = useState('modern_pop');
-  const [restyling, setRestyling] = useState(false);
-  const [restyleMsg, setRestyleMsg] = useState('');
-  const [videoVersion, setVideoVersion] = useState(0);
   const [meta, setMeta] = useState<any>(null);
 
   useEffect(() => {
@@ -44,32 +41,6 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
     }).catch(() => {});
   }, [clip.id]);
 
-  const handleRestyle = async () => {
-    setRestyling(true);
-    setRestyleMsg('');
-    try {
-      await restyleClip(clip.id, restyleStyle);
-      setRestyleMsg(`✅ Restyled to "${restyleStyle}"!`);
-      setVideoVersion(v => v + 1);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.load();
-          videoRef.current.play().catch(() => {});
-        }
-      }, 150);
-      if (onRestyled) onRestyled();
-    } catch (e: any) {
-      setRestyleMsg(`❌ ${e.message || 'Restyle failed'}`);
-    }
-    setRestyling(false);
-  };
-
-  const RESTYLE_OPTIONS = [
-    { key: 'modern_pop',  label: '✨ Modern Pop',    color: '#8b5cf6' },
-    { key: 'hormozi',     label: '💥 Hormozi',        color: '#f59e0b' },
-    { key: 'tiktok',      label: '📝 TikTok Box',     color: '#06b6d4' },
-    { key: 'minimal',     label: '🔤 Minimal',        color: '#6b7280' },
-  ];
 
   const sl = SCORE_LABEL(clip.score);
   return (
@@ -77,29 +48,29 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 1000,
-        background: 'rgba(0,0,0,0.88)', backdropFilter: 'blur(10px)',
+        background: 'rgba(0,0,0,0.88)', backdropFilter: 'blur(12px)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        padding: '20px',
-        overflow: 'hidden',
+        padding: '24px', overflowY: 'auto',
       }}
     >
       <div
         onClick={e => e.stopPropagation()}
         style={{
-          display: 'flex', gap: 24, alignItems: 'flex-start',
-          maxWidth: '90vw', maxHeight: '90vh',
-          overflow: 'hidden',
-          flexWrap: 'wrap',
+          display: 'flex', gap: 28, alignItems: 'center', justifyContent: 'center',
+          maxWidth: '900px', width: '100%', maxHeight: '88vh',
+          background: 'rgba(18, 18, 24, 0.95)', border: '1px solid rgba(255,255,255,0.12)',
+          borderRadius: 24, padding: 24, boxShadow: '0 32px 80px rgba(0,0,0,0.9)',
+          overflowY: 'auto',
         }}
       >
-        {/* ── Phone frame ── */}
-        <div style={{ flexShrink: 0 }}>
+        {/* ── Responsive Phone Frame ── */}
+        <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
           <div style={{
-            width: 320, height: 568,
+            height: 'min(68vh, 560px)', aspectRatio: '9/16',
             background: '#000', borderRadius: 20,
             overflow: 'hidden',
-            boxShadow: '0 32px 80px rgba(0,0,0,0.8)',
-            border: '2px solid rgba(255,255,255,0.12)',
+            boxShadow: '0 20px 50px rgba(0,0,0,0.8)',
+            border: '2px solid rgba(255,255,255,0.15)',
             position: 'relative',
           }}>
             <video
@@ -107,31 +78,25 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
               autoPlay controls
               style={{
                 width: '100%', height: '100%',
-                objectFit: 'cover',
+                objectFit: 'contain',
                 background: '#000',
                 display: 'block',
               }}
-              src={`${API_BASE}/api/clips/${clip.id}/download?v=${videoVersion}`}
+              src={`${API_BASE}/api/clips/${clip.id}/download`}
             />
-            {/* Notch */}
+            {/* Notch indicator */}
             <div style={{
               position: 'absolute', top: 0, left: 0, right: 0,
-              height: 24, background: 'rgba(0,0,0,0.55)',
+              height: 22, background: 'rgba(0,0,0,0.65)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 9, color: 'rgba(255,255,255,0.45)', letterSpacing: 1,
+              fontSize: 9, color: 'rgba(255,255,255,0.6)', letterSpacing: 1,
               pointerEvents: 'none', userSelect: 'none',
-            }}>9:16 SHORTS FORMAT</div>
+            }}>📱 9:16 YOUTUBE SHORTS FORMAT</div>
           </div>
-          {/* Home bar */}
-          <div style={{
-            width: 320, height: 16, background: 'rgba(255,255,255,0.03)',
-            borderRadius: '0 0 20px 20px',
-            border: '2px solid rgba(255,255,255,0.06)', borderTop: 'none',
-          }} />
         </div>
 
-        {/* ── Sidebar ── */}
-        <div style={{ width: 270, color: '#fff', minWidth: 0, maxHeight: '90vh', overflowY: 'auto' }}>
+        {/* ── Sidebar details ── */}
+        <div style={{ flex: 1, color: '#fff', minWidth: 260, maxHeight: '80vh', overflowY: 'auto' }}>
           <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 6, fontFamily: "'Space Grotesk',sans-serif", wordBreak: 'break-word' }}>
             {clip.title}
           </div>
@@ -156,16 +121,6 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
             <span className={`badge ${STATUS_COLORS[clip.publish_status] || 'badge-muted'}`}>{clip.publish_status}</span>
           </div>
 
-          {/* Caption */}
-          {clip.caption && (
-            <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 }}>
-              <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.4)', marginBottom: 4 }}>📝 CAPTION</div>
-              <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.8)', lineHeight: 1.6, wordBreak: 'break-word', fontWeight: 500 }}>
-                "{clip.caption}"
-              </div>
-            </div>
-          )}
-
           {/* Source */}
           {clip.source_title && (
             <div style={{ background: 'rgba(255,255,255,0.06)', borderRadius: 12, padding: '12px 14px', marginBottom: 10 }}>
@@ -174,48 +129,6 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
             </div>
           )}
 
-          {/* ── Restyle Panel ── */}
-          <div style={{
-            background: 'rgba(99,102,241,0.08)',
-            border: '1px solid rgba(99,102,241,0.25)',
-            borderRadius: 12, padding: '14px', marginBottom: 10,
-          }}>
-            <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.45)', marginBottom: 10, letterSpacing: 0.8, textTransform: 'uppercase' }}>🎨 Restyle Captions</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 10 }}>
-              {RESTYLE_OPTIONS.map(opt => (
-                <button
-                  key={opt.key}
-                  onClick={() => setRestyleStyle(opt.key)}
-                  style={{
-                    padding: '8px 10px', borderRadius: 8, cursor: 'pointer',
-                    fontSize: 11, fontWeight: 600, textAlign: 'left',
-                    border: restyleStyle === opt.key ? `2px solid ${opt.color}` : '1px solid rgba(255,255,255,0.1)',
-                    background: restyleStyle === opt.key ? `${opt.color}22` : 'rgba(255,255,255,0.04)',
-                    color: restyleStyle === opt.key ? opt.color : 'rgba(255,255,255,0.6)',
-                    transition: 'all 0.15s',
-                  }}
-                >{opt.label}</button>
-              ))}
-            </div>
-            <button
-              onClick={handleRestyle}
-              disabled={restyling}
-              style={{
-                width: '100%', padding: '10px', borderRadius: 8,
-                background: restyling ? 'rgba(99,102,241,0.3)' : 'linear-gradient(135deg,#6366f1,#8b5cf6)',
-                border: 'none', color: '#fff', fontWeight: 700,
-                fontSize: 12, cursor: restyling ? 'not-allowed' : 'pointer',
-                transition: 'all 0.2s',
-              }}
-            >
-              {restyling ? '⏳ Restyling…' : '🔄 Apply Style'}
-            </button>
-            {restyleMsg && (
-              <div style={{ fontSize: 11, marginTop: 8, color: restyleMsg.startsWith('✅') ? '#10b981' : '#f87171', textAlign: 'center' }}>
-                {restyleMsg}
-              </div>
-            )}
-          </div>
 
           {/* AI Generated Metadata */}
           {meta && (
@@ -249,6 +162,9 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
               )}
             </div>
           )}
+
+          {/* Retention Heatmap & AutoFix */}
+          <RetentionHeatmap clipId={clip.id} />
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>

@@ -11,7 +11,7 @@ Each phase focuses strictly on **ONE core goal at a time** to guarantee pristine
 | Phase | Dedicated Specification File | Single Core Focus | Innovation Category |
 | :--- | :--- | :--- | :--- |
 | **Phase 1** | [phase1.md](file:///d:/automation%20video%20clips/clipforge/phase1.md) | PostgreSQL Database Migration & Unified Pool | Database Architecture |
-| **Phase 2** | [phase2.md](file:///d:/automation%20video%20clips/clipforge/phase2.md) | Decoupled Transparent Caption Overlay Engine | Sub-3s Restyling Performance |
+
 | **Phase 3** | [phase3.md](file:///d:/automation%20video%20clips/clipforge/phase3.md) | Face-Aware Dynamic Safe Zone Positioning & Speaker Switch | Smart Spatial AI |
 | **Phase 4** | [phase4.md](file:///d:/automation%20video%20clips/clipforge/phase4.md) | Multi-Lingual NLP Keyword Sentiment & Auto-Emoji Engine | Visual NLP Engine |
 | **Phase 5** | [phase5.md](file:///d:/automation%20video%20clips/clipforge/phase5.md) | Celery Pipeline Modularization & Redis Priority Queues | Resilient Queue Infrastructure |

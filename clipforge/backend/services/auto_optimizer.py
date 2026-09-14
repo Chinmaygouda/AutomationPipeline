@@ -8,8 +8,6 @@ Optimization cycle (per clip, max 3 attempts):
   4. Update YouTube video metadata via Data API v3.
   5. Record attempt, reset 3-day window.
   6. Repeat until ViewScore >= 8 or attempts == 3.
-"""
-import sqlite3
 from datetime import datetime
 from backend.core.config import settings
 
@@ -84,6 +82,12 @@ def _build_reoptimize_prompt(
     comments: int,
     engagement_rate: float,
 ) -> str:
+    from backend.services.ab_testing_engine import get_winning_patterns
+    patterns = get_winning_patterns()
+    
+    top_str = "\n".join([f"  - \"{p['title']}\" (ViewScore: {p.get('analytics_view_score', 0):.1f})" for p in patterns["top_performing"]]) or "  - None recorded yet"
+    bottom_str = "\n".join([f"  - \"{p['title']}\" (ViewScore: {p.get('analytics_view_score', 0):.1f})" for p in patterns["bottom_performing"]]) or "  - None recorded yet"
+
     cause = []
     if views < 500:
         cause.append("Very low views — title/thumbnail may not be appealing enough")
@@ -95,9 +99,16 @@ def _build_reoptimize_prompt(
         cause.append("Almost no comments — description may lack engagement hooks")
     cause_str = "; ".join(cause) if cause else "Overall low performance"
 
-    return f"""You are a YouTube Shorts growth expert. A video is underperforming and needs better metadata.
+    return f"""You are an elite YouTube Shorts growth AI with Reinforcement Learning memory.
 
-CURRENT PERFORMANCE:
+CHANNEL REINFORCEMENT LEARNING MEMORY:
+TOP PERFORMING TITLES IN THIS NICHE (Emulate structure/tone):
+{top_str}
+
+POOR PERFORMING TITLES IN THIS NICHE (Avoid similar phrasing):
+{bottom_str}
+
+CURRENT VIDEO PERFORMANCE:
 - Views: {views} | Likes: {likes} | Comments: {comments}
 - Engagement Rate: {engagement_rate:.1f}% | ViewScore: {view_score:.1f}/10
 - Likely Cause: {cause_str}
@@ -106,19 +117,23 @@ CURRENT TITLE: {current_title}
 CURRENT TAGS: {', '.join(current_tags[:10])}
 TRANSCRIPT: {transcript[:1500]}
 
-Generate IMPROVED metadata that fixes the underperformance. Respond with ONLY raw JSON:
+Generate 2 IMPROVED title variants (Variant A: Curiosity Hook, Variant B: Direct High-Energy Action Hook) and improved description/tags.
+Respond with ONLY raw JSON:
 {{
-  "title": "...",
+  "title": "Variant A title...",
+  "variant_b_title": "Variant B title...",
   "description": "...",
   "tags": ["tag1", "tag2", "..."],
   "pinned_comment": "..."
 }}
 
 RULES:
-- title: Under 60 chars. More curiosity-driving than the old one. Include 1 emoji.
+- title (Variant A): Under 60 chars. High curiosity hook. Include 1 emoji.
+- variant_b_title (Variant B): Under 60 chars. Direct, bold, high-energy hook. Include 1 emoji.
 - description: 200-300 words. Strong hook. Relevant to content. End with 5 hashtags.
 - tags: 15-20 tags. Mix broad + niche. No # prefix.
 - pinned_comment: Under 100 chars. Stronger CTA than before."""
+
 
 
 # ── DB Tracking ───────────────────────────────────────────────────────────────
@@ -133,27 +148,24 @@ def save_optimization_result(
 ) -> None:
     """Save the new optimized metadata back to the clip record."""
     import json
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip
+    from datetime import timezone
+
     try:
-        conn.execute(
-            """UPDATE clips SET
-                title=?, description=?, tags=?, pinned_comment=?,
-                optimization_attempts=?, last_optimized_at=?
-               WHERE id=?""",
-            (
-                new_title,
-                new_description,
-                json.dumps(new_tags),
-                new_pinned_comment,
-                attempt_number,
-                datetime.utcnow().isoformat(),
-                clip_id,
-            )
-        )
-        conn.commit()
-        print(f"[Optimizer] Saved optimization #{attempt_number} for clip {clip_id}")
-    finally:
-        conn.close()
+        with SyncSessionLocal() as session:
+            clip = session.query(Clip).filter_by(id=clip_id).first()
+            if clip:
+                clip.title = new_title
+                clip.description = new_description
+                clip.tags = json.dumps(new_tags)
+                clip.pinned_comment = new_pinned_comment
+                clip.optimization_attempts = attempt_number
+                clip.last_optimized_at = datetime.now(timezone.utc).isoformat()
+                session.commit()
+                print(f"[Optimizer] Saved optimization #{attempt_number} for clip {clip_id}")
+    except Exception as e:
+        print(f"[Optimizer] Failed to save optimization result: {e}")
 
 
 # ── Main Optimization Entry Point ─────────────────────────────────────────────
@@ -224,12 +236,25 @@ async def check_and_optimize(clip: dict) -> None:
         return
 
     new_title = new_meta["title"]
+    new_variant_b = new_meta.get("variant_b_title", f"{new_title} 🔥")
     new_description = new_meta["description"]
     new_tags = new_meta["tags"]
     new_pinned_comment = new_meta["pinned_comment"]
     new_attempt = clip["optimization_attempts"] + 1
 
-    # 5. Update YouTube
+    # 5. Register A/B Experiment
+    try:
+        from backend.services.ab_testing_engine import create_ab_experiment
+        create_ab_experiment(
+            clip_id=clip_id,
+            youtube_short_id=youtube_short_id,
+            variant_a_title=new_title,
+            variant_b_title=new_variant_b
+        )
+    except Exception as ab_err:
+        print(f"[Optimizer] Failed to register A/B experiment: {ab_err}")
+
+    # 6. Update YouTube
     try:
         update_youtube_metadata(youtube_short_id, new_title, new_description, new_tags)
         if new_pinned_comment:
@@ -238,8 +263,9 @@ async def check_and_optimize(clip: dict) -> None:
         print(f"[Optimizer] YouTube update failed for {clip_id}: {e}")
         return
 
-    # 6. Save result to DB
+    # 7. Save result to DB
     save_optimization_result(
         clip_id, new_title, new_description, new_tags, new_pinned_comment, new_attempt
     )
     print(f"[Optimizer] ✓ Optimization #{new_attempt} applied for clip {clip_id}")
+

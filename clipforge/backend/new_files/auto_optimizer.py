@@ -19,7 +19,6 @@ import asyncio
 import json
 import logging
 import re
-import sqlite3
 from datetime import datetime, timezone
 
 from backend.core.config import settings
@@ -51,44 +50,38 @@ def _section(label: str):
 
 
 # ── DB helpers ────────────────────────────────────────────────────────────────
-def _get_transcript_sqlite(clip_id: str) -> str:
+def _get_transcript_sync(clip_id: str) -> str:
     """
     Fetch transcript for a clip:
       1. clips.transcript_segment  (clip-specific segment)
       2. videos.transcript          (full parent-video transcript — fallback)
     """
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    clip_row = conn.execute(
-        "SELECT transcript_segment, video_id FROM clips WHERE id=? LIMIT 1", (clip_id,)
-    ).fetchone()
-
-    if clip_row:
-        segment, parent_video_id = clip_row
-        if segment and len(segment.strip()) > 20 and not segment.startswith("[Visual"):
-            conn.close()
-            return segment.strip()
-        if parent_video_id:
-            vid_row = conn.execute(
-                "SELECT transcript FROM videos WHERE id=? LIMIT 1", (parent_video_id,)
-            ).fetchone()
-            if vid_row and vid_row[0]:
-                conn.close()
-                return vid_row[0].strip()
-
-    conn.close()
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip, Video
+    
+    with SyncSessionLocal() as session:
+        clip = session.query(Clip).filter_by(id=clip_id).first()
+        if clip:
+            segment = clip.transcript_segment
+            if segment and len(segment.strip()) > 20 and not segment.startswith("[Visual"):
+                return segment.strip()
+            
+            if clip.video_id:
+                video = session.query(Video).filter_by(id=clip.video_id).first()
+                if video and video.transcript:
+                    return video.transcript.strip()
     return ""
 
 
 def _get_content_analysis(clip_id: str) -> dict:
     """Fetch cached content_analysis from DB. Returns empty dict if not found."""
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import ContentAnalysis
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        row = conn.execute(
-            "SELECT analysis_json FROM content_analysis WHERE clip_id = ? LIMIT 1", (clip_id,)
-        ).fetchone()
-        conn.close()
-        if row:
-            return json.loads(row[0])
+        with SyncSessionLocal() as session:
+            ca = session.query(ContentAnalysis).filter_by(clip_id=clip_id).first()
+            if ca and ca.analysis_json:
+                return json.loads(ca.analysis_json)
     except Exception as e:
         logger.error(f"[Optimizer] get_content_analysis error: {e}")
     return {}
@@ -96,14 +89,13 @@ def _get_content_analysis(clip_id: str) -> dict:
 
 def _get_seo_analysis(clip_id: str) -> dict:
     """Fetch cached seo_analysis from DB. Returns empty dict if not found."""
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import SEOAnalysis
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        row = conn.execute(
-            "SELECT seo_json FROM seo_analysis WHERE clip_id = ? LIMIT 1", (clip_id,)
-        ).fetchone()
-        conn.close()
-        if row:
-            return json.loads(row[0])
+        with SyncSessionLocal() as session:
+            seo = session.query(SEOAnalysis).filter_by(clip_id=clip_id).first()
+            if seo and seo.seo_json:
+                return json.loads(seo.seo_json)
     except Exception as e:
         logger.error(f"[Optimizer] get_seo_analysis error: {e}")
     return {}
@@ -111,69 +103,57 @@ def _get_seo_analysis(clip_id: str) -> dict:
 
 def _get_current_metadata(clip_id: str) -> dict:
     """Fetch the current published metadata for this clip from DB."""
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoMetadata
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        row = conn.execute(
-            "SELECT title, description, hashtags, pinned_comment FROM metadata WHERE video_id = ? LIMIT 1",
-            (clip_id,),
-        ).fetchone()
-        conn.close()
-        if row:
-            return {
-                "title": row[0] or "",
-                "description": row[1] or "",
-                "hashtags": [h.strip() for h in (row[2] or "").split(",") if h.strip()],
-                "pinned_comment": row[3] or "",
-            }
+        with SyncSessionLocal() as session:
+            meta = session.query(VideoMetadata).filter_by(video_id=clip_id).first()
+            if meta:
+                return {
+                    "title": meta.title or "",
+                    "description": meta.description or "",
+                    "hashtags": [h.strip() for h in (meta.hashtags or "").split(",") if h.strip()],
+                    "pinned_comment": meta.pinned_comment or "",
+                }
     except Exception as e:
         logger.error(f"[Optimizer] get_current_metadata error: {e}")
     return {}
 
 
-def _upsert_metadata_sqlite(video_id: str, meta: dict):
+def _upsert_metadata_sync(video_id: str, meta_dict: dict):
     """Insert/replace metadata row in the metadata table."""
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    tags_str = ",".join(meta.get("tags", []))
-    hashtags_str = ",".join(meta.get("hashtags", []))
-    conn.execute(
-        """INSERT OR REPLACE INTO metadata
-               (video_id, title, description, tags, hashtags, pinned_comment, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (
-            video_id,
-            meta.get("title", ""),
-            meta.get("description", ""),
-            tags_str,
-            hashtags_str,
-            meta.get("pinned_comment", ""),
-            datetime.now(timezone.utc).isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoMetadata
+    from datetime import datetime, timezone
+    import uuid
+
+    tags_str = ",".join(meta_dict.get("tags", []))
+    hashtags_str = ",".join(meta_dict.get("hashtags", []))
+    
+    with SyncSessionLocal() as session:
+        meta = session.query(VideoMetadata).filter_by(video_id=video_id).first()
+        if not meta:
+            meta = VideoMetadata(id=str(uuid.uuid4()), video_id=video_id)
+            session.add(meta)
+            
+        meta.title = meta_dict.get("title", "")
+        meta.description = meta_dict.get("description", "")
+        meta.tags = tags_str
+        meta.hashtags = hashtags_str
+        meta.pinned_comment = meta_dict.get("pinned_comment", "")
+        meta.created_at = datetime.now(timezone.utc)
+        
+        session.commit()
 
 
 def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num: int) -> None:
     """
     Save SEO analysis snapshot to seo_analysis table after each optimization.
-    Matches exact DB schema: clip_id, seo_score, ctr_score, discoverability_score,
-    missing_keywords, recommended_hashtags, weak_hashtags, seo_json, created_at.
     """
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS seo_analysis (
-               clip_id                 VARCHAR PRIMARY KEY,
-               seo_score               FLOAT NOT NULL,
-               ctr_score               FLOAT NOT NULL,
-               discoverability_score   FLOAT NOT NULL,
-               missing_keywords        TEXT NOT NULL,
-               recommended_hashtags    TEXT NOT NULL,
-               weak_hashtags           TEXT NOT NULL,
-               seo_json                TEXT NOT NULL,
-               created_at              DATETIME NOT NULL
-           )"""
-    )
-    # Build structured SEO snapshot
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import SEOAnalysis
+    from datetime import datetime, timezone
+
     tags = meta.get("tags", [])
     hashtags = meta.get("hashtags", [])
     title = meta.get("title", "")
@@ -206,62 +186,45 @@ def _save_seo_analysis(clip_id: str, meta: dict, current_score: float, poll_num:
         "poll_num": poll_num,
     })
 
-    conn.execute(
-        """INSERT OR REPLACE INTO seo_analysis
-               (clip_id, seo_score, ctr_score, discoverability_score,
-                missing_keywords, recommended_hashtags, weak_hashtags, seo_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            clip_id,
-            seo_score,
-            ctr_score,
-            disc_score,
-            missing_kw,
-            rec_hashtags,
-            weak_tags,
-            seo_json,
-            datetime.now(timezone.utc).isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    with SyncSessionLocal() as session:
+        seo = session.query(SEOAnalysis).filter_by(clip_id=clip_id).first()
+        if not seo:
+            seo = SEOAnalysis(clip_id=clip_id)
+            session.add(seo)
+            
+        seo.seo_score = seo_score
+        seo.ctr_score = ctr_score
+        seo.discoverability_score = disc_score
+        seo.missing_keywords = missing_kw
+        seo.recommended_hashtags = rec_hashtags
+        seo.weak_hashtags = weak_tags
+        seo.seo_json = seo_json
+        seo.created_at = datetime.now(timezone.utc)
+        session.commit()
+
     logger.info("[Optimizer] SEO snapshot saved for clip_id=%s (seo_score=%.1f, ctr=%.1f)",
                 clip_id, seo_score, ctr_score)
 
 
-def _log_optimization_sqlite(video_id: str, attempt: int, meta: dict, score: float | None):
+def _log_optimization_sync(video_id: str, attempt: int, meta: dict, score: float | None):
     """Append an optimization attempt record to the 'optimizations' table."""
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS optimizations (
-               id              INTEGER PRIMARY KEY AUTOINCREMENT,
-               video_id        TEXT,
-               attempt         INTEGER,
-               new_title       TEXT,
-               new_description TEXT,
-               new_tags        TEXT,
-               new_hashtags    TEXT,
-               view_score      REAL,
-               created_at      TEXT
-           )"""
-    )
-    conn.execute(
-        """INSERT INTO optimizations
-               (video_id, attempt, new_title, new_description, new_tags, new_hashtags, view_score, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            video_id,
-            attempt,
-            meta.get("title", ""),
-            meta.get("description", ""),
-            ",".join(meta.get("tags", [])),
-            ",".join(meta.get("hashtags", [])),
-            score,
-            datetime.now(timezone.utc).isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import OptimizationLog
+    from datetime import datetime, timezone
+    
+    with SyncSessionLocal() as session:
+        log = OptimizationLog(
+            video_id=video_id,
+            attempt_number=attempt,
+            new_title=meta.get("title", ""),
+            new_description=meta.get("description", ""),
+            new_tags=",".join(meta.get("tags", [])),
+            new_hashtags=",".join(meta.get("hashtags", [])),
+            view_score=score,
+            created_at=datetime.now(timezone.utc)
+        )
+        session.add(log)
+        session.commit()
 
 
 # ── YouTube helpers ───────────────────────────────────────────────────────────
@@ -437,7 +400,7 @@ async def run_single_optimization(
     # ── Step 1: Load transcript (mandatory) ───────────────────────────────
     _section("STEP 1 — Loading transcript (cached)")
     transcript = await asyncio.get_event_loop().run_in_executor(
-        None, _get_transcript_sqlite, video_id
+        None, _get_transcript_sync, video_id
     )
     if not transcript:
         logger.warning("[Optimizer] No transcript found — skipping optimization.")
@@ -500,7 +463,7 @@ async def run_single_optimization(
         meta = json.loads(raw)
     except Exception as exc:
         logger.error("[Optimizer] ❌  LLM failed: %s", exc)
-        _log_optimization_sqlite(video_id, poll_num, {}, current_score)
+        _log_optimization_sync(video_id, poll_num, {}, current_score)
         return {}
 
     logger.info("[Optimizer] ✅  New metadata generated:")
@@ -517,14 +480,14 @@ async def run_single_optimization(
         logger.info("[Optimizer] ✅  YouTube title / description / tags updated.")
     except Exception as exc:
         logger.error("[Optimizer] ❌  YouTube metadata update failed: %s", exc)
-        _log_optimization_sqlite(video_id, poll_num, meta, current_score)
+        _log_optimization_sync(video_id, poll_num, meta, current_score)
         return meta
 
     # ── Step 6: Persist metadata locally ─────────────────────────────────
     _section("STEP 6 — Saving metadata to local DB")
     try:
         await asyncio.get_event_loop().run_in_executor(
-            None, _upsert_metadata_sqlite, video_id, meta
+            None, _upsert_metadata_sync, video_id, meta
         )
         logger.info("[Optimizer] ✅  Metadata saved to local DB.")
     except Exception as exc:
@@ -556,7 +519,7 @@ async def run_single_optimization(
     _section("STEP 8 — Logging optimization attempt")
     try:
         await asyncio.get_event_loop().run_in_executor(
-            None, _log_optimization_sqlite, video_id, poll_num, meta, current_score
+            None, _log_optimization_sync, video_id, poll_num, meta, current_score
         )
         logger.info("[Optimizer] ✅  Optimization attempt logged.")
     except Exception as exc:

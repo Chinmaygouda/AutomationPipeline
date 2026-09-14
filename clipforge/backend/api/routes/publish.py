@@ -48,7 +48,6 @@ async def get_metadata(video_id: str, db: AsyncSession = Depends(get_db)):
         "tags": meta.tags.split(",") if meta.tags else [],
         "hashtags": meta.hashtags.split(",") if meta.hashtags else [],
         "pinned_comment": meta.pinned_comment,
-        "caption_path": meta.caption_path,
     }
 
 
@@ -80,7 +79,6 @@ async def save_metadata(
         existing.tags = tags_str or existing.tags
         existing.hashtags = hashtags_str or existing.hashtags
         existing.pinned_comment = payload.get("pinned_comment", existing.pinned_comment)
-        existing.caption_path = payload.get("caption_path", existing.caption_path)
     else:
         meta = VideoMetadata(
             video_id=video_id,
@@ -89,7 +87,6 @@ async def save_metadata(
             tags=tags_str,
             hashtags=hashtags_str,
             pinned_comment=payload.get("pinned_comment"),
-            caption_path=payload.get("caption_path"),
         )
         db.add(meta)
 

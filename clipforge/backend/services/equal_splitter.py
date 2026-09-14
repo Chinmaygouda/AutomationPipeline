@@ -5,7 +5,7 @@ Generates equally-sized clip segments from a video.
 
 Splits total video duration into N equal parts using ffprobe to measure
 duration, then returns clip boundary tuples. The actual cutting is handled
-by the same existing cut_clip / reframe / caption pipeline used by AI clips.
+by the same existing cut_clip / reframe pipeline used by AI clips.
 """
 
 import asyncio
@@ -52,6 +52,7 @@ def get_video_duration(video_path: Path) -> float:
 def generate_equal_split_segments(
     video_path: Path,
     clip_count: int,
+    max_clip_duration: int | None = None,
 ) -> list[dict]:
     """
     Compute equal-split clip boundaries for a video.
@@ -59,15 +60,10 @@ def generate_equal_split_segments(
     Args:
         video_path: Path to the source video file.
         clip_count: Number of equal clips to generate.
+        max_clip_duration: Maximum allowed clip duration in seconds (defaults to settings.MAX_CLIP_DURATION).
 
     Returns:
-        List of dicts with keys:
-            start   (float)  – start time in seconds
-            end     (float)  – end time in seconds
-            title   (str)    – auto-generated title for this segment
-            text    (str)    – empty string (transcript will be generated later)
-            score   (float)  – neutral score (equal split has no AI scoring)
-            duration (float) – segment duration in seconds
+        List of dicts with segment properties.
     """
     if clip_count <= 0:
         raise ValueError("clip_count must be >= 1")
@@ -84,14 +80,37 @@ def generate_equal_split_segments(
         f"splitting into {clip_count} equal clip(s)."
     )
 
-    segment_duration = total_duration / clip_count
-    segments = []
+    # Max allowed clip duration (user setting or default 49s)
+    default_max = getattr(settings, 'MAX_CLIP_DURATION', 49)
+    max_allowed = max_clip_duration if (max_clip_duration and max_clip_duration > 0) else default_max
+    if max_allowed > 60:
+        max_allowed = 60  # Absolute cap for Shorts format
 
-    for i in range(clip_count):
+    raw_segment_duration = total_duration / clip_count
+    # Cap segment duration so no clip exceeds max_allowed (49 seconds)
+    segment_duration = min(raw_segment_duration, float(max_allowed))
+    
+    # Re-calculate clip count if raw duration exceeded limit
+    actual_clips_to_generate = clip_count
+    if raw_segment_duration > max_allowed:
+        import math
+        actual_clips_to_generate = math.ceil(total_duration / segment_duration)
+        logger.info(
+            f"[EqualSplitter] Adjusted clip count from {clip_count} to {actual_clips_to_generate} "
+            f"to enforce YouTube Shorts max limit of {segment_duration}s per clip."
+        )
+
+    segments = []
+    for i in range(actual_clips_to_generate):
         start = i * segment_duration
-        # Last segment goes to the very end to avoid float rounding gaps
-        end = total_duration if i == clip_count - 1 else (i + 1) * segment_duration
+        if start >= total_duration:
+            break
+        end = min((i + 1) * segment_duration, total_duration)
         actual_duration = end - start
+        if actual_duration < 5.0 and i > 0:
+            # Skip tiny trailing fragment under 5s
+            break
+            
         minutes = int(start // 60)
         seconds = int(start % 60)
         title = f"Segment {i + 1} ({minutes:02d}:{seconds:02d})"
@@ -108,7 +127,7 @@ def generate_equal_split_segments(
             "pinned_comment": "",
         })
         logger.info(
-            f"[EqualSplitter]  Segment {i+1}/{clip_count}: "
+            f"[EqualSplitter]  Segment {i+1}/{actual_clips_to_generate}: "
             f"{start:.2f}s → {end:.2f}s ({actual_duration:.2f}s)"
         )
 

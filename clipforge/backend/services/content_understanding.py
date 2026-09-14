@@ -1,9 +1,10 @@
 import json
 import logging
-import sqlite3
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from backend.core.config import settings
+from backend.models.database import SyncSessionLocal
+from backend.models.models import ContentAnalysis
 from backend.services.llm_router import route_and_generate
 
 logger = logging.getLogger("clipforge.content_understanding")
@@ -51,38 +52,14 @@ async def analyze_content(
     """
     # 1. Check database
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        # Ensure table exists
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS content_analysis (
-                clip_id TEXT PRIMARY KEY,
-                niche TEXT NOT NULL,
-                topic TEXT NOT NULL,
-                emotions TEXT NOT NULL,
-                audience_type TEXT NOT NULL,
-                searchable_keywords TEXT NOT NULL,
-                long_tail_keywords TEXT NOT NULL,
-                hashtag_candidates TEXT NOT NULL,
-                hook_type TEXT NOT NULL,
-                pacing TEXT NOT NULL,
-                sentiment_score REAL NOT NULL,
-                analysis_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )"""
-        )
-        conn.commit()
-
-        if not force_refresh:
-            row = conn.execute(
-                "SELECT analysis_json FROM content_analysis WHERE clip_id = ? LIMIT 1",
-                (clip_id,),
-            ).fetchone()
-            if row:
-                logger.info(
-                    f"[ContentUnderstanding] Reusing cached analysis for clip_id={clip_id}"
-                )
-                conn.close()
-                return json.loads(row[0])
+        with SyncSessionLocal() as session:
+            if not force_refresh:
+                analysis = session.query(ContentAnalysis).filter_by(clip_id=clip_id).first()
+                if analysis:
+                    logger.info(
+                        f"[ContentUnderstanding] Reusing cached analysis for clip_id={clip_id}"
+                    )
+                    return json.loads(analysis.analysis_json)
     except Exception as e:
         logger.error(f"[ContentUnderstanding] DB check error: {e}")
 
@@ -124,42 +101,54 @@ async def analyze_content(
 
     # 3. Store in database
     try:
-        niche = data.get("niche", "General")
-        topic = data.get("topic", "General")
-        emotions = ",".join(data.get("emotions", []))
-        audience_type = data.get("audience_type", "General")
-        searchable_keywords = ",".join(data.get("searchable_keywords", []))
-        long_tail_keywords = ",".join(data.get("long_tail_keywords", []))
-        hashtag_candidates = ",".join(data.get("hashtag_candidates", []))
-        hook_type = data.get("hook_type", "standard")
-        pacing = data.get("pacing", "moderate")
-        sentiment_score = float(data.get("sentiment_score", 0.0))
-        analysis_json = json.dumps(data)
-        created_at = datetime.utcnow().isoformat()
+        with SyncSessionLocal() as session:
+            niche = data.get("niche", "General")
+            topic = data.get("topic", "General")
+            emotions = ",".join(data.get("emotions", []))
+            audience_type = data.get("audience_type", "General")
+            searchable_keywords = ",".join(data.get("searchable_keywords", []))
+            long_tail_keywords = ",".join(data.get("long_tail_keywords", []))
+            hashtag_candidates = ",".join(data.get("hashtag_candidates", []))
+            hook_type = data.get("hook_type", "standard")
+            pacing = data.get("pacing", "moderate")
+            sentiment_score = float(data.get("sentiment_score", 0.0))
+            analysis_json = json.dumps(data)
+            created_at = datetime.now(timezone.utc)
 
-        conn.execute(
-            """INSERT OR REPLACE INTO content_analysis
-               (clip_id, niche, topic, emotions, audience_type, searchable_keywords, long_tail_keywords, hashtag_candidates, hook_type, pacing, sentiment_score, analysis_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                clip_id,
-                niche,
-                topic,
-                emotions,
-                audience_type,
-                searchable_keywords,
-                long_tail_keywords,
-                hashtag_candidates,
-                hook_type,
-                pacing,
-                sentiment_score,
-                analysis_json,
-                created_at,
-            ),
-        )
-        conn.commit()
-        conn.close()
-        logger.info(f"[ContentUnderstanding] Cached analysis for clip_id={clip_id}")
+            analysis = session.query(ContentAnalysis).filter_by(clip_id=clip_id).first()
+            if analysis:
+                analysis.niche = niche
+                analysis.topic = topic
+                analysis.emotions = emotions
+                analysis.audience_type = audience_type
+                analysis.searchable_keywords = searchable_keywords
+                analysis.long_tail_keywords = long_tail_keywords
+                analysis.hashtag_candidates = hashtag_candidates
+                analysis.hook_type = hook_type
+                analysis.pacing = pacing
+                analysis.sentiment_score = sentiment_score
+                analysis.analysis_json = analysis_json
+                analysis.created_at = created_at
+            else:
+                new_analysis = ContentAnalysis(
+                    clip_id=clip_id,
+                    niche=niche,
+                    topic=topic,
+                    emotions=emotions,
+                    audience_type=audience_type,
+                    searchable_keywords=searchable_keywords,
+                    long_tail_keywords=long_tail_keywords,
+                    hashtag_candidates=hashtag_candidates,
+                    hook_type=hook_type,
+                    pacing=pacing,
+                    sentiment_score=sentiment_score,
+                    analysis_json=analysis_json,
+                    created_at=created_at
+                )
+                session.add(new_analysis)
+            
+            session.commit()
+            logger.info(f"[ContentUnderstanding] Cached analysis for clip_id={clip_id}")
     except Exception as db_err:
         logger.error(f"[ContentUnderstanding] DB save error: {db_err}")
 

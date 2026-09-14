@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getStats, submitYouTubeUrl, uploadVideoFile, listJobs, getJob, cancelJob } from '@/lib/api';
+import { getStats, submitYouTubeUrl, submitBatchYouTubeUrls, uploadVideoFile, listJobs, getJob, cancelJob, getJobStats, retryJob } from '@/lib/api';
 
 // WebSocket base — ws:// equivalent of API_BASE
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -12,6 +12,11 @@ interface Job {
   source_url: string | null; source_title: string | null;
   error_message: string | null; created_at: string | null; updated_at: string | null;
 }
+interface QueueStats {
+  queue: { total: number; active: number; pending: number; done: number; failed: number };
+  last_failure?: { job_id: string; source_title: string; error: string; failed_at: string } | null;
+}
+
 
 
 const STAT_CARDS = [
@@ -28,14 +33,13 @@ const PIPELINE_STEPS = [
   { key: 'analyzing',   label: 'AI scoring moments',  icon: '🧠' },
   { key: 'clipping',    label: 'Cutting clips',        icon: '✂️' },
   { key: 'reframing',   label: 'Reframing to 9:16',   icon: '📱' },
-  { key: 'captioning',  label: 'Burning captions',     icon: '💬' },
   { key: 'done',        label: 'Done!',                icon: '✅' },
 ];
 
 const STATUS_COLOR: Record<string, string> = {
   pending: '#f59e0b', downloading: '#6366f1', transcribing: '#8b5cf6',
   analyzing: '#06b6d4', clipping: '#8b5cf6', reframing: '#ec4899',
-  captioning: '#f97316', done: '#10b981', failed: '#ef4444',
+  done: '#10b981', failed: '#ef4444',
 };
 
 function shortTitle(job: Job): string {
@@ -192,16 +196,21 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [url, setUrl] = useState('');
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchUrls, setBatchUrls] = useState('');
+  const [queueStats, setQueueStats] = useState<QueueStats | null>(null);
   const [numClips, setNumClips] = useState<number | ''>('');
   const [customClips, setCustomClips] = useState('');
   const [clipsCount, setClipsCount] = useState(3);
   const [clipMode, setClipMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
+  const [maxClipDuration, setMaxClipDuration] = useState<number>(49);
   const [showModal, setShowModal] = useState(false);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingUrl, setPendingUrl] = useState('');
-  const [captionStyle, setCaptionStyle] = useState('modern_pop');
   const [reframeMode, setReframeMode] = useState('blur');
-  const [burnCaptions, setBurnCaptions] = useState(false);
+  const [enableBroll, setEnableBroll] = useState(false);
+  const [enableHook, setEnableHook] = useState(false);
+  const [targetLanguage, setTargetLanguage] = useState('none');
   const [hookTitle, setHookTitle] = useState(true);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
@@ -213,13 +222,39 @@ export default function DashboardPage() {
   const wsMapRef = useRef<Map<string, WebSocket>>(new Map());
 
   const refreshAll = useCallback(async () => {
-    const [s, j] = await Promise.all([
+    const [s, j, q] = await Promise.all([
       getStats().catch(() => null),
       fetch(`${API_BASE}/api/jobs/`).then(r => r.json()).catch(() => []),
+      getJobStats().catch(() => null),
     ]);
     if (s) setStats(s);
+    if (q) setQueueStats(q);
     setJobs(j as Job[]);
   }, []);
+
+  const handleBatchSubmit = async () => {
+    const rawList = batchUrls.split('\n').map(u => u.trim()).filter(Boolean);
+    if (rawList.length === 0) return;
+    setLoading(true); setError('');
+    try {
+      const res = await submitBatchYouTubeUrls(rawList, clipsCount);
+      setBatchUrls('');
+      refreshAll();
+    } catch (e: any) {
+      setError(e.message || 'Batch submission failed');
+    }
+    setLoading(false);
+  };
+
+  const handleManualRetry = async (jobId: string) => {
+    try {
+      await retryJob(jobId);
+      refreshAll();
+    } catch (e: any) {
+      alert(`Retry failed: ${e.message}`);
+    }
+  };
+
 
   // Open a WebSocket for a given job, merging updates into the jobs list
   const openJobWs = useCallback((jobId: string) => {
@@ -302,17 +337,24 @@ export default function DashboardPage() {
     }
   };
 
+  const [isPendingBatch, setIsPendingBatch] = useState(false);
+
   // Open modal for URL submission
   const handleSubmitUrl = () => {
     if (!url.trim()) return;
     setPendingUrl(url);
     setPendingFile(null);
-    setNumClips('');
-    setCustomClips('');
-    setCaptionStyle('modern_pop');
-    setReframeMode('blur');
-    setBurnCaptions(false);
-    setHookTitle(true);
+    setIsPendingBatch(false);
+    setShowModal(true);
+  };
+
+  // Open modal for Batch URLs submission
+  const handleBatchOpenModal = () => {
+    const rawList = batchUrls.split('\n').map(u => u.trim()).filter(Boolean);
+    if (rawList.length === 0) return;
+    setIsPendingBatch(true);
+    setPendingUrl('');
+    setPendingFile(null);
     setShowModal(true);
   };
 
@@ -321,33 +363,34 @@ export default function DashboardPage() {
     if (!file) return;
     setPendingFile(file);
     setPendingUrl('');
-    setNumClips('');
-    setCustomClips('');
-    setCaptionStyle('modern_pop');
-    setReframeMode('blur');
-    setBurnCaptions(false);
-    setHookTitle(true);
+    setIsPendingBatch(false);
     setShowModal(true);
   };
 
   // Actually dispatch after modal confirm
   const confirmAndProcess = async () => {
-    const clipsCount = customClips !== '' ? parseInt(customClips, 10) : (numClips !== '' ? numClips as number : undefined);
+    const computedClipsCount = clipMode === 'equal_split' ? undefined : (customClips !== '' ? parseInt(customClips, 10) : (numClips !== '' ? numClips as number : clipsCount));
     setShowModal(false);
     setLoading(true); setError('');
     try {
-      if (pendingUrl) {
-        const res = await submitYouTubeUrl(pendingUrl, clipsCount, captionStyle, reframeMode, burnCaptions, hookTitle);
+      if (isPendingBatch) {
+        const rawList = batchUrls.split('\n').map(u => u.trim()).filter(Boolean);
+        await submitBatchYouTubeUrls(rawList, computedClipsCount, maxClipDuration);
+        setBatchUrls('');
+        setIsPendingBatch(false);
+        setTimeout(refreshAll, 800);
+      } else if (pendingUrl) {
+        const res = await submitYouTubeUrl(pendingUrl, computedClipsCount, reframeMode, hookTitle, enableBroll, enableHook, targetLanguage, maxClipDuration);
         if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       } else if (pendingFile) {
-        const res = await uploadVideoFile(pendingFile, clipsCount, captionStyle, reframeMode, burnCaptions, hookTitle);
+        const res = await uploadVideoFile(pendingFile, computedClipsCount, reframeMode, hookTitle, enableBroll, enableHook, targetLanguage, maxClipDuration);
         if (res.job_id) { setTimeout(refreshAll, 800); }
         else setError(res.detail || 'Failed to start processing');
       }
     } catch (e: any) { setError(e.message || 'Failed to connect to backend server'); }
     setLoading(false);
-    setPendingUrl(''); setPendingFile(null);
+    setPendingUrl(''); setPendingFile(null); setIsPendingBatch(false);
   };
 
   const handleFileDrop = useCallback((e: React.DragEvent) => {
@@ -391,36 +434,97 @@ export default function DashboardPage() {
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 400px', gap: 24 }}>
         {/* Input Section */}
         <div className="glass" style={{ padding: 28 }}>
-          <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 20 }}>🎬 Process a Video</h2>
-
-          <div style={{ marginBottom: 16 }}>
-            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>YouTube URL</label>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <input
-                className="input-field"
-                placeholder="https://www.youtube.com/watch?v=..."
-                value={url}
-                onChange={e => setUrl(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleSubmitUrl()}
-              />
-              <button className="btn-primary" onClick={handleSubmitUrl} disabled={loading || !url.trim()} style={{ whiteSpace: 'nowrap' }}>
-                {loading ? '⏳' : '⚡ Generate'}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+            <h2 style={{ fontSize: 18, fontWeight: 700 }}>🎬 Process Videos</h2>
+            <div style={{ display: 'flex', gap: 6, background: 'var(--bg-secondary)', padding: 4, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <button
+                onClick={() => setBatchMode(false)}
+                style={{
+                  padding: '4px 10px', borderRadius: 6, fontSize: 12, border: 'none', cursor: 'pointer',
+                  background: !batchMode ? '#6366f1' : 'transparent', color: !batchMode ? '#fff' : 'var(--text-muted)',
+                  fontWeight: !batchMode ? 600 : 400
+                }}
+              >
+                Single URL
+              </button>
+              <button
+                onClick={() => setBatchMode(true)}
+                style={{
+                  padding: '4px 10px', borderRadius: 6, fontSize: 12, border: 'none', cursor: 'pointer',
+                  background: batchMode ? '#6366f1' : 'transparent', color: batchMode ? '#fff' : 'var(--text-muted)',
+                  fontWeight: batchMode ? 600 : 400
+                }}
+              >
+                Bulk / Batch
               </button>
             </div>
           </div>
 
-          <div style={{ marginBottom: 20 }}>
-            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Clips to Generate</label>
-            <input
-              type="number"
-              min="1"
-              max="10"
-              className="input-field"
-              value={clipsCount}
-              onChange={e => setClipsCount(parseInt(e.target.value) || 3)}
-              style={{ width: '100px' }}
-            />
-          </div>
+          {!batchMode ? (
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>YouTube URL</label>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <input
+                  className="input-field"
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  value={url}
+                  onChange={e => setUrl(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleSubmitUrl()}
+                />
+                <button className="btn-primary" onClick={handleSubmitUrl} disabled={loading || !url.trim()} style={{ whiteSpace: 'nowrap' }}>
+                  {loading ? '⏳' : '⚡ Generate'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>
+                Paste YouTube URLs (one per line)
+              </label>
+              <textarea
+                className="input-field"
+                rows={5}
+                placeholder="https://www.youtube.com/watch?v=111&#10;https://www.youtube.com/watch?v=222&#10;https://www.youtube.com/watch?v=333"
+                value={batchUrls}
+                onChange={e => setBatchUrls(e.target.value)}
+                style={{ fontFamily: 'monospace', fontSize: 12, resize: 'vertical' }}
+              />
+              <button
+                className="btn-primary"
+                onClick={handleBatchOpenModal}
+                disabled={loading || !batchUrls.trim()}
+                style={{ marginTop: 10, width: '100%' }}
+              >
+                {loading ? '⏳ Processing Batch...' : `⚙️ Configure & Submit Batch (${batchUrls.split('\n').filter(u => u.trim()).length} URLs)`}
+              </button>
+            </div>
+          )}
+
+          {/* ── Clips per Video count (Only shown for AI Highlights mode) ── */}
+          {clipMode === 'ai_highlights' ? (
+            <div style={{ marginBottom: 20 }}>
+              <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Clips per Video</label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                className="input-field"
+                value={clipsCount}
+                onChange={e => setClipsCount(parseInt(e.target.value) || 3)}
+                style={{ width: '100px' }}
+              />
+            </div>
+          ) : (
+            <div style={{
+              marginBottom: 20, padding: '12px 14px', borderRadius: 10,
+              background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
+              color: '#a5b4fc', fontSize: 12, display: 'flex', alignItems: 'center', gap: 8
+            }}>
+              <span>⚡</span>
+              <span><strong>Equal Split Mode Active:</strong> Clip count is automatically computed to cover 100% of the video in max 49s Shorts clips.</span>
+            </div>
+          )}
+
 
           {/* ── Clip Generation Mode toggle ── */}
           <div style={{ marginBottom: 20 }}>
@@ -453,8 +557,8 @@ export default function DashboardPage() {
             </div>
             <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
               {clipMode === 'ai_highlights'
-                ? 'AI detects and scores the most engaging moments.'
-                : `Splits the video into ${clipsCount} equal segments.`}
+                ? 'AI detects and scores the most engaging viral moments.'
+                : `Splits the video into ${clipsCount} equal segments (Max 49s per clip for YouTube Shorts).`}
             </p>
           </div>
 
@@ -493,7 +597,7 @@ export default function DashboardPage() {
         {/* Pipeline Status Panel */}
         <div className="glass" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 0 }}>
           {/* Header with queue badge */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
             <h2 style={{ fontSize: 16, fontWeight: 700 }}>⚡ Pipeline Status</h2>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               {wsConnected && (
@@ -502,7 +606,7 @@ export default function DashboardPage() {
                   border: '1px solid rgba(16,185,129,0.35)',
                   borderRadius: 99, padding: '2px 9px', fontSize: 11, fontWeight: 600,
                 }}>
-                  ⚡ Live
+                  ⚡ Live WS
                 </span>
               )}
               {queueCount > 0 && (
@@ -522,6 +626,59 @@ export default function DashboardPage() {
               }} />
             </div>
           </div>
+
+          {/* ── Queue Breakdown Pills ── */}
+          {queueStats && queueStats.queue && (
+            <div style={{
+              display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 14,
+              padding: 8, background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)'
+            }}>
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>ACTIVE</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#6366f1' }}>{queueStats.queue.active}</div>
+              </div>
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>PENDING</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#f59e0b' }}>{queueStats.queue.pending}</div>
+              </div>
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>DONE</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>{queueStats.queue.done}</div>
+              </div>
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>FAILED</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#ef4444' }}>{queueStats.queue.failed}</div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Last Failure Quick Retry Banner ── */}
+          {queueStats?.last_failure && (
+            <div style={{
+              marginBottom: 14, padding: '10px 12px', borderRadius: 10,
+              background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.25)',
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center'
+            }}>
+              <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>
+                  ⚠️ Last Fail: {queueStats.last_failure.source_title?.slice(0, 30)}
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {queueStats.last_failure.error}
+                </div>
+              </div>
+              <button
+                onClick={() => handleManualRetry(queueStats.last_failure!.job_id)}
+                style={{
+                  background: '#ef4444', color: '#fff', border: 'none', borderRadius: 6,
+                  padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap'
+                }}
+              >
+                🔄 Retry
+              </button>
+            </div>
+          )}
+
 
           {/* Active jobs */}
           <div style={{ flex: 1, overflowY: 'auto', maxHeight: 420 }}>
@@ -707,247 +864,134 @@ export default function DashboardPage() {
               }}>✂️</div>
               <div>
                 <div style={{ fontWeight: 800, fontSize: 20, color: '#fff', fontFamily: "'Space Grotesk', sans-serif" }}>
-                  How many Shorts?
+                  {(clipMode === 'equal_split' || isPendingBatch) ? 'Customize Clip Settings' : 'How many Shorts?'}
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  {pendingUrl ? `From: ${pendingUrl.slice(0, 45)}${pendingUrl.length > 45 ? '…' : ''}` : pendingFile ? `File: ${pendingFile.name}` : ''}
+                  {isPendingBatch ? `Batch URLs (${batchUrls.split('\n').filter(u => u.trim()).length} videos)` : pendingUrl ? `From: ${pendingUrl.slice(0, 45)}${pendingUrl.length > 45 ? '…' : ''}` : pendingFile ? `File: ${pendingFile.name}` : ''}
                 </div>
               </div>
             </div>
 
-            <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 24, lineHeight: 1.6 }}>
-              Choose how many clips to generate. The AI will pick the <strong style={{ color: 'var(--text-secondary)' }}>most viral moments</strong> from your video.
-            </p>
+            {clipMode === 'ai_highlights' && !isPendingBatch ? (
+              <>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 24, lineHeight: 1.6 }}>
+                  Choose how many clips to generate. The AI will pick the <strong style={{ color: 'var(--text-secondary)' }}>most viral moments</strong> from your video.
+                </p>
 
-            {/* Preset buttons */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20 }}>
-              {[2, 3, 5, 8, 10].map(n => (
-                <button
-                  key={n}
-                  onClick={() => { setNumClips(n); setCustomClips(''); }}
-                  style={{
-                    padding: '14px 0',
-                    borderRadius: 12,
-                    border: numClips === n && customClips === ''
-                      ? '2px solid #6366f1'
-                      : '1px solid rgba(255,255,255,0.1)',
-                    background: numClips === n && customClips === ''
-                      ? 'rgba(99,102,241,0.2)'
-                      : 'rgba(255,255,255,0.04)',
-                    color: numClips === n && customClips === '' ? '#818cf8' : 'var(--text-secondary)',
-                    fontWeight: 700,
-                    fontSize: 18,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s',
-                    fontFamily: "'Space Grotesk', sans-serif",
-                    boxShadow: numClips === n && customClips === '' ? '0 0 15px rgba(99,102,241,0.25)' : 'none',
-                  }}
-                  onMouseEnter={e => {
-                    if (numClips !== n || customClips !== '') {
-                      (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.4)';
-                      (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.08)';
-                    }
-                  }}
-                  onMouseLeave={e => {
-                    if (numClips !== n || customClips !== '') {
-                      (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.1)';
-                      (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)';
-                    }
-                  }}
-                >
-                  {n}
-                  {n === 5 && <div style={{ fontSize: 9, fontWeight: 500, opacity: 0.6, marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Default</div>}
-                </button>
-              ))}
-            </div>
+                {/* Preset buttons */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20 }}>
+                  {[2, 3, 5, 8, 10].map(n => (
+                    <button
+                      key={n}
+                      onClick={() => { setNumClips(n); setCustomClips(''); }}
+                      style={{
+                        padding: '14px 0',
+                        borderRadius: 12,
+                        border: numClips === n && customClips === ''
+                          ? '2px solid #6366f1'
+                          : '1px solid rgba(255,255,255,0.1)',
+                        background: numClips === n && customClips === ''
+                          ? 'rgba(99,102,241,0.2)'
+                          : 'rgba(255,255,255,0.04)',
+                        color: numClips === n && customClips === '' ? '#818cf8' : 'var(--text-secondary)',
+                        fontWeight: 700,
+                        fontSize: 18,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s',
+                        fontFamily: "'Space Grotesk', sans-serif",
+                        boxShadow: numClips === n && customClips === '' ? '0 0 15px rgba(99,102,241,0.25)' : 'none',
+                      }}
+                      onMouseEnter={e => {
+                        if (numClips !== n || customClips !== '') {
+                          (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.4)';
+                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.08)';
+                        }
+                      }}
+                      onMouseLeave={e => {
+                        if (numClips !== n || customClips !== '') {
+                          (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.1)';
+                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)';
+                        }
+                      }}
+                    >
+                      {n}
+                      {n === 5 && <div style={{ fontSize: 9, fontWeight: 500, opacity: 0.6, marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Default</div>}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Custom input */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                Or enter a custom number (1–20)
-              </label>
-              <input
-                type="number"
-                className="input-field"
-                placeholder="e.g. 7"
-                value={customClips}
-                onChange={e => {
-                  setCustomClips(e.target.value);
-                  setNumClips('');
-                }}
-                min={1}
-                max={20}
-                style={{ width: '100%' }}
-              />
-            </div>
-
-            {/* Caption Style Selector */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                🎨 Caption Style
-              </label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                {[
-                  {
-                    key: 'modern_pop',
-                    label: '✨ Modern Pop',
-                    desc: 'Purple glow · karaoke highlight',
-                    gradient: 'linear-gradient(135deg,#6366f1,#8b5cf6)',
-                  },
-                  {
-                    key: 'hormozi',
-                    label: '💥 Bold Hormozi',
-                    desc: 'Uppercase · thick outline · yellow',
-                    gradient: 'linear-gradient(135deg,#f59e0b,#ef4444)',
-                  },
-                  {
-                    key: 'tiktok',
-                    label: '📝 TikTok Box',
-                    desc: 'Dark bg box · cyan highlight',
-                    gradient: 'linear-gradient(135deg,#06b6d4,#3b82f6)',
-                  },
-                  {
-                    key: 'none',
-                    label: '🚫 No Captions',
-                    desc: 'Raw vertical output',
-                    gradient: 'linear-gradient(135deg,#374151,#1f2937)',
-                  },
-                ].map(opt => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setCaptionStyle(opt.key)}
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: 12,
-                      border: captionStyle === opt.key ? '2px solid transparent' : '1px solid rgba(255,255,255,0.08)',
-                      background: captionStyle === opt.key
-                        ? `${opt.gradient.replace('linear-gradient', 'linear-gradient').replace(')', ',0.25)').replace('135deg,', '135deg,rgba(0,0,0,0.1) 0%,')}`
-                        : 'rgba(255,255,255,0.03)',
-                      backgroundImage: captionStyle === opt.key ? opt.gradient : 'none',
-                      backgroundClip: captionStyle === opt.key ? 'padding-box' : 'initial',
-                      boxShadow: captionStyle === opt.key ? `0 0 0 2px ${opt.gradient.includes('6366f1') ? '#6366f1' : opt.gradient.includes('f59e0b') ? '#f59e0b' : opt.gradient.includes('06b6d4') ? '#06b6d4' : '#374151'}` : 'none',
-                      color: '#fff',
-                      cursor: 'pointer',
-                      transition: 'all 0.2s',
-                      textAlign: 'left',
-                      fontFamily: 'inherit',
-                      position: 'relative',
-                      overflow: 'hidden',
+                {/* Custom input */}
+                <div style={{ marginBottom: 28 }}>
+                  <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                    Or enter a custom number (1–20)
+                  </label>
+                  <input
+                    type="number"
+                    className="input-field"
+                    placeholder="e.g. 7"
+                    value={customClips}
+                    onChange={e => {
+                      setCustomClips(e.target.value);
+                      setNumClips('');
                     }}
-                  >
-                    {captionStyle === opt.key && (
-                      <div style={{
-                        position: 'absolute', inset: 0,
-                        background: opt.gradient,
-                        opacity: 0.15,
-                        zIndex: 0,
-                      }} />
-                    )}
-                    <div style={{ position: 'relative', zIndex: 1 }}>
-                      <div style={{ fontWeight: 700, fontSize: 13, color: captionStyle === opt.key ? '#fff' : 'var(--text-secondary)' }}>{opt.label}</div>
-                      <div style={{ fontSize: 10, opacity: 0.65, marginTop: 3, color: captionStyle === opt.key ? 'rgba(255,255,255,0.85)' : 'var(--text-muted)' }}>{opt.desc}</div>
-                    </div>
-                  </button>
-                ))}
+                    min={1}
+                    max={20}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              </>
+            ) : (
+              <div style={{
+                marginBottom: 24, padding: '14px 16px', borderRadius: 12,
+                background: isPendingBatch ? 'rgba(16,185,129,0.08)' : 'rgba(99,102,241,0.1)',
+                border: isPendingBatch ? '1px solid rgba(16,185,129,0.25)' : '1px solid rgba(99,102,241,0.25)',
+                color: isPendingBatch ? '#6ee7b7' : '#a5b4fc',
+                fontSize: 13, lineHeight: 1.5, display: 'flex', alignItems: 'center', gap: 10
+              }}>
+                <span style={{ fontSize: 18 }}>{isPendingBatch ? '📦' : '⚡'}</span>
+                <div>
+                  {isPendingBatch ? (
+                    <><strong>Batch Mode:</strong> Each URL will be processed as a separate job. Clip count is determined per-video using your current mode ({clipMode === 'equal_split' ? 'Equal Split — auto-computed' : 'AI Highlights'}).</>
+                  ) : (
+                    <><strong>Equal Split Mode Active:</strong> Clip count is automatically computed based on total video length (Max 49s per clip for YouTube Shorts).</>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Shorts Layout Mode Selector */}
+            {/* Max Clip Duration Selector */}
             <div style={{ marginBottom: 28 }}>
               <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                📐 Video Layout
+                ⏱️ Max Clip Duration
               </label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                {[
-                  { key: 'blur', label: '📱 Blurred Frame', desc: 'Subject + blurred top (like your example)' },
-                  { key: 'crop', label: '🔍 Smart Zoom', desc: 'AI face tracking & auto-crop' },
-                ].map(opt => (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+                {[15, 30, 45, 49, 60].map(dur => (
                   <button
-                    key={opt.key}
+                    key={dur}
                     type="button"
-                    onClick={() => setReframeMode(opt.key)}
+                    onClick={() => setMaxClipDuration(dur)}
                     style={{
-                      padding: '12px 14px',
-                      borderRadius: 12,
-                      border: reframeMode === opt.key ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
-                      background: reframeMode === opt.key ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
-                      color: reframeMode === opt.key ? '#818cf8' : 'var(--text-secondary)',
+                      padding: '10px 0',
+                      borderRadius: 10,
+                      border: maxClipDuration === dur ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
+                      background: maxClipDuration === dur ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)',
+                      color: maxClipDuration === dur ? '#818cf8' : 'var(--text-secondary)',
+                      fontWeight: 700,
+                      fontSize: 14,
                       cursor: 'pointer',
                       transition: 'all 0.15s',
-                      textAlign: 'left',
-                      fontFamily: 'inherit',
-                      boxShadow: reframeMode === opt.key ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
-                    }}
-                    onMouseEnter={e => {
-                      if (reframeMode !== opt.key) {
-                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
-                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
-                      }
-                    }}
-                    onMouseLeave={e => {
-                      if (reframeMode !== opt.key) {
-                        (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                        (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                      }
+                      fontFamily: "'Space Grotesk', sans-serif",
+                      boxShadow: maxClipDuration === dur ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>{opt.label}</div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>{opt.desc}</div>
+                    {dur}s
+                    {dur === 49 && <div style={{ fontSize: 8, opacity: 0.7, fontWeight: 500, marginTop: 2 }}>Optimal</div>}
+                    {dur === 60 && <div style={{ fontSize: 8, opacity: 0.7, fontWeight: 500, marginTop: 2 }}>Shorts Max</div>}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Burn Captions Toggle */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                🔥 Burn Captions
-              </label>
-              <button
-                type="button"
-                onClick={() => setBurnCaptions(!burnCaptions)}
-                style={{
-                  width: '100%',
-                  padding: '12px 14px',
-                  borderRadius: 12,
-                  border: burnCaptions ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
-                  background: burnCaptions ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.03)',
-                  color: burnCaptions ? '#818cf8' : 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                  textAlign: 'left',
-                  fontFamily: 'inherit',
-                  boxShadow: burnCaptions ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
-                }}
-                onMouseEnter={e => {
-                  if (!burnCaptions) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.3)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.06)';
-                  }
-                }}
-                onMouseLeave={e => {
-                  if (!burnCaptions) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                  }
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {burnCaptions ? '✅ Enabled' : '⚫ Disabled'}
-                    </div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
-                      {burnCaptions ? 'Captions will be burned into video' : 'Captions will only show in metadata'}
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 16 }}>
-                    {burnCaptions ? '🔥' : '❄️'}
-                  </div>
-                </div>
-              </button>
-            </div>
 
             {/* Hook Title Toggle */}
             <div style={{ marginBottom: 28 }}>
@@ -997,6 +1041,138 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </button>
+            </div>
+
+            {/* B-Roll Overlay Toggle */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                🎬 AI B-Roll Overlay
+              </label>
+              <button
+                type="button"
+                onClick={() => setEnableBroll(!enableBroll)}
+                style={{
+                  width: '100%',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: enableBroll ? '2px solid #14b8a6' : '1px solid rgba(255,255,255,0.08)',
+                  background: enableBroll ? 'rgba(20,184,166,0.12)' : 'rgba(255,255,255,0.03)',
+                  color: enableBroll ? '#2dd4bf' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  boxShadow: enableBroll ? '0 0 12px rgba(20,184,166,0.2)' : 'none',
+                }}
+                onMouseEnter={e => {
+                  if (!enableBroll) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(20,184,166,0.3)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(20,184,166,0.06)';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (!enableBroll) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                  }
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>
+                      {enableBroll ? '✅ Enabled' : '⚫ Disabled'}
+                    </div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
+                      {enableBroll ? 'Contextual B-roll will be overlaid on the clip' : 'No B-roll — main footage only'}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 16 }}>
+                    {enableBroll ? '🎬' : '📹'}
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {/* AI Kinetic Hook Intro Toggle */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                ⚡ AI Kinetic Hook Intro
+              </label>
+              <button
+                type="button"
+                onClick={() => setEnableHook(!enableHook)}
+                style={{
+                  width: '100%',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: enableHook ? '2px solid #f59e0b' : '1px solid rgba(255,255,255,0.08)',
+                  background: enableHook ? 'rgba(245,158,11,0.12)' : 'rgba(255,255,255,0.03)',
+                  color: enableHook ? '#fbbf24' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  boxShadow: enableHook ? '0 0 12px rgba(245,158,11,0.2)' : 'none',
+                }}
+                onMouseEnter={e => {
+                  if (!enableHook) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(245,158,11,0.3)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(245,158,11,0.06)';
+                  }
+                }}
+                onMouseLeave={e => {
+                  if (!enableHook) {
+                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
+                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
+                  }
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13 }}>
+                      {enableHook ? '✅ Enabled' : '⚫ Disabled'}
+                    </div>
+                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
+                      {enableHook ? 'AI curiosity hook prepended — stops the scroll instantly' : 'No hook intro — main clip starts immediately'}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 16 }}>
+                    {enableHook ? '⚡' : '💤'}
+                  </div>
+                </div>
+              </button>
+            </div>
+
+            {/* AI Multi-Language Auto-Dubbing Selector */}
+            <div style={{ marginBottom: 28 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                🌍 AI Auto-Dubbing & Voice Clone
+              </label>
+              <select
+                value={targetLanguage}
+                onChange={e => setTargetLanguage(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: targetLanguage !== 'none' ? '2px solid #ec4899' : '1px solid rgba(255,255,255,0.08)',
+                  background: targetLanguage !== 'none' ? 'rgba(236,72,153,0.12)' : 'rgba(255,255,255,0.03)',
+                  color: targetLanguage !== 'none' ? '#f472b6' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  fontFamily: 'inherit',
+                  outline: 'none',
+                }}
+              >
+                <option value="none" style={{ background: '#12121a', color: '#fff' }}>🇺🇸 English (Original Audio)</option>
+                <option value="es" style={{ background: '#12121a', color: '#fff' }}>🇪🇸 Spanish (Español Dubbing)</option>
+                <option value="hi" style={{ background: '#12121a', color: '#fff' }}>🇮🇳 Hindi (हिंदी Dubbing)</option>
+                <option value="de" style={{ background: '#12121a', color: '#fff' }}>🇩🇪 German (Deutsch Dubbing)</option>
+                <option value="ja" style={{ background: '#12121a', color: '#fff' }}>🇯🇵 Japanese (日本語 Dubbing)</option>
+                <option value="pt" style={{ background: '#12121a', color: '#fff' }}>🇧🇷 Portuguese (Português Dubbing)</option>
+                <option value="fr" style={{ background: '#12121a', color: '#fff' }}>🇫🇷 French (Français Dubbing)</option>
+              </select>
             </div>
 
             {/* Default callout */}
@@ -1051,14 +1227,14 @@ export default function DashboardPage() {
               </button>
             </div>
           </div>
-          <style>{`
+          <style dangerouslySetInnerHTML={{ __html: `
             @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
             @keyframes slideUp { from { opacity: 0; transform: translateY(30px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
             .modal-scroll::-webkit-scrollbar { width: 5px; }
             .modal-scroll::-webkit-scrollbar-track { background: transparent; }
             .modal-scroll::-webkit-scrollbar-thumb { background: rgba(99,102,241,0.4); border-radius: 99px; }
             .modal-scroll::-webkit-scrollbar-thumb:hover { background: rgba(99,102,241,0.7); }
-          `}</style>
+          `}} />
         </div>
       )}
     </>

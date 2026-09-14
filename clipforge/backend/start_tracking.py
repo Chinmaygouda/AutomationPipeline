@@ -27,7 +27,7 @@ import asyncio
 import sys
 import logging
 import os
-import sqlite3
+from datetime import datetime, timezone
 
 # ── Ensure the repo root (/app) is on sys.path so 'backend' can be imported ──
 # Works whether the script is run from /app, /app/backend, or anywhere else.
@@ -49,18 +49,19 @@ def _get_last_published_clip() -> tuple[str, str] | None:
     Return (clip_id, youtube_short_id) for the most recently published clip,
     or None if no published clips exist.
     """
-    from backend.core.config import settings
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    row = conn.execute(
-        """SELECT id, youtube_short_id
-             FROM clips
-            WHERE publish_status = 'published'
-              AND youtube_short_id IS NOT NULL
-         ORDER BY published_at DESC
-            LIMIT 1"""
-    ).fetchone()
-    conn.close()
-    return (row[0], row[1]) if row else None
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip
+    try:
+        with SyncSessionLocal() as session:
+            clip = session.query(Clip).filter(
+                Clip.publish_status == 'published',
+                Clip.youtube_short_id.isnot(None)
+            ).order_by(Clip.published_at.desc()).first()
+            if clip:
+                return (clip.id, clip.youtube_short_id)
+    except Exception as e:
+        print(f"ERROR: DB read failed: {e}")
+    return None
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -107,20 +108,19 @@ def main():
     # ── Run ──────────────────────────────────────────────────────────────────
     from backend.new_files.performance_tracker import start_tracking
     from backend.services.realtime_tracker import run_realtime_tracker
-    from datetime import datetime
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoTrackingQueue
 
     async def run():
         # Queue it
         task_id = start_tracking(clip_id, youtube_video_id)
         # Update next_check_at to now so it runs immediately
         try:
-            conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-            conn.execute(
-                "UPDATE video_tracking_queue SET next_check_at = ? WHERE id = ?",
-                (datetime.utcnow().isoformat(), task_id)
-            )
-            conn.commit()
-            conn.close()
+            with SyncSessionLocal() as session:
+                task = session.query(VideoTrackingQueue).filter_by(id=task_id).first()
+                if task:
+                    task.next_check_at = datetime.now(timezone.utc)
+                    session.commit()
         except Exception as e:
             print(f"ERROR updating next_check_at: {e}")
 
@@ -132,7 +132,6 @@ def main():
         asyncio.run(run())
     except KeyboardInterrupt:
         print("\n[CLI] Tracker interrupted by user. Exiting.", flush=True)
-
 
 
 if __name__ == "__main__":

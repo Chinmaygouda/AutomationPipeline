@@ -118,7 +118,7 @@ async def check_channel_now(channel_id: str, db: AsyncSession = Depends(get_db))
         raise HTTPException(status_code=404, detail="Channel not found")
 
     from backend.services.channel_monitor import check_channel_for_new_videos
-    from backend.tasks.process_video import process_video_task
+    from backend.tasks.orchestration import start_video_processing_task
 
     new_ids = await check_channel_for_new_videos(channel, db)
 
@@ -130,11 +130,14 @@ async def check_channel_now(channel_id: str, db: AsyncSession = Depends(get_db))
         # Create a tracked Job row before dispatching using our centralized helper
         create_job_sync(job_id, url)
 
-        process_video_task.delay(
-            youtube_url=url,
-            job_id=job_id,
-            auto_publish=channel.auto_publish,
-            channel_id=channel.id,
+        start_video_processing_task.apply_async(
+            kwargs={
+                "youtube_url": url,
+                "job_id": job_id,
+                "auto_publish": channel.auto_publish,
+                "channel_id": channel.id,
+            },
+            task_id=job_id
         )
         dispatched_jobs.append({"url": url, "job_id": job_id})
 

@@ -4,7 +4,7 @@ import Sidebar from "@/components/Sidebar";
 
 export const metadata: Metadata = {
   title: "ClipForge — AI YouTube Automation",
-  description: "Transform long-form YouTube videos into viral shorts automatically with AI-powered clipping, captioning, and publishing.",
+  description: "Transform long-form YouTube videos into viral shorts automatically with AI-powered clipping and publishing.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

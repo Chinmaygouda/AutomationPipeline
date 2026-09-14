@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -484,7 +484,7 @@ function PublishPageContent() {
                           <textarea
                             value={form.title}
                             onChange={e => setForm(f => ({ ...f, title: e.target.value.slice(0, 100) }))}
-                            placeholder="Caption your Short (e.g. #Shorts)"
+                            placeholder="Title your Short (e.g. #Shorts)"
                             maxLength={100}
                             style={{
                               width: '100%',
@@ -862,6 +862,47 @@ function PublishPageContent() {
                           }}
                         />
 
+                        {/* Quick Presets */}
+                        <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = new Date(Date.now() + 3600000);
+                              d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+                              setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                            }}
+                            style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
+                          >
+                            +1 Hour
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = new Date();
+                              d.setDate(d.getDate() + 1);
+                              d.setHours(9, 0, 0, 0);
+                              d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+                              setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                            }}
+                            style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
+                          >
+                            Tomorrow 9 AM
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const d = new Date();
+                              d.setDate(d.getDate() + 1);
+                              d.setHours(18, 0, 0, 0);
+                              d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+                              setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                            }}
+                            style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
+                          >
+                            Tomorrow 6 PM
+                          </button>
+                        </div>
+
                         {form.scheduleDate && (
                           <button
                             onClick={() => setForm(f => ({ ...f, scheduleDate: '' }))}
@@ -875,9 +916,10 @@ function PublishPageContent() {
                               padding: 0
                             }}
                           >
-                            Γ£û Clear Scheduled Time
+                            ✕ Clear Scheduled Time
                           </button>
                         )}
+
                       </div>
 
                     </div>

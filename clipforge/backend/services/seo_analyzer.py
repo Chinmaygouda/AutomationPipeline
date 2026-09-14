@@ -1,8 +1,9 @@
 import json
 import logging
-import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from backend.core.config import settings
+from backend.models.database import SyncSessionLocal
+from backend.models.models import ContentAnalysis, SEOAnalysis
 
 logger = logging.getLogger("clipforge.seo_analyzer")
 
@@ -18,29 +19,10 @@ def analyze_seo(
     # 1. Fetch content analysis
     content_data = {}
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        # Ensure table exists
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS seo_analysis (
-                clip_id TEXT PRIMARY KEY,
-                seo_score REAL NOT NULL,
-                ctr_score REAL NOT NULL,
-                discoverability_score REAL NOT NULL,
-                missing_keywords TEXT NOT NULL,
-                recommended_hashtags TEXT NOT NULL,
-                weak_hashtags TEXT NOT NULL,
-                seo_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )"""
-        )
-        conn.commit()
-
-        row = conn.execute(
-            "SELECT analysis_json FROM content_analysis WHERE clip_id = ? LIMIT 1",
-            (clip_id,),
-        ).fetchone()
-        if row:
-            content_data = json.loads(row[0])
+        with SyncSessionLocal() as session:
+            analysis = session.query(ContentAnalysis).filter_by(clip_id=clip_id).first()
+            if analysis and analysis.analysis_json:
+                content_data = json.loads(analysis.analysis_json)
     except Exception as e:
         logger.error(f"[SEOAnalyzer] DB fetch error: {e}")
 
@@ -158,28 +140,34 @@ def analyze_seo(
 
     # Save to database
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        conn.execute(
-            """INSERT OR REPLACE INTO seo_analysis
-               (clip_id, seo_score, ctr_score, discoverability_score, missing_keywords, recommended_hashtags, weak_hashtags, seo_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                clip_id,
-                seo_score,
-                ctr_score,
-                discoverability_score,
-                ",".join(missing_keywords),
-                ",".join(recommended_hashtags),
-                ",".join(weak_hashtags),
-                json.dumps(seo_json_data),
-                datetime.utcnow().isoformat(),
-            ),
-        )
-        conn.commit()
-        conn.close()
-        logger.info(
-            f"[SEOAnalyzer] Saved SEO analysis for clip_id={clip_id} (Score: {seo_score})"
-        )
+        with SyncSessionLocal() as session:
+            existing = session.query(SEOAnalysis).filter_by(clip_id=clip_id).first()
+            if existing:
+                existing.seo_score = seo_score
+                existing.ctr_score = ctr_score
+                existing.discoverability_score = discoverability_score
+                existing.missing_keywords = ",".join(missing_keywords)
+                existing.recommended_hashtags = ",".join(recommended_hashtags)
+                existing.weak_hashtags = ",".join(weak_hashtags)
+                existing.seo_json = json.dumps(seo_json_data)
+                existing.created_at = datetime.now(timezone.utc)
+            else:
+                new_analysis = SEOAnalysis(
+                    clip_id=clip_id,
+                    seo_score=seo_score,
+                    ctr_score=ctr_score,
+                    discoverability_score=discoverability_score,
+                    missing_keywords=",".join(missing_keywords),
+                    recommended_hashtags=",".join(recommended_hashtags),
+                    weak_hashtags=",".join(weak_hashtags),
+                    seo_json=json.dumps(seo_json_data),
+                    created_at=datetime.now(timezone.utc)
+                )
+                session.add(new_analysis)
+            session.commit()
+            logger.info(
+                f"[SEOAnalyzer] Saved SEO analysis for clip_id={clip_id} (Score: {seo_score})"
+            )
     except Exception as db_err:
         logger.error(f"[SEOAnalyzer] DB save error: {db_err}")
 

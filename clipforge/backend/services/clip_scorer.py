@@ -178,6 +178,10 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
     """Use dynamic LLM routing to intelligently score and select the best viral clips."""
     if not candidates:
         return []
+        
+    if getattr(settings, "SCORING_MODE", "prod") == "test":
+        print("[AI Scorer] Running in TEST mode. Bypassing LLM and returning deterministic fallback.")
+        return _heuristic_fallback(candidates, top_n)
 
     # Build prompt
     # Send at least 10 candidates to the model, but include more when the user asked for more clips
@@ -294,8 +298,15 @@ Select exactly {top_n} segments. Score from 1-10. Focus on emotional hooks, surp
     except Exception as e:
         print(f"[AI Scorer] Failed to parse LLM response: {e}")
         print(f"[AI Scorer] Raw LLM output was:\n{raw_text[:2000] if raw_text else 'None'}")
+        if getattr(settings, "SCORING_MODE", "prod") == "prod":
+            # In production mode, we explicitly fail instead of silently falling back
+            raise RuntimeError(f"AI Scoring failed in PROD mode: {e}")
 
-    # Heuristic fallback — always returns clips even if AI parsing fails or produces empty results.
+    return _heuristic_fallback(candidates, top_n)
+
+
+def _heuristic_fallback(candidates: list[dict], top_n: int) -> list[ClipCandidate]:
+    """Fallback logic moved to a helper for test mode reuse."""
     sorted_candidates = sorted(candidates, key=lambda x: x.get("heuristic_score", 0), reverse=True)
     fallback_clips: list[ClipCandidate] = []
     for cand in sorted_candidates:
@@ -332,7 +343,8 @@ async def find_best_clips(
     segments: list[dict],
     video_path: Path = None,
     top_n: int = 5,
-    scenes: list = None
+    scenes: list = None,
+    max_clip_duration: int = None
 ) -> list[ClipCandidate]:
     """Full pipeline: window → heuristic → AI rank."""
     # Determine video length from transcript segments or scene detector (best effort)
@@ -370,7 +382,7 @@ async def find_best_clips(
         segments,
         video_path=video_path,
         min_dur=min_dur,
-        max_dur=settings.MAX_CLIP_DURATION,
+        max_dur=max_clip_duration if (max_clip_duration and max_clip_duration > 0) else settings.MAX_CLIP_DURATION,
         max_filtered=max_filtered,
         scenes=scenes
     )

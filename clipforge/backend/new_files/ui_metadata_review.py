@@ -31,7 +31,6 @@ if video_id:
             st.session_state.tags = ", ".join(meta.get("tags", []))
             st.session_state.hashtags = ", ".join(meta.get("hashtags", []))
             st.session_state.pinned_comment = meta.get("pinned_comment", "")
-            st.session_state.caption_path = meta.get("caption_path", "")
         st.success("Metadata generated! Edit the fields below before saving.")
 
     if "title" in st.session_state:
@@ -40,8 +39,7 @@ if video_id:
             description = st.text_area("Description (200‑300 words)", value=st.session_state.description, height=200)
             tags = st.text_input("Tags (comma‑separated)", value=st.session_state.tags)
             hashtags = st.text_input("Hashtags (comma‑separated)", value=st.session_state.hashtags)
-            pinned = st.text_input("Pinned comment (<100 chars)", value=st.session_state.pinned_comment, max_chars=100)
-            caption_path = st.text_input("Caption (SRT) path", value=st.session_state.caption_path)
+            pinned_comment = st.text_area("Pinned Comment", value=st.session_state.pinned_comment, height=100)
             submitted = st.form_submit_button("Save Metadata")
             if submitted:
                 payload = {
@@ -49,8 +47,7 @@ if video_id:
                     "description": description,
                     "tags": [t.strip() for t in tags.split(",") if t.strip()],
                     "hashtags": [h.strip() for h in hashtags.split(",") if h.strip()],
-                    "pinned_comment": pinned,
-                    "caption_path": caption_path,
+                    "pinned_comment": pinned_comment,
                 }
                 # POST to backend endpoint
                 import httpx

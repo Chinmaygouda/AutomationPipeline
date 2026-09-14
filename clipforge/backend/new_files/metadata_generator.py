@@ -113,22 +113,19 @@ def _call_openrouter(transcript: str) -> dict:
 
 
 def generate_metadata(video_id: str, transcript: str, segments: list | None = None) -> dict:
-    """Generate AI metadata for a video and persist an accurate caption SRT.
+    """Generate AI metadata for a video.
 
     Args:
         video_id:   The internal ClipForge video identifier.
         transcript: Full transcript text of the source video.
         segments:   Optional list of Whisper segment dicts
                     (each with 'start', 'end', 'text').
-                    If provided, the SRT is built from real timestamps.
-                    If omitted, a single-block fallback SRT is written.
 
     Returns:
         dict with keys:
             title, description, tags (list), hashtags (list),
-            pinned_comment, caption_path (relative path to saved .srt).
+            pinned_comment.
     """
-    import sqlite3
     import asyncio
     from backend.services.content_understanding import analyze_content
     from backend.services.seo_analyzer import analyze_seo
@@ -197,28 +194,12 @@ def generate_metadata(video_id: str, transcript: str, segments: list | None = No
             "pinned_comment": "What did you think of this video? Comment below!"
         }
 
-    # -- Build accurate SRT --------------------------------------------------
-    if segments:
-        srt_content = _build_srt_from_segments(segments)
-    else:
-        # Fallback: single-block SRT (no accurate timestamps available)
-        srt_content = f"1\n00:00:00,000 --> 00:00:30,000\n{transcript[:500]}\n"
-
-    # -- Persist SRT file ----------------------------------------------------
-    caption_dir = Path(settings.BASE_DIR) / "srt_captions"
-    caption_dir.mkdir(parents=True, exist_ok=True)
-    caption_path = caption_dir / f"{video_id}.srt"
-    caption_path.write_text(srt_content, encoding="utf-8")
-
-    relative_path = str(caption_path).replace(str(settings.BASE_DIR) + os.sep, "")
-
     result = {
         "title": meta.get("title", ""),
         "description": meta.get("description", ""),
         "tags": meta.get("tags", []),
         "hashtags": meta.get("hashtags", []),
         "pinned_comment": meta.get("pinned_comment", ""),
-        "caption_path": relative_path,
     }
 
     # 4. Run SEO Analyzer on the metadata

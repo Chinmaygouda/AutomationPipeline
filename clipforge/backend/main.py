@@ -19,21 +19,31 @@ scheduler = AsyncIOScheduler()
 
 async def scheduled_channel_check():
     """Run every N minutes to check monitored channels."""
-    from backend.services.channel_monitor import run_channel_monitor
-    async with AsyncSessionLocal() as db:
-        await run_channel_monitor(db)
+    try:
+        from backend.services.channel_monitor import run_channel_monitor
+        async with AsyncSessionLocal() as db:
+            await asyncio.to_thread(run_channel_monitor, db)
+    except Exception as e:
+        print(f"[ScheduledChannelCheck] Error: {e}")
 
 
 async def scheduled_publish_check():
     """Run every minute to check for scheduled clips and publish them."""
-    from backend.tasks.scheduler import run_auto_publisher
-    await run_auto_publisher()
+    try:
+        from backend.tasks.scheduler import run_auto_publisher
+        await run_auto_publisher()
+    except Exception as e:
+        print(f"[ScheduledPublishCheck] Error: {e}")
 
 
 async def scheduled_tracker_check():
     """Run every minute to run the real-time delayed optimization check."""
-    from backend.tasks.scheduler import run_tracker_job
-    await run_tracker_job()
+    try:
+        from backend.services.realtime_tracker import run_realtime_tracker
+        await asyncio.to_thread(run_realtime_tracker)
+    except Exception as e:
+        print(f"[ScheduledTrackerCheck] Error: {e}")
+
 
 
 # ── App Lifespan ────────────────────────────────────────────────────────────
@@ -50,7 +60,7 @@ async def lifespan(app: FastAPI):
         print("[ClipForge] Startup diagnostics passed successfully.")
 
     await init_db()
-    print(f"[ClipForge] Database initialized at {settings.DB_PATH}")
+    print("[ClipForge] Database initialized.")
     
     await cleanup_orphaned_jobs()
 
@@ -130,26 +140,29 @@ app.mount("/uploads", StaticFiles(directory=str(settings.UPLOAD_DIR)), name="upl
 # ── Health Check ────────────────────────────────────────────────────────────
 @app.get("/api/health")
 async def health():
-    diag_results = run_diagnostics()
     return {
         "status": "ok",
         "version": settings.VERSION,
         "app": settings.APP_NAME,
-        "diagnostics": diag_results,
     }
 
 
 @app.get("/api/stats")
 async def stats():
     """Dashboard stats."""
-    import sqlite3
-    conn = sqlite3.connect(str(settings.DB_PATH))
-    cur = conn.cursor()
-    videos_count = cur.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
-    clips_count = cur.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
-    published_count = cur.execute("SELECT COUNT(*) FROM clips WHERE publish_status='published'").fetchone()[0]
-    channels_count = cur.execute("SELECT COUNT(*) FROM channels WHERE is_active=1").fetchone()[0]
-    conn.close()
+    from backend.models.models import Video, Clip, Channel
+    from sqlalchemy import select, func
+    
+    async with AsyncSessionLocal() as session:
+        videos_count = (await session.execute(select(func.count(Video.id)))).scalar()
+        clips_count = (await session.execute(select(func.count(Clip.id)))).scalar()
+        published_count = (await session.execute(
+            select(func.count(Clip.id)).where(Clip.publish_status == 'published')
+        )).scalar()
+        channels_count = (await session.execute(
+            select(func.count(Channel.id)).where(Channel.is_active == True)
+        )).scalar()
+        
     return {
         "total_videos": videos_count,
         "total_clips": clips_count,

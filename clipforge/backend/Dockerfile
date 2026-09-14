@@ -14,10 +14,10 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 COPY requirements.txt ./backend/
-RUN pip install --no-cache-dir --upgrade pip "setuptools<70" wheel
-RUN pip install --no-cache-dir torch==2.3.0 torchaudio==2.3.0 --extra-index-url https://download.pytorch.org/whl/cpu
-RUN pip install --no-cache-dir openai-whisper==20231117 --no-build-isolation
-RUN pip install --no-cache-dir -r ./backend/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip pip install --default-timeout=300 --retries=20 --prefer-binary --upgrade pip "setuptools<70" wheel
+RUN --mount=type=cache,target=/root/.cache/pip pip install --default-timeout=300 --retries=20 --no-deps torch==2.3.0+cpu torchaudio==2.3.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
+RUN --mount=type=cache,target=/root/.cache/pip pip install --default-timeout=300 --retries=20 --prefer-binary --no-build-isolation --no-deps openai-whisper==20231117
+RUN --mount=type=cache,target=/root/.cache/pip pip install --default-timeout=300 --retries=20 --prefer-binary -r ./backend/requirements.txt
 
 # Pre-download Whisper base model
 RUN python -c "import whisper; whisper.load_model('base')"

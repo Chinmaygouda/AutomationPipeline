@@ -5,10 +5,11 @@ ViewScore formula:
   engagement_rate = ((likes + comments) / views) * 100
   ViewScore = (views/100) + (likes/10) + (comments/5) + (engagement_rate * 5)
 """
-import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from backend.core.config import settings
+from backend.models.database import SyncSessionLocal
+from backend.models.models import Clip
 
 
 # ── ViewScore Calculation ─────────────────────────────────────────────────────
@@ -64,29 +65,20 @@ def fetch_video_analytics(youtube_short_id: str) -> dict:
 
 def save_analytics_snapshot(clip_id: str, analytics: dict) -> None:
     """Save the latest analytics snapshot to the DB."""
-    import json
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
     try:
-        conn.execute(
-            """UPDATE clips SET
-                analytics_views=?, analytics_likes=?, analytics_comments=?,
-                analytics_engagement_rate=?, analytics_view_score=?,
-                analytics_last_checked=?
-               WHERE id=?""",
-            (
-                analytics["views"],
-                analytics["likes"],
-                analytics["comments"],
-                analytics["engagement_rate"],
-                analytics["view_score"],
-                datetime.utcnow().isoformat(),
-                clip_id,
-            )
-        )
-        conn.commit()
-        print(f"[Tracker] Saved analytics for clip {clip_id}: ViewScore={analytics['view_score']}")
-    finally:
-        conn.close()
+        with SyncSessionLocal() as session:
+            clip = session.query(Clip).filter_by(id=clip_id).first()
+            if clip:
+                clip.analytics_views = analytics["views"]
+                clip.analytics_likes = analytics["likes"]
+                clip.analytics_comments = analytics["comments"]
+                clip.analytics_engagement_rate = analytics["engagement_rate"]
+                clip.analytics_view_score = analytics["view_score"]
+                clip.analytics_last_checked = datetime.now(timezone.utc).isoformat()
+                session.commit()
+                print(f"[Tracker] Saved analytics for clip {clip_id}: ViewScore={analytics['view_score']}")
+    except Exception as e:
+        print(f"[Tracker] Error saving analytics snapshot: {e}")
 
 
 # ── Scheduler Logic ───────────────────────────────────────────────────────────
@@ -99,34 +91,33 @@ def get_clips_needing_tracking() -> list[dict]:
     - Have a youtube_short_id
     - Need optimization (optimization_attempts < 3 OR view_score not yet >= 8)
     """
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
     try:
-        rows = conn.execute(
-            """SELECT id, youtube_short_id, analytics_check_count,
-                      analytics_last_checked, optimization_attempts,
-                      analytics_view_score, title, transcript_segment
-               FROM clips
-               WHERE publish_status='published'
-                 AND youtube_short_id IS NOT NULL
-                 AND analytics_check_count < 6
-                 AND optimization_attempts < 3
-                 AND analytics_view_score < 8.0
-                 AND published_at > datetime('now', '-3 days')"""
-        ).fetchall()
-        return [
-            {
-                "id": r[0], "youtube_short_id": r[1],
-                "analytics_check_count": r[2] or 0,
-                "analytics_last_checked": r[3],
-                "optimization_attempts": r[4] or 0,
-                "analytics_view_score": r[5] or 0.0,
-                "title": r[6],
-                "transcript_segment": r[7],
-            }
-            for r in rows
-        ]
-    finally:
-        conn.close()
+        with SyncSessionLocal() as session:
+            three_days_ago = datetime.now(timezone.utc) - timedelta(days=3)
+            clips = session.query(Clip).filter(
+                Clip.publish_status == 'published',
+                Clip.youtube_short_id.isnot(None),
+                Clip.analytics_check_count < 6,
+                Clip.optimization_attempts < 3,
+                Clip.analytics_view_score < 8.0,
+                Clip.published_at > three_days_ago
+            ).all()
+            
+            return [
+                {
+                    "id": c.id, "youtube_short_id": c.youtube_short_id,
+                    "analytics_check_count": c.analytics_check_count or 0,
+                    "analytics_last_checked": c.analytics_last_checked,
+                    "optimization_attempts": c.optimization_attempts or 0,
+                    "analytics_view_score": c.analytics_view_score or 0.0,
+                    "title": c.title,
+                    "transcript_segment": c.transcript_segment,
+                }
+                for c in clips
+            ]
+    except Exception as e:
+        print(f"[Tracker] Error getting clips needing tracking: {e}")
+        return []
 
 
 def should_check_now(clip: dict, interval_hours: int = 12) -> bool:
@@ -135,20 +126,21 @@ def should_check_now(clip: dict, interval_hours: int = 12) -> bool:
     if not last_checked:
         return True
     try:
-        last_dt = datetime.fromisoformat(last_checked)
-        return datetime.utcnow() - last_dt >= timedelta(hours=interval_hours)
+        last_dt = datetime.fromisoformat(last_checked.replace('Z', '+00:00'))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - last_dt >= timedelta(hours=interval_hours)
     except Exception:
         return True
 
 
 def increment_check_count(clip_id: str) -> None:
     """Increment the analytics check count for a clip."""
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
     try:
-        conn.execute(
-            "UPDATE clips SET analytics_check_count = COALESCE(analytics_check_count, 0) + 1 WHERE id=?",
-            (clip_id,)
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        with SyncSessionLocal() as session:
+            clip = session.query(Clip).filter_by(id=clip_id).first()
+            if clip:
+                clip.analytics_check_count = (clip.analytics_check_count or 0) + 1
+                session.commit()
+    except Exception as e:
+        print(f"[Tracker] Error incrementing check count: {e}")

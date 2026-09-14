@@ -50,11 +50,14 @@ async def get_video_info(url: str) -> dict:
 
 async def download_video(url: str, video_id: str, progress_callback=None) -> Path:
     """
-    Download a YouTube video and return the local file path.
+    Download a YouTube video to a temporary workspace and return the local file path.
     Optionally calls progress_callback(percent: float) as download progresses.
     """
-    output_path = settings.UPLOAD_DIR / video_id / "video.mp4"
-    (settings.UPLOAD_DIR / video_id).mkdir(parents=True, exist_ok=True)
+    import tempfile
+    
+    # Download to a temporary directory managed by the OS
+    temp_dir = Path(tempfile.mkdtemp(prefix=f"clipforge_dl_{video_id}_"))
+    output_path = temp_dir / "video.mp4"
 
     cmd = [
         "yt-dlp",

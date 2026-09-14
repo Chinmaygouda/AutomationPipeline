@@ -1,7 +1,6 @@
 from celery import Celery
 import uuid
 import time
-import sqlite3
 from datetime import datetime
 
 # Define Celery app connecting to redis inside docker network
@@ -15,16 +14,27 @@ def trigger_job(mode):
     job_id = str(uuid.uuid4())
     print(f"\nTriggering task with mode '{mode}' (job_id: {job_id})")
 
-    db_path = "/app/clipforge.db"
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    now_str = datetime.utcnow().isoformat()
-    cursor.execute(
-        "INSERT INTO jobs (id, status, progress, current_step, source_url, source_title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (job_id, "PENDING", 0, "Queued", f"rick_{mode}.mp4", f"Rick Astley Test ({mode})", now_str, now_str)
-    )
-    conn.commit()
-    conn.close()
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Job
+    from datetime import timezone
+
+    try:
+        with SyncSessionLocal() as session:
+            now_dt = datetime.now(timezone.utc)
+            job = Job(
+                id=job_id,
+                status="PENDING",
+                progress=0,
+                current_step="Queued",
+                source_url=f"rick_{mode}.mp4",
+                source_title=f"Rick Astley Test ({mode})",
+                created_at=now_dt,
+                updated_at=now_dt
+            )
+            session.add(job)
+            session.commit()
+    except Exception as e:
+        print(f"Failed to insert job: {e}")
 
     # Send the task
     res = app.send_task(
@@ -33,7 +43,7 @@ def trigger_job(mode):
             "local_path": f"/app/uploads/rick_{mode}.mp4",
             "job_id": job_id,
             "num_clips": 1,
-            "caption_style": "dynamic",
+            "hook_type": "question",
             "reframe_mode": mode
         },
         task_id=job_id
@@ -44,18 +54,17 @@ def trigger_job(mode):
     # Poll status
     while True:
         time.sleep(5)
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT status, progress, current_step, error_message FROM jobs WHERE id=?", (job_id,))
-        row = cursor.fetchone()
-        conn.close()
-        if row:
-            status, progress, current_step, error_message = row
-            print(f"[{mode}] Status: {status} | Progress: {progress}% | Step: {current_step} | Error: {error_message}")
-            if status in ["done", "failed"]:
-                return job_id, status
-        else:
-            print("Job row not found yet...")
+        try:
+            with SyncSessionLocal() as session:
+                job = session.query(Job).filter_by(id=job_id).first()
+                if job:
+                    print(f"[{mode}] Status: {job.status} | Progress: {job.progress}% | Step: {job.current_step} | Error: {job.error_message}")
+                    if job.status in ["done", "failed"]:
+                        return job_id, job.status
+                else:
+                    print("Job row not found yet...")
+        except Exception as e:
+            print(f"Polling error: {e}")
 
 # Trigger both crop and blur modes
 trigger_job("blur")

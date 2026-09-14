@@ -199,7 +199,7 @@ async def query_local_ollama(prompt: str) -> str:
         return result.get("response", "")
 
 
-async def route_and_generate(prompt: str) -> str:
+async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
     """
     Main orchestration entry point:
     1. Try user-configured model first.
@@ -231,20 +231,20 @@ async def route_and_generate(prompt: str) -> str:
                 continue
             label = "FREE" if model_info.get("is_free") else "PAID"
             try:
-                print(f"[LLM Router] → Trying OpenRouter [{label}]: {model_id}")
+                print(f"[LLM Router] -> Trying OpenRouter [{label}]: {model_id}")
                 result = await query_openrouter(prompt, model_id)
                 if not result or not result.strip():
                     raise ValueError("Model returned empty or null content.")
-                print(f"[LLM Router] ✅ OpenRouter '{model_id}' OK.")
+                print(f"[LLM Router] [OK] OpenRouter '{model_id}' OK.")
                 return result
             except Exception as e:
-                print(f"[LLM Router] ❌ OpenRouter '{model_id}' error: {e}")
+                print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
                 errors.append(f"OpenRouter/{model_id}: {e}")
 
     # ── 2. Nvidia NIM ─────────────────────────────────────────────────────────
     if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():
         try:
-            print(f"[LLM Router] → Trying Nvidia NIM: {settings.NVIDIA_MODEL}")
+            print(f"[LLM Router] -> Trying Nvidia NIM: {settings.NVIDIA_MODEL}")
             result = await query_nvidia_nim(prompt)
             if not result or not result.strip():
                 raise ValueError("Model returned empty or null content.")

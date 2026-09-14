@@ -6,20 +6,29 @@ class Settings(BaseSettings):
     APP_NAME: str = "ClipForge"
     VERSION: str = "1.0.0"
     DEBUG: bool = True
+    SCORING_MODE: str = "prod"  # "prod" or "test"
+    PUBLISH_MODE: str = "test"  # "prod" or "test"
 
     # Paths
     BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
     OUTPUT_DIR: Path = BASE_DIR / "outputs"
-    DB_PATH: Path = BASE_DIR / "clipforge.db"
 
     # Database
-    DATABASE_URL: str = "sqlite+aiosqlite:///./clipforge.db"
+    DATABASE_URL: str = "postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5433/clipforge_utf8"
+    SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5433/clipforge_utf8"
+
+    # Connection Pooling
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 5
+    DB_POOL_TIMEOUT: int = 30
 
     # Redis / Celery
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 1800  # 30 minutes
+    CELERY_TASK_TIME_LIMIT: int = 1860       # 31 minutes
 
     # YouTube OAuth
     YOUTUBE_CLIENT_ID: str = ""
@@ -40,16 +49,28 @@ class Settings(BaseSettings):
     OPENROUTER_MODEL: str = "deepseek/deepseek-r1:free"
     NVIDIA_API_KEY: str = ""
     NVIDIA_MODEL: str = "meta/llama-3.1-405b-instruct"
+    PEXELS_API_KEY: str = ""
 
     # Whisper
     WHISPER_MODEL: str = "base"  # tiny/base/small/medium/large
 
     # Clip Settings
-    MIN_CLIP_DURATION: int = 23
-    MAX_CLIP_DURATION: int = 60
+    MIN_CLIP_DURATION: int = 15
+    MAX_CLIP_DURATION: int = 49
     CLIPS_PER_VIDEO: int = 5
     REFRAME_MODE: str = "blur"  # crop | fit | blur | template
-    DEFAULT_CAPTION_STYLE: str = "dynamic"  # dynamic | impact | minimal | none
+
+    # ── Phase 6: Storage Lifecycle & MinIO/S3 ──────────────────────────────
+    STORAGE_BACKEND: str = "local"  # "local" or "s3"
+    S3_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY: str = ""
+    S3_SECRET_KEY: str = ""
+    S3_BUCKET_NAME: str = "clipforge"
+    S3_REGION: str = "us-east-1"
+    
+    RETENTION_TEMP_HOURS: int = 24
+    RETENTION_PERSISTENT_DAYS: int = 30
+    STORAGE_CLEANUP_INTERVAL_SECONDS: int = 3600
 
 
     # Notifications (Phase 4)

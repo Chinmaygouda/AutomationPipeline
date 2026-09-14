@@ -31,4 +31,4 @@ Create multi-layout reframing support for podcast dual-speaker top/bottom split 
 
 1. **Backdrop Blur Visual Quality:** Verify 16:9 videos rendered in `blur` mode display a smooth, non-pixelated background blur behind the centered video.
 2. **Podcast Split-Screen Test:** Process a two-person interview video. Verify output displays Speaker 1 on top half and Speaker 2 on bottom half with crisp separator borders.
-3. **Branding Overlay Test:** Upload a PNG logo. Confirm logo is overlaid at configured position and opacity without interfering with captions.
+3. **Branding Overlay Test:** Upload a PNG logo. Confirm logo is overlaid at configured position and opacity without interfering with video content.

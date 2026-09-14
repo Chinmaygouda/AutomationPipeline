@@ -22,15 +22,17 @@ async def process_youtube_url(
     url: str = Form(...),
     num_clips: int | None = Form(None),
     clips_count: int | None = Form(3),
-    caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
-    burn_captions: bool = Form(False),
     hook_title: bool | None = Form(None),
     clip_mode: str | None = Form("ai_highlights"),
+    max_clip_duration: int | None = Form(None),
+    enable_broll: bool = Form(False),
+    enable_hook: bool = Form(False),
+    target_language: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
-    from backend.tasks.process_video import process_video_task
+    from backend.tasks.orchestration import start_video_processing_task
 
     # Validate URL
     yt_id = extract_youtube_id(url)
@@ -51,17 +53,19 @@ async def process_youtube_url(
     await db.commit()
 
     # Dispatch Celery task
-    task = process_video_task.apply_async(
+    task = start_video_processing_task.apply_async(
         kwargs={
             "youtube_url": url,
             "job_id": job_id,
             "num_clips": num_clips or clips_count,
             "clips_count": clips_count or num_clips,
-            "caption_style": caption_style,
             "reframe_mode": reframe_mode,
-            "burn_captions": burn_captions,
             "hook_title": hook_title,
             "clip_mode": clip_mode,
+            "max_clip_duration": max_clip_duration,
+            "enable_broll": enable_broll,
+            "enable_hook": enable_hook,
+            "target_language": target_language,
         },
         task_id=job_id
     )
@@ -71,20 +75,107 @@ async def process_youtube_url(
     return {"job_id": job_id, "message": "Processing started", "url": url}
 
 
+from pydantic import BaseModel, HttpUrl
+
+class BatchURLRequest(BaseModel):
+    urls: list[str]
+    clips_count: int | None = 3
+    clip_mode: str | None = "ai_highlights"
+    max_clip_duration: int | None = 49
+    enable_broll: bool | None = False
+    enable_hook: bool | None = False
+    target_language: str | None = "none"
+
+@router.post("/batch")
+async def process_youtube_urls_batch(
+    req: BatchURLRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Submit multiple YouTube URLs for batch processing.
+    POST /api/videos/batch
+    Body: { "urls": ["https://...", "https://..."], "clips_count": 3 }
+    """
+    from backend.tasks.orchestration import start_video_processing_task
+
+    if not req.urls:
+        raise HTTPException(status_code=400, detail="No URLs provided in batch request")
+
+    results = []
+    skipped = []
+
+    for raw_url in req.urls:
+        url = raw_url.strip()
+        if not url:
+            continue
+        yt_id = extract_youtube_id(url)
+        if not yt_id:
+            skipped.append({"url": url, "reason": "Invalid YouTube URL"})
+            continue
+
+        job_id = str(uuid.uuid4())
+        job = Job(
+            id=job_id,
+            status=JobStatus.PENDING,
+            progress=0,
+            current_step="Queued (Batch)",
+            source_url=url,
+            source_title=f"youtube.com/watch?v={yt_id}",
+        )
+        db.add(job)
+        await db.commit()
+
+        task = start_video_processing_task.apply_async(
+            kwargs={
+                "youtube_url": url,
+                "job_id": job_id,
+                "num_clips": req.clips_count,
+                "clips_count": req.clips_count,
+                "clip_mode": req.clip_mode or "ai_highlights",
+                "max_clip_duration": req.max_clip_duration,
+                "enable_broll": req.enable_broll or False,
+                "enable_hook": req.enable_hook or False,
+                "target_language": req.target_language,
+            },
+            task_id=job_id
+        )
+        job.celery_task_id = task.id
+        await db.commit()
+
+        results.append({
+            "job_id": job_id,
+            "url": url,
+            "youtube_id": yt_id,
+            "status": "queued"
+        })
+
+    return {
+        "status": "batch_submitted",
+        "total_submitted": len(req.urls),
+        "total_queued": len(results),
+        "total_skipped": len(skipped),
+        "jobs": results,
+        "skipped": skipped,
+    }
+
+
+
 @router.post("/upload")
 async def upload_video_file(
     file: UploadFile = File(...),
     num_clips: int | None = Form(None),
     clips_count: int | None = Form(3),
-    caption_style: str | None = Form(None),
     reframe_mode: str | None = Form(None),
-    burn_captions: bool = Form(False),
     hook_title: bool | None = Form(None),
     clip_mode: str | None = Form("ai_highlights"),
+    max_clip_duration: int | None = Form(None),
+    enable_broll: bool = Form(False),
+    enable_hook: bool = Form(False),
+    target_language: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
-    from backend.tasks.process_video import process_video_task
+    from backend.tasks.orchestration import start_video_processing_task
 
     if not file.filename.lower().endswith((".mp4", ".mov", ".avi", ".mkv", ".webm")):
         raise HTTPException(status_code=400, detail="Unsupported file format. Use MP4, MOV, AVI, MKV, or WebM")
@@ -111,16 +202,19 @@ async def upload_video_file(
     db.add(job)
     await db.commit()
 
-    task = process_video_task.apply_async(
+    task = start_video_processing_task.apply_async(
         kwargs={
             "local_path": str(file_path),
             "job_id": job_id,
             "num_clips": num_clips or clips_count,
             "clips_count": clips_count or num_clips,
-            "caption_style": caption_style,
             "reframe_mode": reframe_mode,
-            "burn_captions": burn_captions,
             "hook_title": hook_title,
+            "clip_mode": clip_mode,
+            "max_clip_duration": max_clip_duration,
+            "enable_broll": enable_broll,
+            "enable_hook": enable_hook,
+            "target_language": target_language,
         },
         task_id=job_id
     )

@@ -17,10 +17,6 @@ class UpdateClipRequest(BaseModel):
     description: str | None = None
 
 
-class RestyleRequest(BaseModel):
-    caption_style: str
-
-
 @router.get("/")
 async def list_clips(
     video_id: str | None = None,
@@ -83,8 +79,6 @@ async def list_clips(
                     # ── source video info ──────────────────────────────────────
                     "source_title": video.title if video else None,
                     "source_url": video.youtube_url if video else None,
-                    # ── caption info ───────────────────────────────────────────
-                    "caption": clip.caption,
                 }
                 response.append(item)
             except Exception as e:
@@ -159,78 +153,6 @@ async def get_thumbnail(clip_id: str, db: AsyncSession = Depends(get_db)):
     return FileResponse(str(path), media_type="image/jpeg")
 
 
-# ── Restyle Endpoint ────────────────────────────────────────────────────────
-
-@router.post("/{clip_id}/restyle")
-async def restyle_clip(clip_id: str, body: RestyleRequest, db: AsyncSession = Depends(get_db)):
-    """
-    Re-burn captions onto a clip using a new style preset.
-    Re-generates the ASS subtitle file from the stored transcript segments
-    and produces a new final.mp4 in the same output directory.
-    """
-    import json as _json
-    import asyncio
-    import sqlite3
-    from backend.core.config import settings
-
-    result = await db.execute(select(Clip).where(Clip.id == clip_id))
-    clip = result.scalar_one_or_none()
-    if not clip:
-        raise HTTPException(status_code=404, detail="Clip not found")
-    if not clip.output_path or not Path(clip.output_path).exists():
-        raise HTTPException(status_code=400, detail="Clip video file not found on disk")
-
-    style = body.caption_style.strip().lower()
-    if style not in {"modern_pop", "dynamic", "hormozi", "tiktok", "minimal", "impact", "none"}:
-        raise HTTPException(status_code=400, detail=f"Unknown caption style: {style}")
-
-    output_path = Path(clip.output_path)
-    clip_dir = output_path.parent
-
-    # ── Build segments from stored transcript text ────────────────────────────
-    raw_text = clip.transcript_segment or ""
-    # Try to parse as JSON list (some pipelines store as JSON)
-    try:
-        segs = _json.loads(raw_text)
-        if not isinstance(segs, list):
-            raise ValueError("not a list")
-    except Exception:
-        # Fallback: treat entire text as a single segment
-        duration = float(clip.end_time - clip.start_time) if clip.end_time and clip.start_time else 10.0
-        segs = [{"start": 0.0, "end": duration, "text": raw_text, "words": []}]
-
-    if style == "none" or not segs:
-        return {"message": "No captions — style set to none; no re-render performed"}
-
-    try:
-        from backend.services.clip_cutter import generate_ass, burn_captions, extract_thumbnail
-
-        # Generate new ASS file
-        ass_file = clip_dir / "captions_restyled.ass"
-        generate_ass(segs, ass_file, style_mode=style)
-
-        # Re-burn onto existing final.mp4 → produce restyled.mp4
-        restyled_path = clip_dir / "final_restyled.mp4"
-        await burn_captions(
-            input_path=output_path,
-            output_path=restyled_path,
-            srt_path=ass_file,
-            use_ass=True,
-        )
-
-        # Atomically replace final.mp4
-        restyled_path.replace(output_path)
-        ass_file.unlink(missing_ok=True)
-
-        # Re-generate thumbnail
-        thumb_path = Path(clip.thumbnail_path) if clip.thumbnail_path else clip_dir / "thumbnail.jpg"
-        await extract_thumbnail(output_path, thumb_path, time=1.0)
-
-        return {"message": f"Clip restyled to '{style}' successfully", "clip_id": clip_id}
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Restyle failed: {e}")
-
 
 # ── Feature 1: Metadata Review Routes ───────────────────────────────────────
 
@@ -264,7 +186,6 @@ async def get_clip_metadata_route(clip_id: str, db: AsyncSession = Depends(get_d
         "description": clip.description or "",
         "tags": tags,
         "pinned_comment": clip.pinned_comment or "",
-        "srt_path": clip.srt_path,
         "metadata_status": clip.metadata_status,
         "privacy": clip.privacy,
         "made_for_kids": clip.made_for_kids,
@@ -372,3 +293,243 @@ async def publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"YouTube upload failed: {e}")
 
+
+@router.get("/{clip_id}/retention")
+async def get_clip_retention(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Phase 10: Generate and return Retention Heatmap data."""
+    from backend.models.models import ClipRetention
+    import json
+    
+    # 1. Check if we already have it in DB
+    result = await db.execute(select(ClipRetention).where(ClipRetention.clip_id == clip_id))
+    existing = result.scalar_one_or_none()
+    if existing:
+        return {
+            "clip_id": clip_id,
+            "overall_score": existing.overall_score,
+            "risks": json.loads(existing.analysis_json)
+        }
+        
+    # 2. If not, generate it
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip or not clip.output_path:
+        raise HTTPException(status_code=404, detail="Clip or video file not found")
+        
+    from backend.services.virality_predictor import ViralityPredictor
+    predictor = ViralityPredictor()
+    
+    # Run analysis (might block briefly, but FFprobe is usually fast)
+    analysis = predictor.analyze_clip(clip.output_path)
+    
+    # 3. Store in DB
+    risks_dict = [r.dict() for r in analysis.risks]
+    new_record = ClipRetention(
+        clip_id=clip_id,
+        overall_score=analysis.overall_score,
+        analysis_json=json.dumps(risks_dict)
+    )
+    db.add(new_record)
+    await db.commit()
+    
+    return {
+        "clip_id": clip_id,
+        "overall_score": analysis.overall_score,
+        "risks": risks_dict
+    }
+
+
+@router.post("/{clip_id}/autofix")
+async def apply_autofix(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Phase 10: 1-Click Auto-Fix. Applies zoom interventions based on retention risks."""
+    from backend.models.models import ClipRetention
+    import json
+    from celery import chain
+    from backend.tasks.clip_tasks import reframe_task, render_task
+    from backend.services.autofix_planner import AutoFixPlanner
+    from backend.services.layout_engine import LayoutEngine
+    from backend.models.retention import DropoffRisk
+    
+    # 1. Get clip and retention data
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+        
+    ret_result = await db.execute(select(ClipRetention).where(ClipRetention.clip_id == clip_id))
+    retention = ret_result.scalar_one_or_none()
+    if not retention:
+        raise HTTPException(status_code=400, detail="Retention analysis not found. Call /retention first.")
+        
+    risks = [DropoffRisk(**r) for r in json.loads(retention.analysis_json)]
+    
+    # 2. Get the base layout plan
+    base_plan = LayoutEngine.create_vertical_plan(1080, 1920)
+    # 3. Apply AutoFix
+    planner = AutoFixPlanner()
+    new_plan = planner.generate_plan(base_plan, risks)
+    
+    # 4. Trigger re-render pipeline
+    chain(
+        reframe_task.s(clip_id=clip_id, layout_plan_dict=new_plan.dict()),
+        render_task.s()
+    ).apply_async()
+    
+    # Mark clip as reframing
+    clip.status = "reframing"
+    await db.commit()
+    
+    return {"message": "Auto-fix applied. Re-rendering clip.", "clip_id": clip_id, "interventions": len(new_plan.regions[0].zoom_interventions)}
+
+
+@router.get("/{clip_id}/sfx-plan")
+async def get_clip_sfx_plan(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Phase 11: Generate and return an SFX Plan based on retention risks."""
+    from backend.models.models import ClipRetention
+    from backend.services.sfx_planner import SFXPlanner
+    from backend.models.retention import DropoffRisk
+    import json
+    
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+        
+    ret_result = await db.execute(select(ClipRetention).where(ClipRetention.clip_id == clip_id))
+    retention = ret_result.scalar_one_or_none()
+    if not retention:
+        raise HTTPException(status_code=400, detail="Retention analysis not found. Call /retention first.")
+        
+    risks = [DropoffRisk(**r) for r in json.loads(retention.analysis_json)]
+    
+    # Generate SFX Plan
+    planner = SFXPlanner()
+    try:
+        plan = await planner.generate_plan(clip_id=clip_id, db=db)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+        
+    return plan.model_dump()
+
+
+@router.post("/{clip_id}/sfx-apply")
+async def apply_sfx(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
+    """Phase 11: Applies an SFX Plan to a clip via Celery task."""
+    from backend.tasks.clip_tasks import apply_sfx_task
+    from backend.models.sfx import SFXPlan
+    
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+        
+    # Validate payload
+    try:
+        plan = SFXPlan(**body)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid SFX plan: {e}")
+        
+    # Trigger SFX task
+    task = apply_sfx_task.delay(clip_id=clip_id, sfx_plan_dict=plan.model_dump())
+    
+    return {"message": "SFX apply task started", "task_id": task.id, "clip_id": clip_id}
+
+
+@router.get("/{clip_id}/broll-plan")
+async def get_clip_broll_plan(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Phase 12: Generate and return a B-roll Plan based on transcript keywords."""
+    from backend.services.broll_planner import BrollPlanner
+    
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+        
+    transcript = clip.transcript_segment or clip.description or ""
+    
+    # Generate B-roll Plan
+    planner = BrollPlanner()
+    try:
+        plan = await planner.create_plan(
+            db=db,
+            clip_id=clip_id,
+            transcript=[{"word": word, "start": i*1.5, "end": (i+1)*1.5} for i, word in enumerate(transcript.split())], # Mock transcript for testing
+            clip_start_time=0.0,
+            clip_end_time=float(clip.duration) if clip.duration else 10.0
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+        
+    return plan.model_dump()
+
+
+@router.post("/{clip_id}/broll-apply")
+async def apply_broll(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
+    """Phase 12: Applies a B-roll Plan to a clip via Celery task."""
+    from backend.tasks.clip_tasks import apply_broll_task
+    from backend.models.broll import BrollPlan
+    
+    clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = clip_result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+        
+    # Validate payload
+    try:
+        plan = BrollPlan(**body)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid B-roll plan: {e}")
+        
+    # Trigger B-roll task
+    task = apply_broll_task.delay(clip_id=clip_id, broll_plan_dict=plan.model_dump())
+    
+    return {"message": "B-roll apply task started", "task_id": task.id, "clip_id": clip_id}
+
+
+# ──── Phase 13: Hook & Voiceover Endpoints ────
+
+@router.get("/{clip_id}/hook")
+async def get_hook_plan(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Retrieve the stored HookPlan for a clip."""
+    from backend.models.models import ClipHookPlan
+    import json
+
+    result = await db.execute(select(ClipHookPlan).where(ClipHookPlan.clip_id == clip_id))
+    plan_record = result.scalar_one_or_none()
+    if not plan_record:
+        raise HTTPException(status_code=404, detail="Hook plan not found")
+    return json.loads(plan_record.plan_json)
+
+
+@router.post("/{clip_id}/hook/plan")
+async def generate_hook_plan_endpoint(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Trigger hook opportunity analysis for a clip."""
+    from backend.tasks.hook_tasks import analyze_hook_opportunities_task
+
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    task = analyze_hook_opportunities_task.delay(clip_id=clip_id)
+    return {"message": "Hook opportunity analysis started", "task_id": task.id, "clip_id": clip_id}
+
+
+@router.post("/{clip_id}/hook/apply")
+async def apply_hook_plan_endpoint(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
+    """Apply a validated HookPlan to a clip (voiceover + kinetic zoom + audio mix)."""
+    from backend.tasks.hook_tasks import apply_hook_task
+    from backend.models.hook import HookPlan
+
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    try:
+        plan = HookPlan(**body)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid Hook plan: {e}")
+
+    task = apply_hook_task.delay(clip_id=clip_id, hook_plan_dict=plan.model_dump())
+    return {"message": "Hook apply task started", "task_id": task.id, "clip_id": clip_id}

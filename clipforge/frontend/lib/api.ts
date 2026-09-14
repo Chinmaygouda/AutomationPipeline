@@ -19,49 +19,57 @@ export const getStats = () => request<{
 }>('/api/stats');
 
 // ── Videos ───────────────────────────────────────────────────────────
-export const submitYouTubeUrl = (url: string, numClips?: number, captionStyle?: string, reframeMode?: string, burnCaptions?: boolean, hookTitle?: boolean) => {
+export const submitYouTubeUrl = (url: string, numClips?: number, reframeMode?: string, hookTitle?: boolean, enableBroll?: boolean, enableHook?: boolean, targetLanguage?: string, maxClipDuration?: number) => {
   const form = new FormData();
   form.append('url', url);
   if (numClips !== undefined) {
     form.append('num_clips', numClips.toString());
   }
-  if (captionStyle !== undefined) {
-    form.append('caption_style', captionStyle);
+  if (maxClipDuration !== undefined) {
+    form.append('max_clip_duration', maxClipDuration.toString());
   }
   if (reframeMode !== undefined) {
     form.append('reframe_mode', reframeMode);
   }
-  if (burnCaptions !== undefined) {
-    form.append('burn_captions', burnCaptions ? 'true' : 'false');
-  }
   if (hookTitle !== undefined) {
     form.append('hook_title', hookTitle ? 'true' : 'false');
+  }
+  form.append('enable_broll', enableBroll ? 'true' : 'false');
+  form.append('enable_hook', enableHook ? 'true' : 'false');
+  if (targetLanguage) {
+    form.append('target_language', targetLanguage);
   }
   return fetch(`${API_BASE}/api/videos/url`, { method: 'POST', body: form }).then(r => r.json());
 };
 
-export const uploadVideoFile = (file: File, numClips?: number, captionStyle?: string, reframeMode?: string, burnCaptions?: boolean, hookTitle?: boolean) => {
+export const uploadVideoFile = (file: File, numClips?: number, reframeMode?: string, hookTitle?: boolean, enableBroll?: boolean, enableHook?: boolean, targetLanguage?: string, maxClipDuration?: number) => {
   const form = new FormData();
   form.append('file', file);
   if (numClips !== undefined) {
     form.append('num_clips', numClips.toString());
   }
-  if (captionStyle !== undefined) {
-    form.append('caption_style', captionStyle);
+  if (maxClipDuration !== undefined) {
+    form.append('max_clip_duration', maxClipDuration.toString());
   }
   if (reframeMode !== undefined) {
     form.append('reframe_mode', reframeMode);
   }
-  if (burnCaptions !== undefined) {
-    form.append('burn_captions', burnCaptions ? 'true' : 'false');
-  }
   if (hookTitle !== undefined) {
     form.append('hook_title', hookTitle ? 'true' : 'false');
+  }
+  form.append('enable_broll', enableBroll ? 'true' : 'false');
+  form.append('enable_hook', enableHook ? 'true' : 'false');
+  if (targetLanguage) {
+    form.append('target_language', targetLanguage);
   }
   return fetch(`${API_BASE}/api/videos/upload`, { method: 'POST', body: form }).then(r => r.json());
 };
 
-
+export const submitBatchYouTubeUrls = (urls: string[], clipsCount?: number, maxClipDuration?: number) =>
+  request<any>('/api/videos/batch', {
+    method: 'POST',
+    body: JSON.stringify({ urls, clips_count: clipsCount || 3, max_clip_duration: maxClipDuration || 49 }),
+  });
 
 export const listVideos = () => request<any[]>('/api/videos/');
 
@@ -77,12 +85,6 @@ export const updateClip = (id: string, data: { title?: string; description?: str
 export const deleteClip = (id: string) =>
   request<any>(`/api/clips/${id}`, { method: 'DELETE' });
 
-export const restyleClip = (id: string, captionStyle: string) =>
-  request<any>(`/api/clips/${id}/restyle`, {
-    method: 'POST',
-    body: JSON.stringify({ caption_style: captionStyle }),
-  });
-
 export const downloadClipUrl = (id: string) => `${API_BASE}/api/clips/${id}/download`;
 export const thumbnailUrl = (id: string) => `${API_BASE}/api/clips/${id}/thumbnail`;
 export const getClipMetadata = (id: string) => request<any>(`/api/clips/${id}/metadata`);
@@ -91,6 +93,9 @@ export const getClipMetadata = (id: string) => request<any>(`/api/clips/${id}/me
 export const getJob = (id: string) => request<any>(`/api/jobs/${id}`);
 export const listJobs = () => request<any[]>('/api/jobs/');
 export const cancelJob = (id: string) => request<any>(`/api/jobs/${id}`, { method: 'DELETE' });
+export const getJobStats = () => request<any>('/api/jobs/stats');
+export const retryJob = (id: string) => request<any>(`/api/jobs/${id}/retry`, { method: 'POST' });
+
 
 // ── Channels ──────────────────────────────────────────────────────────
 export const listChannels = () => request<any[]>('/api/channels/');
@@ -165,7 +170,8 @@ export const schedulePublish = (data: {
 
 export const getPublishQueue = () => request<any[]>('/api/publish/queue');
 
-// ── Analytics ──────────────────────────────────────────────────────────
+// ── Analytics (Phase 14 A/B & Insights) ──────────────────────────────
 export const getPipelineSummary = () => request<any>('/api/analytics/summary');
 export const getSEOAnalysis = (videoId: string) => request<any>(`/api/analytics/seo/${videoId}`);
-
+export const getABTests = () => request<any[]>('/api/analytics/ab-tests');
+export const getChannelInsights = () => request<any>('/api/analytics/insights');

@@ -54,3 +54,8 @@ clipforge/backend/cookies.txt
 .DS_Store
 Thumbs.db
 desktop.ini
+clipforge/tmp/
+clipforge/scratch/
+clipforge/*.mp4
+clipforge/*.wav
+clipforge/*.mp3

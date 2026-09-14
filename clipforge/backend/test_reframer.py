@@ -6,7 +6,8 @@ import os
 # Add parent directory to path so we can import backend packages
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from backend.services.clip_cutter import reframe_to_vertical, extract_thumbnail
+from backend.services.clip_cutter import extract_thumbnail
+from backend.services.reframe_engine import reframe_to_vertical
 
 async def main():
     input_path = Path("/app/uploads/dummy_landscape.mp4")

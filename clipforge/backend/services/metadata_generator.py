@@ -2,7 +2,6 @@
 Metadata Generator — generates YouTube Shorts metadata from clip transcript using LLM.
 
 Generates:
-- SRT subtitle file (if segments provided)
 - Title (< 60 chars)
 - Description (200–300 words + 5 hashtags)
 - Tags/Hashtags (15–20)
@@ -14,27 +13,6 @@ from pathlib import Path
 from typing import Optional
 
 
-# ── SRT Generation ────────────────────────────────────────────────────────────
-
-def _seconds_to_srt_time(seconds: float) -> str:
-    """Convert float seconds to SRT timestamp format HH:MM:SS,mmm."""
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int((seconds % 1) * 1000)
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
-
-
-def generate_srt_content(segments: list[dict]) -> str:
-    """Generate SRT file content from transcript segments."""
-    lines = []
-    for i, seg in enumerate(segments, 1):
-        start = _seconds_to_srt_time(seg.get("start", 0))
-        end = _seconds_to_srt_time(seg.get("end", 0))
-        text = seg.get("text", "").strip()
-        if text:
-            lines.append(f"{i}\n{start} --> {end}\n{text}\n")
-    return "\n".join(lines)
 
 
 # ── LLM Metadata Generation ───────────────────────────────────────────────────
@@ -109,22 +87,20 @@ async def generate_metadata(
           "description": str,
           "tags": list[str],
           "pinned_comment": str,
-          "srt_content": str,   # empty string if no segments
         }
     """
     from backend.services.llm_router import route_and_generate
 
-    srt_content = generate_srt_content(segments) if segments else ""
     prompt = _build_metadata_prompt(transcript, clip_title, clip_duration)
 
     last_err = None
     for attempt in range(1, max_retries + 1):
         try:
-            print(f"[MetadataGen] Attempt {attempt}/{max_retries} — generating metadata...")
+            print(f"[MetadataGen] Attempt {attempt}/{max_retries} - generating metadata...")
             raw = await route_and_generate(prompt)
             metadata = _parse_metadata_response(raw)
-            metadata["srt_content"] = srt_content
-            print(f"[MetadataGen] ✓ Generated: '{metadata['title']}'")
+            safe_title = metadata['title'].encode('ascii', 'ignore').decode('ascii')
+            print(f"[MetadataGen] Generated: '{safe_title}'")
             return metadata
         except Exception as e:
             last_err = e
@@ -138,5 +114,4 @@ async def generate_metadata(
         "tags": ["shorts", "viral", "trending", "fyp", "foryou",
                  "youtube", "youtubeshorts", "reels", "tiktok", "content"],
         "pinned_comment": "🔔 Follow for more! Drop a comment below 👇",
-        "srt_content": srt_content,
     }

@@ -64,11 +64,16 @@ def upload_short(
     made_for_kids: bool = False,
     category: str = "22",
     license_type: str = "youtube",
+    idempotency_key: str = None,
 ) -> dict:
     """
     Upload a video as a YouTube Short.
     Returns: { id, url, title }
     """
+    # Test Mode execution
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        return _mock_upload_short(title, description, idempotency_key)
+
     youtube = get_youtube_client()
 
     # YouTube Shorts: add #Shorts to title/description
@@ -78,6 +83,8 @@ def upload_short(
         short_title = title
 
     short_desc = f"{description}\n\n#Shorts #viral #trending"
+    if idempotency_key:
+        short_desc += f"\n\n[idemp:{idempotency_key}]"
 
     body = {
         "snippet": {
@@ -124,34 +131,30 @@ def upload_short(
 
     # ── Insert tracking entry after successful upload ───────────────────────
     try:
-        import sqlite3
+        from backend.models.database import SyncSessionLocal
+        from backend.models.models import VideoTrackingQueue
         import uuid
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, timezone
 
         extracted_clip_id = Path(video_path).parent.name
         if not extracted_clip_id or extracted_clip_id in ("uploads", "outputs", "backend", "tmp", "") or len(extracted_clip_id) < 10:
             extracted_clip_id = video_id
 
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        now = datetime.utcnow()
-        next_check = now + timedelta(hours=2)
-        conn.execute(
-            """INSERT INTO video_tracking_queue
-                   (id, clip_id, youtube_video_id, uploaded_at, next_check_at, optimization_attempts, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (
-                str(uuid.uuid4()),
-                extracted_clip_id,
-                video_id,
-                now.isoformat(),
-                next_check.isoformat(),
-                0,
-                "active"
+        with SyncSessionLocal() as session:
+            now = datetime.now(timezone.utc)
+            next_check = now + timedelta(hours=2)
+            queue_item = VideoTrackingQueue(
+                id=str(uuid.uuid4()),
+                clip_id=extracted_clip_id,
+                youtube_video_id=video_id,
+                uploaded_at=now,
+                next_check_at=next_check,
+                optimization_attempts=0,
+                status="active"
             )
-        )
-        conn.commit()
-        conn.close()
-        print(f"[Publisher] Successfully added {extracted_clip_id} to tracking queue (next check: {next_check.isoformat()})")
+            session.add(queue_item)
+            session.commit()
+            print(f"[Publisher] Successfully added {extracted_clip_id} to tracking queue (next check: {next_check.isoformat()})")
     except Exception as db_err:
         print(f"[Publisher] Failed to insert tracking entry: {db_err}")
 
@@ -161,7 +164,70 @@ def upload_short(
         "title": short_title,
     }
 
+def check_external_youtube_state(idempotency_key: str) -> str | None:
+    """
+    Checks if a video was already published with the given idempotency key.
+    Returns the external ID if found, else None.
+    """
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        mock_file = Path(settings.BASE_DIR) / "mock_external_state.json"
+        if not mock_file.exists():
+            return None
+        try:
+            with open(mock_file, "r") as f:
+                data = json.load(f)
+            return data.get(idempotency_key)
+        except Exception:
+            return None
 
+    # Prod mode: check via YouTube API
+    try:
+        youtube = get_youtube_client()
+        # Search the user's channel for the latest videos
+        request = youtube.search().list(part="id,snippet", forMine=True, type="video", maxResults=20, order="date")
+        response = request.execute()
+        
+        for item in response.get("items", []):
+            video_id = item["id"]["videoId"]
+            # To see the full description, we need to fetch the specific video snippet
+            vid_req = youtube.videos().list(part="snippet", id=video_id)
+            vid_resp = vid_req.execute()
+            if vid_resp.get("items"):
+                desc = vid_resp["items"][0]["snippet"]["description"]
+                if f"[idemp:{idempotency_key}]" in desc:
+                    return video_id
+        return None
+    except Exception as e:
+        print(f"[Publisher] Failed to check external state: {e}")
+        return None
+
+
+def _mock_upload_short(title: str, description: str, idempotency_key: str) -> dict:
+    import uuid
+    import time
+    
+    print("[Publisher] Running in TEST mode. Simulating upload...")
+    time.sleep(2) # simulate network delay
+    video_id = f"mock_{uuid.uuid4().hex[:8]}"
+    
+    if idempotency_key:
+        mock_file = Path(settings.BASE_DIR) / "mock_external_state.json"
+        data = {}
+        if mock_file.exists():
+            try:
+                with open(mock_file, "r") as f:
+                    data = json.load(f)
+            except Exception:
+                pass
+        data[idempotency_key] = video_id
+        with open(mock_file, "w") as f:
+            json.dump(data, f)
+            
+    return {
+        "id": video_id,
+        "url": f"https://www.youtube.com/shorts/{video_id}",
+        "title": f"{title} (Mock)",
+    }
 
 def update_video_metadata(
     youtube_video_id: str,

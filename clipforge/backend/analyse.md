@@ -6,7 +6,7 @@ This document provides a comprehensive analysis of the ClipForge backend workflo
 
 ## 1. High-Level Architecture Overview
 
-ClipForge is an AI-powered YouTube automation backend built to ingest source videos, extract viral segments, reframe them to vertical formats (9:16), apply stylized captions, publish them to YouTube Shorts, and track/auto-optimize post-publish performance.
+ClipForge is an AI-powered YouTube automation backend built to ingest source videos, extract viral segments, reframe them to vertical formats (9:16), publish them to YouTube Shorts, and track/auto-optimize post-publish performance.
 
 ```mermaid
 graph TD
@@ -16,7 +16,7 @@ graph TD
     D -->|Whisper / Groq API| E[2. Transcribe Audio]
     E -->|SceneDetect & Heuristic| F[3. Viral Segment Scoring]
     F -->|Unified LLM Router| G[4. AI Video Clipping Selection]
-    G -->|FFmpeg & OpenCV Face Crop| H[5. Cut, Reframe 9:16 & Burn Captions]
+    G -->|FFmpeg & OpenCV Face Crop| H[5. Cut, Reframe 9:16]
     H -->|Local SQLite| I[6. Save Clips & Draft Metadata]
     I -->|APScheduler / Publish Route| J[7. YouTube Shorts Upload]
     J -->|Async Performance Tracker| K[8. 12-Hour Polling Loop]
@@ -60,7 +60,7 @@ backend/
 │   ├── transcriber.py          # Whisper speech-to-text runner (Groq Cloud / Local fallback)
 │   ├── scene_detector.py       # PySceneDetect wrapper to find visual cuts / camera angle shifts
 │   ├── clip_scorer.py          # Sliding window builder, heuristic filter & AI segment ranker
-│   ├── clip_cutter.py          # FFmpeg utility (cut, scale, overlay blurred BG, burn styled subtitles)
+│   ├── clip_cutter.py          # FFmpeg utility (cut, scale, overlay blurred BG)
 │   ├── publisher.py            # Google OAuth2 client, video uploader, metadata update, comments
 │   └── llm_router.py           # Unified LLM dispatcher with ranking, cost filters and automatic failover
 ├── tasks/
@@ -107,7 +107,7 @@ backend/
 5. The top 10 candidates are sent to the **Unified LLM Router** with a viral scoring prompt.
 6. The model returns a structured JSON array detailing chosen index positions, titles, viral scores, descriptions, hashtags, and a hook-filled pinned comment.
 
-### Step 5: Cutting, Reframing, & Captioning (`services/clip_cutter.py`)
+### Step 5: Cutting & Reframing (`services/clip_cutter.py`)
 For each selected candidate, the pipeline executes the following:
 1. **Cut Clip**: Cuts the raw segment using FFmpeg:
    ```bash
@@ -117,7 +117,6 @@ For each selected candidate, the pipeline executes the following:
    * **blur (default)**: Scales background to fill 1080x1920, applies box blur (`boxblur=20:10`), and overlays the centered landscape source.
    * **fit**: Fits the landscape video with black bars top and bottom.
    * **crop**: Smart-crops a 9:16 vertical window. If the video contains speakers, it runs OpenCV Haar Cascade face detection, samples 30 frames, finds the median face coordinate `X`, and centers the crop box around it.
-3. **Burn Captions**: Formats Whisper timestamps into an SRT subtitle file. Lines exceeding 8 words are split. It then burns subtitles into the video using stylized Arial font styles (white bold text, black outlines, placed near the bottom).
 4. **Extract Thumbnail**: Grabs a frame at `time=1.0s` as the cover thumbnail.
 5. Saves the clip record to the `clips` table and draft metadata to the `metadata` table.
 
@@ -244,7 +243,7 @@ The tables and fields defined in `backend/models/models.py` are structured as fo
 | | `end_time` | Float | | End timestamp in source video |
 | | `duration` | Float | | Duration of cut segment |
 | | `score` | Float | | Viral score assigned by LLM/Heuristics |
-| | `output_path` | String(1000) | | Path to finalized vertical caption MP4 |
+| | `output_path` | String(1000) | | Path to finalized vertical MP4 |
 | | `thumbnail_path` | String(1000) | | Path to generated cover image |
 | | `transcript_segment` | Text | | Segment text snippet |
 | | `publish_status` | String(50) | Default: 'draft'| State: `draft`, `queued`, `published`, `failed` |
@@ -263,7 +262,6 @@ The tables and fields defined in `backend/models/models.py` are structured as fo
 | | `tags` | String | | Comma-separated tag strings |
 | | `hashtags` | String | | Comma-separated high-traffic hashtags |
 | | `pinned_comment` | String(150) | | Conversation starter comment text |
-| | `caption_path` | String(500) | | Path to exported caption file (.srt) |
 | **video_analytics**| `id` | Integer | Primary key | Snapshot ID |
 | | `video_id` | String | Indexed | Link to `clips.id` or `videos.id` |
 | | `view_count` | Integer | | YouTube view count |

@@ -56,7 +56,7 @@ async def run_channel_monitor(db: AsyncSession):
     Main monitoring loop — checks all active channels for new videos.
     Called by APScheduler every N minutes.
     """
-    from backend.tasks.process_video import process_video_task
+    from backend.tasks.orchestration import start_video_processing_task
 
     result = await db.execute(
         select(Channel).where(Channel.is_active == True, Channel.auto_clip == True)
@@ -75,12 +75,15 @@ async def run_channel_monitor(db: AsyncSession):
             job_id = str(uuid.uuid4())
             create_job_sync(job_id, url)
 
-            # Dispatch Celery task with the tracked job_id
-            process_video_task.delay(
-                youtube_url=url,
-                job_id=job_id,
-                auto_publish=channel.auto_publish,
-                channel_id=channel.id,
+            # We use apply_async so we can capture the task_id explicitly
+            task = start_video_processing_task.apply_async(
+                kwargs={
+                    "job_id": job_id,
+                    "youtube_url": url,
+                    "channel_id": channel.id,
+                    "auto_publish": channel.auto_publish
+                },
+                task_id=job_id
             )
             # NOTE: clips_generated is intentionally NOT incremented here.
             # It will be incremented only after actual clip records are saved (Issue 7).

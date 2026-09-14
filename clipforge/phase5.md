@@ -1,7 +1,7 @@
 # Phase 5: Celery Pipeline Modularization & Fault Tolerance DAG
 
 ## 🎯 Goal
-Decompose the 400+ line monolithic `process_video_task` into a modular Celery DAG task chain (`download_task | transcribe_task | score_task | reframe_task | caption_task | publish_task`) with exponential backoff retries, Redis priority queues, and a Dead Letter Queue (DLQ).
+Decompose the 400+ line monolithic `process_video_task` into a modular Celery DAG task chain (`download_task | transcribe_task | score_task | reframe_task | publish_task`) with exponential backoff retries, Redis priority queues, and a Dead Letter Queue (DLQ).
 
 ---
 
@@ -14,7 +14,7 @@ Decompose the 400+ line monolithic `process_video_task` into a modular Celery DA
   - `transcribe_audio_task(job_id, video_id)`
   - `score_clips_task(job_id, video_id)`
   - `reframe_clip_task(job_id, clip_id)`
-  - `render_captions_task(job_id, clip_id)`
+
   - `publish_clip_task(job_id, clip_id)`
 
 ### 2. Priority Queue Routing (High vs Background)
@@ -50,5 +50,5 @@ Decompose the 400+ line monolithic `process_video_task` into a modular Celery DA
 ## 🧪 Verification & Acceptance Criteria
 
 1. **Priority Preemption Test:** Trigger a background channel check. Simultaneously submit a manual video upload. Confirm manual video task jumps to front of queue in `high_priority`.
-2. **Partial Failure Recovery Test:** Simulate a crash during `render_captions_task`. Trigger pipeline retry and verify it resumes from caption rendering without re-downloading or re-transcribing audio.
+2. **Partial Failure Recovery Test:** Simulate a crash during `reframe_task`. Trigger pipeline retry and verify it resumes from reframing without re-downloading or re-transcribing audio.
 3. **DLQ Verification:** Trigger a permanent failure (corrupted video file). Verify task is gracefully rejected to DLQ and job status is updated to `failed` with detailed error logs.

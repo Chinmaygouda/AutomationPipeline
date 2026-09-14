@@ -26,22 +26,32 @@ def transcribe_via_groq(video_path: Path) -> dict:
     """Extract audio and send to Groq API."""
     print(f"[Groq] Transcribing via Groq API...")
 
-    # 1. Extract audio file (mono, 16kHz mp3)
+    # 1. Extract audio file (mono, 16kHz mp3) or use directly if it is one
+    import shutil
     temp_dir = tempfile.gettempdir()
     audio_path = Path(temp_dir) / f"{video_path.stem}_audio.mp3"
 
     try:
-        cmd = [
-            "ffmpeg", "-y", "-i", str(video_path),
-            "-vn", "-acodec", "libmp3lame", "-ac", "1", "-ar", "16000",
-            "-q:a", "5",       # variable bitrate ~130kbps — smaller file
-            str(audio_path)
-        ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-
+        # Check if already small enough mp3
+        is_mp3 = video_path.suffix.lower() == ".mp3"
+        file_size_mb = video_path.stat().st_size / (1024 * 1024)
+        
+        if is_mp3 and file_size_mb <= 24.5:
+            print(f"[Groq] Input is already MP3 ({file_size_mb:.1f} MB), skipping extraction.")
+            shutil.copy(video_path, audio_path)
+        else:
+            cmd = [
+                "ffmpeg", "-y", "-i", str(video_path),
+                "-vn", "-acodec", "libmp3lame", "-ac", "1", "-ar", "16000",
+                "-q:a", "5",       # variable bitrate ~130kbps — smaller file
+                str(audio_path)
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            
+            file_size_mb = audio_path.stat().st_size / (1024 * 1024)
+            print(f"[Groq] Extracted audio file size: {file_size_mb:.1f} MB")
+            
         # Groq hard limit is 25 MB
-        file_size_mb = audio_path.stat().st_size / (1024 * 1024)
-        print(f"[Groq] Audio file size: {file_size_mb:.1f} MB")
         if file_size_mb > 24.5:
             raise ValueError(
                 f"Audio file too large for Groq ({file_size_mb:.1f} MB > 24.5 MB limit). "

@@ -1,7 +1,7 @@
 # Phase 11: Multimodal Sound Effects (SFX) & Audio Reaction Engine 🎧 (UNIQUE FEATURE)
 
 ## 🎯 Goal
-Build an **AI Audio Reaction & Auto-SFX Engine** that analyzes speech inflections, emotional hooks, and subtitle keywords to automatically place subtle, trending audio cues (whooshes, pops, vinyl scratches, risers, bass drops, subtle chimes) in sync with active caption animations—plus support custom user SFX pack uploads for branded audio identity.
+Build an **AI Audio Reaction & Auto-SFX Engine** that analyzes speech inflections, emotional hooks, and transcript keywords to automatically place subtle, trending audio cues (whooshes, pops, vinyl scratches, risers, bass drops, subtle chimes) in sync with the video—plus support custom user SFX pack uploads for branded audio identity.
 
 ---
 

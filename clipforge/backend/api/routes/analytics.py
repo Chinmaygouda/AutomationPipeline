@@ -63,101 +63,104 @@ async def list_active():
     return {"active_trackers": list_active_trackers()}
 
 
+# ── Phase 14: A/B Experiments & Reinforcement Learning Insights ───────────────
+
+@router.get("/ab-tests")
+async def get_ab_tests():
+    """
+    Return all live and completed A/B title experiments.
+    GET /api/analytics/ab-tests
+    """
+    from backend.services.ab_testing_engine import get_ab_experiments_summary
+    return get_ab_experiments_summary()
+
+
+@router.get("/insights")
+async def get_channel_insights():
+    """
+    Return reinforcement learning patterns (winning titles, lowest performing titles, VSI benchmarks).
+    GET /api/analytics/insights
+    """
+    from backend.services.ab_testing_engine import get_winning_patterns
+    return get_winning_patterns()
+
+
 # ── Phase 1: SEO Analysis & Summary endpoints ─────────────────────────────────
 
+
 @router.get("/summary")
-async def get_pipeline_summary():
+async def get_pipeline_summary(db: AsyncSession = Depends(get_db)):
     """
     Return a high-level pipeline health summary for the dashboard.
-    Reads from: pipeline_metrics, seo_analysis, optimizations, video_tracking_queue.
+    Reads from: pipeline_metrics, seo_analysis, optimization_context, video_tracking_queue.
     GET /api/analytics/summary
     """
-    import sqlite3
-    from backend.core.config import settings
+    from sqlalchemy import select, func
+    from backend.models.models import PipelineMetrics, SEOAnalysis, OptimizationContext, VideoTrackingQueue
 
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-
-        # Ensure tables exist
-        conn.execute("CREATE TABLE IF NOT EXISTS pipeline_metrics (id INTEGER PRIMARY KEY, duration_ms REAL, success INTEGER)")
-        conn.execute("CREATE TABLE IF NOT EXISTS seo_analysis (id INTEGER PRIMARY KEY, seo_score REAL, ctr_score REAL)")
-        conn.execute("CREATE TABLE IF NOT EXISTS optimizations (id INTEGER PRIMARY KEY)")
-        conn.execute("CREATE TABLE IF NOT EXISTS video_tracking_queue (id TEXT PRIMARY KEY, status TEXT)")
-
         # Pipeline metrics totals
-        pm = conn.execute(
-            "SELECT COUNT(*), AVG(duration_ms) FROM pipeline_metrics WHERE success=1"
-        ).fetchone()
-        pm_failed = conn.execute(
-            "SELECT COUNT(*) FROM pipeline_metrics WHERE success=0"
-        ).fetchone()
+        pm = await db.execute(select(func.count(), func.avg(PipelineMetrics.duration_ms)).where(PipelineMetrics.success == True))
+        pm_res = pm.first()
+        pm_failed = await db.execute(select(func.count()).where(PipelineMetrics.success == False))
+        pm_failed_res = pm_failed.first()
 
         # SEO analysis
-        seo = conn.execute(
-            "SELECT COUNT(*), AVG(seo_score), AVG(ctr_score) FROM seo_analysis"
-        ).fetchone()
+        seo = await db.execute(select(func.count(), func.avg(SEOAnalysis.seo_score), func.avg(SEOAnalysis.ctr_score)))
+        seo_res = seo.first()
 
         # Optimizations
-        opts = conn.execute(
-            "SELECT COUNT(*) FROM optimizations"
-        ).fetchone()
+        opts = await db.execute(select(func.count(OptimizationContext.id)))
+        opts_res = opts.first()
 
         # Tracking queue
-        queue_active = conn.execute(
-            "SELECT COUNT(*) FROM video_tracking_queue WHERE status IN ('active','optimized_once')"
-        ).fetchone()
-        queue_completed = conn.execute(
-            "SELECT COUNT(*) FROM video_tracking_queue WHERE status='completed'"
-        ).fetchone()
+        queue_active = await db.execute(select(func.count()).where(VideoTrackingQueue.status.in_(['active', 'optimized_once'])))
+        queue_active_res = queue_active.first()
+        queue_completed = await db.execute(select(func.count()).where(VideoTrackingQueue.status == 'completed'))
+        queue_completed_res = queue_completed.first()
 
-        conn.close()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"DB error: {e}")
 
     return {
         "pipeline": {
-            "successful_phases": (pm[0] if pm else 0) or 0,
-            "failed_phases": (pm_failed[0] if pm_failed else 0) or 0,
-            "avg_phase_duration_ms": round((pm[1] if pm and pm[1] else 0) or 0, 1),
+            "successful_phases": (pm_res[0] if pm_res else 0) or 0,
+            "failed_phases": (pm_failed_res[0] if pm_failed_res else 0) or 0,
+            "avg_phase_duration_ms": round((pm_res[1] if pm_res and pm_res[1] else 0) or 0, 1),
         },
         "seo": {
-            "total_seo_snapshots": (seo[0] if seo else 0) or 0,
-            "avg_seo_score": round((seo[1] if seo and seo[1] else 0) or 0, 1),
-            "avg_ctr_score": round((seo[2] if seo and seo[2] else 0) or 0, 1),
+            "total_seo_snapshots": (seo_res[0] if seo_res else 0) or 0,
+            "avg_seo_score": round((seo_res[1] if seo_res and seo_res[1] else 0) or 0, 1),
+            "avg_ctr_score": round((seo_res[2] if seo_res and seo_res[2] else 0) or 0, 1),
         },
         "optimizer": {
-            "total_optimization_attempts": (opts[0] if opts else 0) or 0,
+            "total_optimization_attempts": (opts_res[0] if opts_res else 0) or 0,
         },
         "tracking": {
-            "active_videos": (queue_active[0] if queue_active else 0) or 0,
-            "completed_videos": (queue_completed[0] if queue_completed else 0) or 0,
+            "active_videos": (queue_active_res[0] if queue_active_res else 0) or 0,
+            "completed_videos": (queue_completed_res[0] if queue_completed_res else 0) or 0,
         },
     }
 
 
 @router.get("/seo/{video_id}")
-async def get_seo_analysis(video_id: str):
+async def get_seo_analysis(video_id: str, db: AsyncSession = Depends(get_db)):
     """
     Return all SEO analysis snapshots for a clip, newest first.
     These are written by auto_optimizer after each optimization attempt.
     GET /api/analytics/seo/{video_id}
     """
-    import sqlite3
     import json
-    from backend.core.config import settings
+    from sqlalchemy import select, desc
+    from backend.models.models import SEOAnalysis
 
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        rows = conn.execute(
-            """SELECT clip_id, seo_score, ctr_score, discoverability_score,
-                      missing_keywords, recommended_hashtags, weak_hashtags,
-                      seo_json, created_at
-               FROM seo_analysis
-               WHERE clip_id = ?
-               ORDER BY created_at DESC""",
-            (video_id,)
-        ).fetchall()
-        conn.close()
+        result = await db.execute(
+            select(SEOAnalysis)
+            .where(SEOAnalysis.clip_id == video_id)
+            .order_by(desc(SEOAnalysis.created_at))
+        )
+        rows = result.scalars().all()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"DB error: {e}")
 
@@ -168,18 +171,18 @@ async def get_seo_analysis(video_id: str):
     for r in rows:
         seo_data = {}
         try:
-            seo_data = json.loads(r[7]) if r[7] else {}
+            seo_data = json.loads(r.seo_json) if r.seo_json else {}
         except Exception:
             pass
         snapshots.append({
-            "clip_id": r[0],
-            "seo_score": r[1],
-            "ctr_score": r[2],
-            "discoverability_score": r[3],
-            "missing_keywords": r[4],
-            "recommended_hashtags": r[5],
-            "weak_hashtags": r[6],
-            "created_at": r[8],
+            "clip_id": r.clip_id,
+            "seo_score": r.seo_score,
+            "ctr_score": r.ctr_score,
+            "discoverability_score": r.discoverability_score,
+            "missing_keywords": r.missing_keywords,
+            "recommended_hashtags": r.recommended_hashtags,
+            "weak_hashtags": r.weak_hashtags,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
             "title": seo_data.get("title", ""),
             "tags": seo_data.get("tags", []),
             "hashtags": seo_data.get("hashtags", []),
@@ -193,6 +196,7 @@ async def get_seo_analysis(video_id: str):
         "latest_ctr_score": snapshots[0]["ctr_score"] if snapshots else None,
         "snapshots": snapshots,
     }
+
 
 
 @router.get("/{video_id}")

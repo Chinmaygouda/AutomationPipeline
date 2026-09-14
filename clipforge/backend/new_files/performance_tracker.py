@@ -89,25 +89,26 @@ def _fetch_video_stats(youtube_video_id: str) -> dict:
     }
 
 
-def _persist_analytics_sqlite(video_id: str, stats: dict, score: float):
-    """Write an analytics snapshot to the SQLite DB (sync, no ORM)."""
-    import sqlite3
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-    conn.execute(
-        """INSERT INTO video_analytics
-               (video_id, view_count, like_count, comment_count, view_score, fetched_at)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (
-            video_id,
-            stats["view_count"],
-            stats["like_count"],
-            stats["comment_count"],
-            score,
-            datetime.now(timezone.utc).isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+def _persist_analytics_sync(video_id: str, stats: dict, score: float):
+    """Write an analytics snapshot to the database using SQLAlchemy (sync)."""
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoAnalytics
+    from datetime import datetime, timezone
+    
+    try:
+        with SyncSessionLocal() as session:
+            analytics = VideoAnalytics(
+                video_id=video_id,
+                view_count=stats.get("view_count", 0),
+                like_count=stats.get("like_count", 0),
+                comment_count=stats.get("comment_count", 0),
+                view_score=score,
+                fetched_at=datetime.now(timezone.utc)
+            )
+            session.add(analytics)
+            session.commit()
+    except Exception as e:
+        logger.error("[Tracker] DB Error persisting analytics: %s", e)
 
 
 # ── Banner helpers ────────────────────────────────────────────────────────────
@@ -126,60 +127,40 @@ def _section(label: str):
 # ── Public API ─────────────────────────────────────────────────────────────────
 def start_tracking(video_id: str, youtube_video_id: str) -> str:
     """
-    Stubbed start_tracking: instead of starting the old continuous polling loop,
-    it inserts a row into video_tracking_queue for the new timestamp-based tracker.
+    Inserts a row into video_tracking_queue for the timestamp-based tracker.
     """
-    import sqlite3
     import uuid
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoTrackingQueue
 
     task_id = str(uuid.uuid4())
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        # Ensure table exists
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS video_tracking_queue (
-                id TEXT PRIMARY KEY,
-                clip_id TEXT NOT NULL,
-                youtube_video_id TEXT NOT NULL,
-                uploaded_at TEXT NOT NULL,
-                next_check_at TEXT NOT NULL,
-                optimization_attempts INTEGER DEFAULT 0,
-                last_score REAL,
-                status TEXT DEFAULT 'active'
-            )"""
-        )
-        conn.commit()
+        with SyncSessionLocal() as session:
+            existing = session.query(VideoTrackingQueue).filter_by(
+                clip_id=video_id, 
+                youtube_video_id=youtube_video_id
+            ).first()
 
-        # Check if already in queue
-        existing = conn.execute(
-            "SELECT id FROM video_tracking_queue WHERE clip_id=? AND youtube_video_id=? LIMIT 1",
-            (video_id, youtube_video_id)
-        ).fetchone()
-
-        if not existing:
-            now = datetime.utcnow()
-            next_check = now + timedelta(hours=2)  # Default: 2 hours after upload
-            conn.execute(
-                """INSERT INTO video_tracking_queue
-                       (id, clip_id, youtube_video_id, uploaded_at, next_check_at, optimization_attempts, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    task_id,
-                    video_id,
-                    youtube_video_id,
-                    now.isoformat(),
-                    next_check.isoformat(),
-                    0,
-                    "active"
+            if not existing:
+                now = datetime.now(timezone.utc)
+                next_check = now + timedelta(hours=2)  # Default: 2 hours after upload
+                
+                new_track = VideoTrackingQueue(
+                    id=task_id,
+                    clip_id=video_id,
+                    youtube_video_id=youtube_video_id,
+                    uploaded_at=now,
+                    next_check_at=next_check,
+                    optimization_attempts=0,
+                    status="active"
                 )
-            )
-            conn.commit()
-            logger.info("[Tracker] (new tracker) Inserted %s to tracking queue (next check: %s)", video_id, next_check.isoformat())
-        else:
-            task_id = existing[0]
-            logger.info("[Tracker] (new tracker) Video %s already exists in tracking queue", video_id)
-        conn.close()
+                session.add(new_track)
+                session.commit()
+                logger.info("[Tracker] (new tracker) Inserted %s to tracking queue (next check: %s)", video_id, next_check.isoformat())
+            else:
+                task_id = existing.id
+                logger.info("[Tracker] (new tracker) Video %s already exists in tracking queue", video_id)
     except Exception as e:
         logger.error("[Tracker] Failed to insert tracking entry: %s", e)
 
@@ -188,20 +169,21 @@ def start_tracking(video_id: str, youtube_video_id: str) -> str:
 
 def cancel_tracking(task_id: str) -> bool:
     """Cancel an active tracking task in the queue."""
-    import sqlite3
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoTrackingQueue
+    
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE video_tracking_queue SET status='stopped' WHERE id=? OR clip_id=?",
-            (task_id, task_id)
-        )
-        updated = cursor.rowcount > 0
-        conn.commit()
-        conn.close()
-        if updated:
-            logger.info("[Tracker] Cancelled tracking for task_id/clip_id=%s", task_id)
-            return True
+        with SyncSessionLocal() as session:
+            trackers = session.query(VideoTrackingQueue).filter(
+                (VideoTrackingQueue.id == task_id) | (VideoTrackingQueue.clip_id == task_id)
+            ).all()
+            
+            if trackers:
+                for t in trackers:
+                    t.status = 'stopped'
+                session.commit()
+                logger.info("[Tracker] Cancelled tracking for task_id/clip_id=%s", task_id)
+                return True
     except Exception as e:
         logger.error("[Tracker] Failed to cancel tracking for %s: %s", task_id, e)
     return False
@@ -209,18 +191,17 @@ def cancel_tracking(task_id: str) -> bool:
 
 def list_active_trackers() -> list:
     """Return a list of active trackers from the database."""
-    import sqlite3
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import VideoTrackingQueue
+    
     trackers = []
     try:
-        conn = sqlite3.connect(str(settings.DB_PATH), timeout=30)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT id, status FROM video_tracking_queue WHERE status IN ('active', 'optimized_once')"
-        )
-        rows = cursor.fetchall()
-        conn.close()
-        for r in rows:
-            trackers.append({"task_id": r[0], "done": False})
+        with SyncSessionLocal() as session:
+            rows = session.query(VideoTrackingQueue).filter(
+                VideoTrackingQueue.status.in_(['active', 'optimized_once'])
+            ).all()
+            for r in rows:
+                trackers.append({"task_id": r.id, "done": False})
     except Exception as e:
         logger.error("[Tracker] Failed to list active trackers: %s", e)
     return trackers
