@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, Float, DateTime, Text, Boolean, Enum, ForeignKey, func
+from sqlalchemy import String, Integer, BigInteger, Float, DateTime, Text, Boolean, Enum, ForeignKey, func, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.models.database import Base
 import enum
@@ -31,6 +31,10 @@ class ArtifactType(str, enum.Enum):
     SFX_VARIANT = "sfx_variant"
     BROLL_ASSET = "broll_asset"
     BROLL_VARIANT = "broll_variant"
+    AUDIO_VOICEOVER = "audio_voiceover"
+    AUDIO_SFX = "audio_sfx"
+    VIDEO_RENDER = "video_render"
+    DUBBING_VARIANT = "dubbing_variant"
 
 class JobStatus(str, enum.Enum):
     PENDING = "pending"
@@ -43,6 +47,7 @@ class JobStatus(str, enum.Enum):
     COMPLETED = "completed"
     COMPLETED_WITH_FAILURES = "completed_with_failures"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class TaskExecutionStatus(str, enum.Enum):
@@ -66,8 +71,68 @@ class ClipStatus(str, enum.Enum):
 class PublishStatus(str, enum.Enum):
     DRAFT = "draft"
     QUEUED = "queued"
+    UPLOADING = "uploading"
+    FINALIZING = "finalizing"
+    PUBLISHING = "publishing"
     PUBLISHED = "published"
     FAILED = "failed"
+    MANUAL_REVIEW = "manual_review"
+    CANCELLING = "cancelling"
+    CANCELLED = "cancelled"
+    SCHEDULED = "scheduled"
+
+
+class UploadBatchStatus(str, enum.Enum):
+    STAGING = "staging"
+    UPLOADING = "uploading"
+    VALIDATING = "validating"
+    COMPLETED = "completed"
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    FAILED = "failed"
+    CANCELLING = "cancelling"
+    CANCELLED = "cancelled"
+    DELETING = "deleting"
+
+
+class VideoUploadStatus(str, enum.Enum):
+    QUEUED = "queued"
+    UPLOADING = "uploading"
+    VALIDATING = "validating"
+    UPLOADED = "uploaded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class VideoProcessingStatus(str, enum.Enum):
+    NONE = "none"
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLING = "cancelling"
+    CANCELLED = "cancelled"
+    RETRY_QUEUED = "retry_queued"
+
+
+
+class VideoReservationState(str, enum.Enum):
+    NONE = "none"
+    INITIAL = "initial"
+    HEADROOM_ONLY = "headroom_only"
+    RELEASED = "released"
+
+
+class VideoPartDisposition(str, enum.Enum):
+    NONE = "none"
+    PROMOTE_TO_FINAL = "promote_to_final"
+    DELETE = "delete"
+
+
+class VideoFinalDisposition(str, enum.Enum):
+    NONE = "none"
+    RETAIN_VALID = "retain_valid"
+    DELETE = "delete"
 
 
 class Video(Base):
@@ -89,6 +154,68 @@ class Video(Base):
     scene_detection_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    # ── Upload Studio Phase 1 (Ingestion) ──────────────────────────────────
+    is_manual_upload: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    resolution: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    source_filename: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    file_size: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    upload_batch_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("upload_batches.id", ondelete="RESTRICT"), nullable=True)
+    queue_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    upload_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    uploaded_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    total_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    client_item_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    upload_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reservation_state: Mapped[str] = mapped_column(String(30), default=VideoReservationState.NONE.value, server_default=VideoReservationState.NONE.value)
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    active_writer_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    part_disposition: Mapped[str] = mapped_column(String(30), default=VideoPartDisposition.NONE.value, server_default=VideoPartDisposition.NONE.value)
+    final_disposition: Mapped[str] = mapped_column(String(30), default=VideoFinalDisposition.NONE.value, server_default=VideoFinalDisposition.NONE.value)
+
+    # ── Upload Studio Phase 2 (Processing) ──────────────────────────────────
+    processing_status: Mapped[str] = mapped_column(String(30), default=VideoProcessingStatus.NONE.value, server_default=VideoProcessingStatus.NONE.value)
+    processing_progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    processing_step: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    processing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processing_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    processing_attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processing_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StorageReservationCoordinator(Base):
+    __tablename__ = "storage_reservation_coordinators"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    volume_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    volume_hmac: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
+
+
+class UploadBatch(Base):
+    __tablename__ = "upload_batches"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    idempotency_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default=UploadBatchStatus.STAGING.value, server_default=UploadBatchStatus.STAGING.value)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    total_files: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
+
+    # Phase 2 Processing Tracking
+    active_video_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    active_task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    worker_heartbeat: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processing_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    batch_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 
 class Clip(Base):
     __tablename__ = "clips"
@@ -105,6 +232,7 @@ class Clip(Base):
     thumbnail_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     transcript_segment: Mapped[str | None] = mapped_column(Text, nullable=True)
     publish_status: Mapped[str] = mapped_column(String(50), default=PublishStatus.DRAFT, server_default="draft")
+    publish_destination_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     youtube_short_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -123,6 +251,17 @@ class Clip(Base):
     metadata_status: Mapped[str] = mapped_column(String(50), default="pending", server_default="pending")
     # "pending" = not yet generated, "ready" = generated, awaiting review,
     # "approved" = user clicked Publish
+
+    # ── Phase 3 Publishing Tracking ────────────────────────────────────────
+    publish_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    publish_task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    publish_attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    publish_progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    publish_stage: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    publish_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    publish_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    publish_idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    upload_session_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # ── Feature 2: PostUpload Optimization ─────────────────────────────────
     analytics_views: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -149,8 +288,44 @@ class Job(Base):
     current_step: Mapped[str | None] = mapped_column(String(200), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     celery_task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pipeline_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    channel_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class VideoDecisionStatus(str, enum.Enum):
+    AWAITING_SETTINGS = "awaiting_settings"
+    CUSTOMIZING = "customizing"
+    RESOLVED_DEFAULTS = "resolved_defaults"
+    RESOLVED_CUSTOM = "resolved_custom"
+    CANCELLED = "cancelled"
+
+
+class VideoDecision(Base):
+    __tablename__ = "video_decisions"
+    __table_args__ = (
+        UniqueConstraint('channel_id', 'youtube_id', name='uix_video_decisions_channel_yt'),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    channel_id: Mapped[str | None] = mapped_column(String(100), ForeignKey("channels.id", ondelete="SET NULL"), nullable=True)
+    video_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    youtube_id: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    youtube_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    video_title: Mapped[str] = mapped_column(String(500), nullable=False, default="Untitled", server_default="Untitled")
+    video_thumbnail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    channel_profile_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    overrides: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default=VideoDecisionStatus.AWAITING_SETTINGS.value, server_default="awaiting_settings")
+    decision_deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    customization_lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
 
 
 class Channel(Base):
@@ -164,16 +339,84 @@ class Channel(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_clip: Mapped[bool] = mapped_column(Boolean, default=True)
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_pilot: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_video_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     clips_generated: Mapped[int] = mapped_column(Integer, default=0)
+    publish_destination_id: Mapped[str | None] = mapped_column(String(100), ForeignKey("channels.id", ondelete="SET NULL"), nullable=True)
+    processing_profile: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     
     # Phase 8: Branding Profile
     watermark_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     brand_color_primary: Mapped[str | None] = mapped_column(String(50), nullable=True)
     brand_logo_position: Mapped[str | None] = mapped_column(String(50), nullable=True, default="top_right", server_default="top_right")
 
+    # Multi-Account Publishing Destinations
+    is_destination: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    is_default_destination: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    default_destination_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Automated Test Data Isolation
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", index=True)
+
+    # Multi-Channel Publishing Settings & Cached Analytics
+    publishing_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    cached_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class ChannelDestination(Base):
+    __tablename__ = "channel_destinations"
+    __table_args__ = (
+        UniqueConstraint('source_channel_id', 'destination_channel_id',
+                         name='uix_source_dest'),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True,
+                                     default=lambda: str(uuid.uuid4()))
+    source_channel_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("channels.id", ondelete="CASCADE"), nullable=False)
+    destination_channel_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("channels.id", ondelete="CASCADE"), nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc))
+
+
+class PublishTarget(Base):
+    __tablename__ = "publish_targets"
+    __table_args__ = (
+        UniqueConstraint('clip_id', 'destination_id',
+                         name='uix_clip_destination'),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True,
+                                     default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), nullable=False)
+    destination_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("channels.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(50), default="pending")
+    youtube_video_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    privacy: Mapped[str] = mapped_column(String(50), default="public")
+    made_for_kids: Mapped[bool] = mapped_column(Boolean, default=False)
+    age_restricted: Mapped[bool] = mapped_column(Boolean, default=False)
+    scheduled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc))
 
 
 class VideoMetadata(Base):
@@ -219,7 +462,7 @@ class VideoTrackingQueue(Base):
     __tablename__ = "video_tracking_queue"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), nullable=False)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), nullable=False)
     youtube_video_id: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     next_check_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -238,7 +481,7 @@ class PublishRecord(Base):
     
     idempotency_key: Mapped[str] = mapped_column(String, primary_key=True)
     job_id: Mapped[str] = mapped_column(String, nullable=False)
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), nullable=False)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), nullable=False)
     target: Mapped[str] = mapped_column(String, nullable=False)  # e.g., 'youtube'
     external_id: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="publishing") # 'publishing', 'completed', 'failed'
@@ -281,7 +524,7 @@ class SEOAnalysis(Base):
 class ClipRetention(Base):
     __tablename__ = "clip_retention"
 
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), primary_key=True)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), primary_key=True)
     overall_score: Mapped[float] = mapped_column(Float, nullable=False)
     analysis_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -340,9 +583,11 @@ class ABExperiment(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     clip_id: Mapped[str] = mapped_column(String, nullable=False)
-    youtube_short_id: Mapped[str] = mapped_column(String(50), nullable=False)
+    youtube_short_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     variant_a_title: Mapped[str] = mapped_column(String(500), nullable=False)
     variant_b_title: Mapped[str] = mapped_column(String(500), nullable=False)
+    variant_a_thumbnail: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    variant_b_thumbnail: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     active_variant: Mapped[str] = mapped_column(String(50), default="A")
     status: Mapped[str] = mapped_column(String(50), default="running")
     vsi_score_a: Mapped[float] = mapped_column(Float, default=0.0)
@@ -360,7 +605,7 @@ class TaskExecution(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)  # Celery task ID
     job_id: Mapped[str | None] = mapped_column(String, ForeignKey("jobs.id"), nullable=True)
-    clip_id: Mapped[str | None] = mapped_column(String, ForeignKey("clips.id"), nullable=True)
+    clip_id: Mapped[str | None] = mapped_column(String, ForeignKey("clips.id", ondelete="SET NULL"), nullable=True)
     operation: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), default=TaskExecutionStatus.PENDING)
     attempt: Mapped[int] = mapped_column(Integer, default=1)
@@ -401,7 +646,7 @@ class ClipVariant(Base):
     __tablename__ = "clip_variants"
 
     variant_id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), nullable=False)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), nullable=False)
     variant_type: Mapped[str] = mapped_column(String(50), nullable=False)
     parent_variant_id: Mapped[str | None] = mapped_column(String, ForeignKey("clip_variants.variant_id"), nullable=True)
     artifact_id: Mapped[str | None] = mapped_column(String, ForeignKey("artifact_records.id"), nullable=True)
@@ -410,11 +655,15 @@ class ClipVariant(Base):
     variant_metadata: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+    @property
+    def id(self) -> str:
+        return self.variant_id
+
 
 class ClipSFXPlan(Base):
     __tablename__ = "clip_sfx_plans"
 
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), primary_key=True)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), primary_key=True)
     plan_json: Mapped[str] = mapped_column(Text, nullable=False)
     plan_hash: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -434,7 +683,7 @@ class VisualAsset(Base):
 class ClipVisualPlan(Base):
     __tablename__ = "clip_visual_plans"
 
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id"), primary_key=True)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey("clips.id", ondelete="CASCADE"), primary_key=True)
     plan_json: Mapped[str] = mapped_column(Text, nullable=False)
     plan_hash: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -444,7 +693,41 @@ class ClipVisualPlan(Base):
 class ClipHookPlan(Base):
     __tablename__ = 'clip_hook_plans'
 
-    clip_id: Mapped[str] = mapped_column(String, ForeignKey('clips.id'), primary_key=True)
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey('clips.id', ondelete='CASCADE'), primary_key=True)
     plan_json: Mapped[str] = mapped_column(Text, nullable=False)
     plan_hash: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class DubbingPlan(Base):
+    __tablename__ = 'dubbing_plans'
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(String, ForeignKey('clips.id', ondelete='CASCADE'), nullable=False)
+    target_language: Mapped[str] = mapped_column(String(50), nullable=False)
+    voice_provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    voice_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    is_voice_clone: Mapped[bool] = mapped_column(Boolean, default=False)
+    authorization_granted: Mapped[bool] = mapped_column(Boolean, default=False)
+    plan_version: Mapped[str] = mapped_column(String(50), default="v1")
+    status: Mapped[str] = mapped_column(String(50), default="pending")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class DubbingSegment(Base):
+    __tablename__ = 'dubbing_segments'
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    plan_id: Mapped[str] = mapped_column(String, ForeignKey('dubbing_plans.id', ondelete='CASCADE'), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    translated_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    generated_audio_reference: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    generated_audio_duration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fit_speed: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="pending")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

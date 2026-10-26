@@ -18,7 +18,7 @@ import asyncio
 import logging
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Dict
 
 from backend.core.config import settings
@@ -201,7 +201,17 @@ def list_active_trackers() -> list:
                 VideoTrackingQueue.status.in_(['active', 'optimized_once'])
             ).all()
             for r in rows:
-                trackers.append({"task_id": r.id, "done": False})
+                trackers.append({
+                    "task_id": r.id,
+                    "done": False,
+                    "clip_id": r.clip_id,
+                    "youtube_video_id": r.youtube_video_id,
+                    "uploaded_at": r.uploaded_at.isoformat() if r.uploaded_at else None,
+                    "next_check_at": r.next_check_at.isoformat() if r.next_check_at else None,
+                    "optimization_attempts": r.optimization_attempts,
+                    "last_score": r.last_score,
+                    "status": r.status,
+                })
     except Exception as e:
         logger.error("[Tracker] Failed to list active trackers: %s", e)
     return trackers

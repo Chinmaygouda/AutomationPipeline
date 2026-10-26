@@ -37,7 +37,9 @@ def create_ab_experiment(
     clip_id: str,
     youtube_short_id: str,
     variant_a_title: str,
-    variant_b_title: str
+    variant_b_title: str,
+    variant_a_thumbnail: str | None = None,
+    variant_b_thumbnail: str | None = None
 ) -> str:
     """Create a new A/B experiment record for a published clip."""
     exp_id = str(uuid.uuid4())
@@ -49,6 +51,8 @@ def create_ab_experiment(
                 youtube_short_id=youtube_short_id,
                 variant_a_title=variant_a_title,
                 variant_b_title=variant_b_title,
+                variant_a_thumbnail=variant_a_thumbnail,
+                variant_b_thumbnail=variant_b_thumbnail,
                 active_variant='A',
                 status='running',
                 created_at=datetime.now(timezone.utc)
@@ -75,7 +79,8 @@ def evaluate_and_swap_experiments() -> List[Dict[str, Any]]:
     
     try:
         with SyncSessionLocal() as session:
-            experiments = session.query(ABExperiment).filter_by(status='running').all()
+            # Atomic lock on all running experiments
+            experiments = session.query(ABExperiment).filter_by(status='running').with_for_update(skip_locked=True).all()
 
             for exp in experiments:
                 created_at = exp.created_at
@@ -85,8 +90,8 @@ def evaluate_and_swap_experiments() -> List[Dict[str, Any]]:
 
                 hours_elapsed = (datetime.now(timezone.utc) - created_at).total_seconds() / 3600.0
 
-                # Only evaluate after 12-24 hours of live performance
-                if hours_elapsed < 12.0:
+                # Only evaluate strictly after >= 3.0 hours of live performance
+                if hours_elapsed < 3.0:
                     continue
 
                 yt_id = exp.youtube_short_id
@@ -99,38 +104,68 @@ def evaluate_and_swap_experiments() -> List[Dict[str, Any]]:
                     
                     vsi = calculate_vsi(views, likes, comments, eng_rate)
 
+                    # We are in state A.
                     if exp.active_variant == "A":
-                        # Record variant A score
                         exp.vsi_score_a = vsi
                         exp.views_a = views
 
-                        # Trigger swap if Variant A performed poorly (< 5.0 VSI)
+                        # Trigger swap if Variant A strictly performed poorly (< 5.0 VSI)
                         if vsi < 5.0:
-                            print(f"[AB-Engine] ⚠️  Variant A underperforming (VSI={vsi} < 5.0). Swapping to Variant B...")
-                            update_youtube_metadata(
+                            print(f"[AB-Engine] [WARNING] Variant A underperforming (VSI={vsi} < 5.0). Swapping to Variant B...")
+                            
+                            from backend.models.artifact_sync import retrieve_to_local_sync
+                            import os
+                            
+                            thumb_path = None
+                            if exp.variant_b_thumbnail:
+                                try:
+                                    thumb_path = retrieve_to_local_sync(exp.variant_b_thumbnail)
+                                except Exception as e:
+                                    print(f"[AB-Engine] Could not download Variant B thumbnail: {e}")
+                                    
+                            title_success, thumb_success = update_youtube_metadata(
                                 youtube_short_id=yt_id,
                                 title=exp.variant_b_title,
                                 description=f"Auto-optimized variant B test.\n\n{exp.variant_b_title}",
-                                tags=["shorts", "viral", "trending"]
+                                tags=["shorts", "viral", "trending"],
+                                thumbnail_path=thumb_path
                             )
-                            exp.active_variant = 'B'
-                            exp.status = 'swapped'
-                            exp.swapped_at = datetime.now(timezone.utc).isoformat()
                             
-                            swapped_summary.append({
-                                "exp_id": exp.id,
-                                "clip_id": exp.clip_id,
-                                "old_title": exp.variant_a_title,
-                                "new_title": exp.variant_b_title,
-                                "vsi_score_a": vsi
-                            })
-
-                    elif exp.active_variant == "B" and hours_elapsed >= 48.0:
-                        # Final evaluation after 48h
-                        exp.vsi_score_b = vsi
-                        exp.views_b = views
-                        exp.status = 'completed'
-                        exp.winner_variant = 'B' if vsi > (exp.vsi_score_a or 0.0) else 'A'
+                            if thumb_path and os.path.exists(thumb_path):
+                                os.remove(thumb_path)
+                                
+                            if title_success and thumb_success:
+                                exp.active_variant = 'B'
+                                exp.status = 'swapped_to_b'
+                                exp.swapped_at = datetime.now(timezone.utc).isoformat()
+                                exp.winner_variant = 'B'
+                                swapped_summary.append({
+                                    "exp_id": exp.id,
+                                    "clip_id": exp.clip_id,
+                                    "old_title": exp.variant_a_title,
+                                    "new_title": exp.variant_b_title,
+                                    "vsi_score_a": vsi
+                                })
+                            elif title_success or thumb_success:
+                                if title_success:
+                                    exp.active_variant = 'B'
+                                exp.status = 'partial_swap_failed'
+                                exp.swapped_at = datetime.now(timezone.utc).isoformat()
+                                exp.winner_variant = 'B'
+                                swapped_summary.append({
+                                    "exp_id": exp.id,
+                                    "clip_id": exp.clip_id,
+                                    "old_title": exp.variant_a_title,
+                                    "new_title": exp.variant_b_title,
+                                    "vsi_score_a": vsi
+                                })
+                            else:
+                                print(f"[AB-Engine] Title and thumbnail update failed entirely. Not transitioning state.")
+                        else:
+                            print(f"[AB-Engine] Variant A performing well (VSI={vsi} >= 5.0). Retaining Variant A...")
+                            exp.status = 'retained_a'
+                            exp.winner_variant = 'A'
+                            
                 except Exception as err:
                     print(f"[AB-Engine] Error evaluating experiment {exp.id}: {err}")
 

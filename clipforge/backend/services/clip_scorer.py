@@ -1,6 +1,6 @@
 """
-Clip Scorer — AI-powered viral moment detection using Ollama (local, free)
-Uses Qwen2.5:7b as orchestrator brain to score transcript segments.
+Clip Scorer — AI-powered viral moment detection using Cloud LLMs.
+Analyzes transcript segments to score and select viral-worthy clips.
 """
 import json
 import re
@@ -50,10 +50,10 @@ def score_segment_heuristic(segment_text: str, duration: float) -> float:
     if segment_text.strip().endswith((".", "!", "?")):
         score += 3.0
 
-    # Duration sweet spot (25-55s is ideal for shorts)
-    if 25 <= duration <= 55:
+    # Duration sweet spot (15-40s is ideal based on user requirements)
+    if 20 <= duration <= 35:
         score += 5.0
-    elif 15 <= duration <= 60:
+    elif 15 <= duration <= 40:
         score += 2.0
 
     # Word density (engaging content)
@@ -179,7 +179,8 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
     if not candidates:
         return []
         
-    if getattr(settings, "SCORING_MODE", "prod") == "test":
+    import os
+    if getattr(settings, "SCORING_MODE", "prod") == "test" or os.environ.get("SCORING_MODE") == "test":
         print("[AI Scorer] Running in TEST mode. Bypassing LLM and returning deterministic fallback.")
         return _heuristic_fallback(candidates, top_n)
 
@@ -194,11 +195,12 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
     prompt = f"""You are an elite short-form video strategist and SEO copywriter. Analyze these video transcript segments and pick the {top_n} most viral-worthy clips for YouTube Shorts/TikTok.
 
 CRITICAL RULES FOR METADATA GENERATION:
-1. IGNORE SPONSORSHIPS: Strictly avoid sponsorships, brand intros, outros, or call-to-actions from the original video. Only select the core, high-value, highly engaging dialogue or action.
-2. SEARCH-DRIVEN SEO TITLES: Titles must be under 60 characters, starting with a strong emotional or curiosity hook, incorporating a primary search keyword naturally, and ending with 1 relevant emoji.
-3. CONTEXTUAL KEYWORD DESCRIPTIONS: Write a 3-4 sentence description that naturally integrates 2-3 searchable high-volume keywords from the transcript segment. Do not stuff keywords. Include a clear engagement call-to-action (CTA) inviting viewer feedback.
-4. HASHTAG STRATEGY: Generate exactly 4-5 niche-specific, content-aware hashtags based on the actual names of topics, people, entities, or concepts discussed in the segment. DO NOT use generic #viral, #fyp, #trending, or #explore.
-5. ENGAGING PINNED COMMENT: Generate a reply-sparking question under 80 characters targeted at the clip's audience to drive the comment section.
+1. STRICT DURATION LIMIT: Only select segments that are between 15 and 40 seconds long. Do not select clips outside of this range.
+2. IGNORE SPONSORSHIPS: Strictly avoid sponsorships, brand intros, outros, or call-to-actions from the original video. Only select the core, high-value, highly engaging dialogue or action.
+3. SEARCH-DRIVEN SEO TITLES: Titles must be under 60 characters, starting with a strong emotional or curiosity hook, incorporating a primary search keyword naturally, and ending with 1 relevant emoji.
+4. CONTEXTUAL KEYWORD DESCRIPTIONS: Write a 3-4 sentence description that naturally integrates 2-3 searchable high-volume keywords from the transcript segment. Do not stuff keywords. Include a clear engagement call-to-action (CTA) inviting viewer feedback.
+5. HASHTAG STRATEGY: Generate exactly 4-5 niche-specific, content-aware hashtags based on the actual names of topics, people, entities, or concepts discussed in the segment. DO NOT use generic #viral, #fyp, #trending, or #explore.
+6. ENGAGING PINNED COMMENT: Generate a reply-sparking question under 80 characters targeted at the clip's audience to drive the comment section.
 
 SEGMENTS:
 {segments_text}

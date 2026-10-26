@@ -26,3 +26,9 @@ class RetentionAnalysis(BaseModel):
     points: List[RetentionPoint]
     risks: List[DropoffRisk]
     generated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    @property
+    def overall_score(self) -> float:
+        if not self.points:
+            return 0.0
+        return round(sum(p.retention_score for p in self.points) / len(self.points), 2)

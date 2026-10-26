@@ -104,6 +104,7 @@ class VoiceoverPlan(BaseModel):
     source_clip_version: str = "v1"
     planner_version: str = "1.0.0"
     analysis_version: Optional[str] = None
+    provider: str = "mock"
     segments: List[VoiceoverSegment] = Field(default_factory=list)
     plan_hash: Optional[str] = None
     generated_timestamp: Optional[float] = None

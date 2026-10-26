@@ -1,5 +1,5 @@
 import copy
-from backend.models.layout import LayoutPlan, ZoomIntervention
+from backend.models.layout import LayoutPlan, ZoomIntervention, LayoutMode
 from backend.models.retention import DropoffRisk
 from typing import List
 import logging
@@ -17,10 +17,7 @@ class AutoFixPlanner:
         """
         new_plan = copy.deepcopy(original_plan)
         
-        # We generally apply the zoom to the primary region (index 0 or highest priority)
-        # For simplicity, we apply it to all regions (e.g. if it's a split screen, both sides zoom in)
-        # However, a smarter approach is to apply it to region with source_index 0.
-        
+        has_zoom = False
         for risk in risks:
             # We only act on risks that have "zoom_push" suggested
             if "zoom_push" not in risk.suggested_intervention_types:
@@ -35,8 +32,10 @@ class AutoFixPlanner:
             
             # Apply to all regions in the plan
             for region in new_plan.regions:
-                # To prevent overlapping zoom interventions, we should check if they overlap,
-                # but we assume the predictor outputs non-overlapping risks.
                 region.zoom_interventions.append(intervention)
+                has_zoom = True
+
+        if has_zoom and new_plan.mode == LayoutMode.CENTER_CROP:
+            new_plan.mode = LayoutMode.STATIC_WIDE
                 
         return new_plan

@@ -3,90 +3,145 @@ Channel Monitor — watches YouTube channels for new videos and auto-triggers pi
 """
 import asyncio
 import uuid
-from datetime import datetime
+import logging
+from datetime import datetime, timezone, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from backend.models.models import Channel, Video
+from backend.models.models import Channel, Video, VideoDecision, VideoDecisionStatus
 from backend.services.downloader import get_channel_videos
 from backend.core.config import settings
-from backend.models.db_sync import create_job_sync
+
+logger = logging.getLogger(__name__)
 
 
-async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> list[str]:
+async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> list[dict]:
     """
     Check a monitored channel for new videos.
-    Returns list of new YouTube video IDs to process.
+    Deduplicates against both Video (completed/processed) and VideoDecision (pending/in-flight).
+    Returns list of newly discovered video metadata dicts.
     """
     try:
-        videos = await get_channel_videos(channel.channel_url, max_results=3)
+        videos = await get_channel_videos(channel.channel_url, max_results=5)
     except Exception as e:
-        print(f"[Monitor] Failed to fetch channel {channel.channel_name}: {e}")
+        logger.error(f"[Monitor] Failed to fetch channel {channel.channel_name}: {e}")
         return []
 
-    new_video_ids = []
-    for video in videos:
-        yt_id = video.get("id") or video.get("url", "").split("v=")[-1]
+    new_videos = []
+    for vid in videos:
+        yt_id = vid.get("id") or vid.get("url", "").split("v=")[-1]
         if not yt_id:
             continue
 
-        # Check if already processed
-        existing = await db.execute(
-            select(Video).where(Video.youtube_id == yt_id)
+        # Check if already processed in Video table
+        existing_video = await db.execute(
+            select(Video.id).where(Video.youtube_id == yt_id)
         )
-        if existing.scalar_one_or_none():
+        if existing_video.scalar_one_or_none():
             continue
 
-        # Skip if it's the same as last known video (first run)
-        if channel.last_video_id == yt_id:
+        # Check if decision record already exists for this channel + youtube video
+        existing_decision = await db.execute(
+            select(VideoDecision.id).where(
+                VideoDecision.channel_id == channel.id,
+                VideoDecision.youtube_id == yt_id
+            )
+        )
+        if existing_decision.scalar_one_or_none():
             continue
 
-        new_video_ids.append(yt_id)
+        title = vid.get("title") or "Untitled"
+        url = vid.get("url") or f"https://www.youtube.com/watch?v={yt_id}"
+        duration = vid.get("duration")
+        thumbnails = vid.get("thumbnails", [])
+        thumbnail_url = thumbnails[0].get("url") if thumbnails else None
+        
+        # Parse published date if present
+        pub_raw = vid.get("upload_date")
+        published_at = None
+        if pub_raw and len(pub_raw) == 8:
+            try:
+                published_at = datetime.strptime(pub_raw, "%Y%m%d").replace(tzinfo=timezone.utc)
+            except Exception:
+                published_at = None
 
-    # Update last checked
-    channel.last_checked_at = datetime.utcnow()
-    if new_video_ids:
-        channel.last_video_id = new_video_ids[0]
+        new_videos.append({
+            "id": yt_id,
+            "title": title,
+            "url": url,
+            "duration": float(duration) if duration else None,
+            "thumbnail_url": thumbnail_url,
+            "published_at": published_at,
+        })
+
+    # Update last checked timestamp
+    channel.last_checked_at = datetime.now(timezone.utc)
+    if new_videos:
+        channel.last_video_id = new_videos[0]["id"]
     await db.commit()
 
-    return new_video_ids
+    return new_videos
 
 
 async def run_channel_monitor(db: AsyncSession):
     """
     Main monitoring loop — checks all active channels for new videos.
-    Called by APScheduler every N minutes.
+    Creates VideoDecision rows with a durable 20s countdown for auto_clip channels.
     """
-    from backend.tasks.orchestration import start_video_processing_task
+    from backend.tasks.orchestration import resolve_video_decision_countdown_task
 
     result = await db.execute(
-        select(Channel).where(Channel.is_active == True, Channel.auto_clip == True)
+        select(Channel).where(Channel.is_active == True)
     )
     channels = result.scalars().all()
 
-    print(f"[Monitor] Checking {len(channels)} channels...")
+    logger.info(f"[Monitor] Checking {len(channels)} active channels...")
 
     for channel in channels:
-        new_ids = await check_channel_for_new_videos(channel, db)
-        for yt_id in new_ids:
-            url = f"https://www.youtube.com/watch?v={yt_id}"
-            print(f"[Monitor] New video found: {url} — queuing pipeline")
+        new_vids = await check_channel_for_new_videos(channel, db)
+        for vid in new_vids:
+            yt_id = vid["id"]
+            url = vid["url"]
+            logger.info(f"[Monitor] New video found: {vid['title']} ({url}) on channel {channel.channel_name}")
 
-            # Create a tracked Job row BEFORE dispatching so the UI can show progress
-            job_id = str(uuid.uuid4())
-            create_job_sync(job_id, url)
+            now = datetime.now(timezone.utc)
+            deadline = now + timedelta(seconds=20)
+            decision_id = str(uuid.uuid4())
 
-            # We use apply_async so we can capture the task_id explicitly
-            task = start_video_processing_task.apply_async(
-                kwargs={
-                    "job_id": job_id,
-                    "youtube_url": url,
-                    "channel_id": channel.id,
-                    "auto_publish": channel.auto_publish
-                },
-                task_id=job_id
+            # Snapshot channel profile
+            profile_snapshot = channel.processing_profile or {}
+
+            # If auto_clip is enabled, schedule 20s countdown
+            status = (
+                VideoDecisionStatus.AWAITING_SETTINGS.value
+                if channel.auto_clip
+                else "manual_selection_required"
             )
-            # NOTE: clips_generated is intentionally NOT incremented here.
-            # It will be incremented only after actual clip records are saved (Issue 7).
 
-    await db.commit()
-    print(f"[Monitor] Done checking channels.")
+            decision = VideoDecision(
+                id=decision_id,
+                channel_id=channel.id,
+                youtube_id=yt_id,
+                video_title=vid["title"],
+                youtube_url=url,
+                video_thumbnail=vid["thumbnail_url"],
+                status=status,
+                decision_deadline=deadline,
+                channel_profile_snapshot=profile_snapshot,
+                overrides=profile_snapshot,
+                created_at=now
+            )
+            db.add(decision)
+            # Commit BEFORE scheduling celery task
+            await db.commit()
+
+            if channel.auto_clip:
+                try:
+                    resolve_video_decision_countdown_task.apply_async(
+                        args=[decision_id],
+                        countdown=20
+                    )
+                    logger.info(f"[Monitor] Scheduled 20s countdown resolution for decision {decision_id}")
+                except Exception as celery_err:
+                    logger.error(f"[Monitor] Failed to schedule countdown task: {celery_err}. Sweep will recover.")
+
+    logger.info("[Monitor] Finished channel check cycle.")

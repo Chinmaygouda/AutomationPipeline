@@ -2,17 +2,23 @@ from datetime import datetime, timezone
 from backend.models.database import SyncSessionLocal
 from backend.models.models import Job, Video, Clip, Channel
 
-def create_job_sync(job_id: str, source_url: str) -> None:
+import json
+
+def create_job_sync(job_id: str, source_url: str, config: str | dict = None, channel_id: str = None, is_test: bool = False, source_title: str = None) -> None:
     """Insert a Job row synchronously via SQLAlchemy so the Celery task can update it."""
     with SyncSessionLocal() as session:
         now = datetime.now(timezone.utc)
+        config_str = json.dumps(config) if isinstance(config, dict) else config
         job = Job(
             id=job_id,
             status='pending',
             progress=0,
             current_step='Queued',
             source_url=source_url,
-            source_title=source_url,
+            source_title=source_title or source_url,
+            config=config_str,
+            channel_id=channel_id,
+            is_test=is_test,
             created_at=now,
             updated_at=now
         )
@@ -25,7 +31,10 @@ def update_job_sync(job_id: str, status: str, progress: int, step: str, error: s
         job = session.query(Job).filter_by(id=job_id).first()
         if job:
             # Prevent moving backward if already in a terminal state
-            if job.status in ('completed', 'failed') and status not in ('completed', 'failed', 'retrying'):
+            if job.status == 'cancelled':
+                print(f"[Warning] Ignored update on cancelled Job {job_id}: cannot transition from cancelled to {status}")
+                return
+            if job.status in ('completed', 'failed', 'completed_with_failures') and status not in ('completed', 'failed', 'completed_with_failures', 'retrying'):
                 print(f"[Warning] Ignored invalid Job transition: {job.status} -> {status} for job {job_id}")
                 return
 
@@ -157,9 +166,21 @@ def update_video_status_sync(video_id: str, field: str, status: str, version: st
 
 def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end: float,
                       duration: float, score: float, output_path: str, thumbnail_path: str,
-                      transcript_segment: str):
-    """Save a generated Clip record synchronously."""
+                      transcript_segment: str, run_identity: str = None,
+                      description: str = None, tags: str = None,
+                      pinned_comment: str = None,
+                      publish_destination_id: str = None,
+                      destination_ids: list[str] = None):
+    """Save a generated Clip record synchronously.
+    
+    All fields including run_identity and PublishTarget rows are set atomically
+    in a single transaction to prevent orphaned records on partial failure.
+    """
+    import uuid
+    from backend.models.models import PublishTarget
+
     with SyncSessionLocal() as session:
+        now = datetime.now(timezone.utc)
         clip = Clip(
             id=clip_id,
             video_id=video_id,
@@ -170,6 +191,7 @@ def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end:
             score=score,
             output_path=output_path,
             thumbnail_path=thumbnail_path,
+            transcript_segment=transcript_segment,
             metadata_status='pending',
             analytics_views=0,
             analytics_likes=0,
@@ -177,12 +199,46 @@ def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end:
             analytics_engagement_rate=0.0,
             analytics_view_score=0.0,
             analytics_check_count=0,
-            optimization_attempts=0,
             category='22',
             license='youtube',
-            created_at=datetime.now(timezone.utc)
+            publish_destination_id=publish_destination_id,
+            created_at=now
         )
+        if run_identity:
+            clip.run_identity = run_identity
+        if description:
+            clip.description = description
+        if tags:
+            clip.tags = tags
+        if pinned_comment:
+            clip.pinned_comment = pinned_comment
         session.add(clip)
+
+        # Create PublishTarget rows
+        target_dest_ids = []
+        if destination_ids:
+            for dest_id in destination_ids:
+                # Exclude orphaned or non-existent channels
+                ch = session.query(Channel).filter_by(id=dest_id).first()
+                if ch:
+                    target_dest_ids.append(dest_id)
+        elif publish_destination_id:
+            # Exclude orphaned legacy destination IDs (e.g. 'test-destination-uuid')
+            ch = session.query(Channel).filter_by(id=publish_destination_id).first()
+            if ch:
+                target_dest_ids.append(publish_destination_id)
+
+        for d_id in target_dest_ids:
+            pt = PublishTarget(
+                id=str(uuid.uuid4()),
+                clip_id=clip_id,
+                destination_id=d_id,
+                status="pending",
+                created_at=now,
+                updated_at=now
+            )
+            session.add(pt)
+
         session.commit()
 
 def increment_channel_clips_generated(channel_id: str, count: int):

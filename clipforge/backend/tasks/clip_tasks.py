@@ -1,6 +1,8 @@
 import logging
 from backend.tasks.celery_app import celery_app
+from backend.models.database import SyncSessionLocal
 from backend.models.db_sync import update_clip_status_sync
+from backend.services.publisher import upload_short, check_external_youtube_state
 
 logger = logging.getLogger(__name__)
 
@@ -11,7 +13,7 @@ from backend.tasks.retry_policy import DEFAULT_RETRY_KWARGS
     name="reframe_clip",
     **DEFAULT_RETRY_KWARGS,
 )
-def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
+def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str = None):
     """
     Calculates framing/cropping for the clip.
     Updates Clip.status to reframing.
@@ -22,7 +24,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
     from backend.services.clip_cutter import cut_clip
     from backend.services.reframe_engine import reframe_to_vertical
     from backend.models.database import SyncSessionLocal
-    from backend.models.models import Clip, Video, ArtifactType, ArtifactStatus
+    from backend.models.models import Clip, Video, Job, ArtifactType, ArtifactStatus
     from backend.models.artifact_sync import managed_download_sync, managed_upload_sync
     from backend.core.task_execution import check_and_claim_execution
     from celery.exceptions import Ignore
@@ -42,14 +44,28 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
             storage_key = video.local_path
             start = clip.start_time
             end = clip.end_time
-            if clip.run_identity:
-                parts = clip.run_identity.split("_")
-                job_id = "_".join(parts[:-2]) if len(parts) > 2 else "unknown_job"
+
+            # Authoritative job_id resolution
+            if not job_id:
+                job_rec = session.query(Job).filter_by(video_id=clip.video_id).order_by(Job.created_at.desc()).first()
+                if job_rec:
+                    job_id = job_rec.id
+                elif clip.run_identity:
+                    parts = clip.run_identity.split("_")
+                    job_id = "_".join(parts[:-2]) if len(parts) > 2 else None
             else:
-                job_id = "unknown_job"
+                # Validate job_id exists in DB
+                job_rec = session.query(Job).filter_by(id=job_id).first()
+                if not job_rec:
+                    job_rec = session.query(Job).filter_by(video_id=clip.video_id).order_by(Job.created_at.desc()).first()
+                    job_id = job_rec.id if job_rec else None
+
+            if job_rec and job_rec.status == "cancelled":
+                logger.info(f"Job {job_id} is cancelled. Aborting reframe task for {clip_id}.")
+                return {"clip_id": clip_id, "job_id": job_id, "status": "cancelled"}
                 
             # Idempotency check
-            idemp_key = f"{job_id}_{clip_id}_reframe"
+            idemp_key = f"{job_id or 'job'}_{clip_id}_reframe"
             try:
                 check_and_claim_execution(
                     task_id=self.request.id,
@@ -62,9 +78,9 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
             except Ignore:
                 # Execution is already handled or completed by another worker
                 logger.info(f"Reframe task {self.request.id} for {clip_id} ignored due to idempotency.")
-                return {"clip_id": clip_id, "reframed_storage_key": f"videos/{video.id}/clips/{clip_id}/reframed.mp4", "job_id": job_id, "video_id": video.id, "force_render": False}
+                return {"clip_id": clip_id, "reframed_storage_key": f"uploads/{video.id}/clips/{clip_id}/reframed.mp4", "job_id": job_id, "video_id": video.id, "force_render": False}
             
-        reframed_storage_key = f"videos/{video.id}/clips/{clip_id}/reframed.mp4"
+        reframed_storage_key = f"uploads/{video.id}/clips/{clip_id}/reframed.mp4"
         
         from backend.models.artifact_sync import check_artifact_exists_sync
         if not layout_plan_dict and check_artifact_exists_sync(reframed_storage_key):
@@ -97,7 +113,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
                 os.close(fd)
                 
                 try:
-                    async def run_reframe():
+                    async def run_reframe(reframe_mode: str = None):
                         await cut_clip(temp_video_path, cut_path, start, end)
                         
                         plan = None
@@ -105,12 +121,40 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None):
                             from backend.models.layout import LayoutPlan
                             plan = LayoutPlan(**layout_plan_dict)
                             
-                        await reframe_to_vertical(cut_path, reframed_path, mode="crop", plan=plan)
+                        await reframe_to_vertical(cut_path, reframed_path, mode=reframe_mode, plan=plan)
                     
                     from backend.core.task_execution import execution_heartbeater
                     with execution_heartbeater(self.request.id, interval=60):
                         import asyncio
-                        asyncio.run(run_reframe())
+                        
+                        reframe_mode = None
+                        if job_id != "unknown_job":
+                            from backend.models.models import Job
+                            import json
+                            with SyncSessionLocal() as session:
+                                job = session.query(Job).filter_by(id=job_id).first()
+                                if job and job.config:
+                                    try:
+                                        config_dict = json.loads(job.config)
+                                        raw_layout = config_dict.get("video_layout") or config_dict.get("reframe_mode")
+                                        layout_mapping = {
+                                            "fill_blur": "blur_background",
+                                            "fit_black": "static_wide",
+                                            "split_screen": "multi_split",
+                                            "blur_background": "blur_background",
+                                            "static_wide": "static_wide",
+                                            "center_crop": "center_crop",
+                                            "multi_split": "multi_split",
+                                            "stacked_16_9": "stacked_16_9",
+                                            "creative_transform": "creative_transform",
+                                            "stacked": "stacked_16_9",
+                                            "transform": "creative_transform",
+                                        }
+                                        reframe_mode = layout_mapping.get(raw_layout, raw_layout)
+                                    except Exception as config_err:
+                                        logger.warning(f"Failed to parse Job.config for job {job_id}: {config_err}")
+                        
+                        asyncio.run(run_reframe(reframe_mode=reframe_mode))
                 finally:
                     if os.path.exists(cut_path):
                         os.remove(cut_path)
@@ -161,24 +205,37 @@ def render_task(self, result: dict):
     import tempfile
     import os
     import shutil
-    from backend.services.clip_cutter import burn_hook_title
+    from backend.services.clip_cutter import burn_hook_title, extract_thumbnail
     from backend.models.database import SyncSessionLocal
     from backend.models.models import Clip, ArtifactType, ArtifactStatus
     from backend.models.db_sync import update_clip_paths_sync
     from backend.models.artifact_sync import managed_download_sync, managed_upload_sync
     from backend.core.task_execution import check_and_claim_execution
     from celery.exceptions import Ignore
+    from pathlib import Path
 
     clip_id = result.get("clip_id")
     job_id = result.get("job_id")
     video_id = result.get("video_id")
     reframed_storage_key = result.get("reframed_storage_key")
     force_render = result.get("force_render", False)
-    
+
+    if result.get("status") == "cancelled":
+        logger.info(f"Skipping render_task for clip {clip_id}: upstream step was cancelled.")
+        return result
+
+    if job_id:
+        from backend.models.models import Job
+        with SyncSessionLocal() as session:
+            job_rec = session.query(Job).filter_by(id=job_id).first()
+            if job_rec and job_rec.status == "cancelled":
+                logger.info(f"Job {job_id} is cancelled. Aborting render task for {clip_id}.")
+                return {"clip_id": clip_id, "job_id": job_id, "status": "cancelled"}
+
     logger.info(f"Rendering clip {clip_id}")
     update_clip_status_sync(clip_id, "rendering")
     
-    final_storage_key = f"videos/{video_id}/clips/{clip_id}/final.mp4"
+    final_storage_key = f"outputs/{video_id}/clips/{clip_id}/final.mp4"
     
     # Idempotency check
     idemp_key = f"{job_id}_{clip_id}_render"
@@ -230,19 +287,46 @@ def render_task(self, result: dict):
             ) as final_path:
                 
                 async def run_render():
-                    if title:
-                        await burn_hook_title(temp_reframed_path, final_path, title)
-                    else:
-                        shutil.copy2(temp_reframed_path, final_path)
+                    shutil.copy2(temp_reframed_path, final_path)
                 
                 from backend.core.task_execution import execution_heartbeater
                 with execution_heartbeater(self.request.id, interval=60):
                     asyncio.run(run_render())
                 
+        # Now extract Dual Thumbnails (Phase 14)
+        thumb_a_storage_key = f"outputs/{video_id}/clips/{clip_id}/thumb_a.jpg"
+        thumb_b_storage_key = f"outputs/{video_id}/clips/{clip_id}/thumb_b.jpg"
+        
+        # We must extract from the final_storage_key which is already in artifact_sync. 
+        # But wait, final_path was already generated in the with block, and the file exists locally in artifact storage or we need to download it.
+        with managed_download_sync(storage_key=final_storage_key) as final_path:
+            with managed_upload_sync(
+                owner_type="clip",
+                owner_id=clip_id,
+                artifact_type=ArtifactType.THUMBNAIL,
+                storage_key=thumb_a_storage_key,
+                retention_policy="persistent",
+                processing_version="v1"
+            ) as thumb_a_path:
+                asyncio.run(extract_thumbnail(Path(final_path), Path(thumb_a_path), time=1.0))
+                
+            with managed_upload_sync(
+                owner_type="clip",
+                owner_id=clip_id,
+                artifact_type=ArtifactType.THUMBNAIL,
+                storage_key=thumb_b_storage_key,
+                retention_policy="persistent",
+                processing_version="v1"
+            ) as thumb_b_path:
+                asyncio.run(extract_thumbnail(Path(final_path), Path(thumb_b_path), time=2.0))
+
         # We store the storage key in the output_path column of Clip
-        update_clip_paths_sync(clip_id, final_storage_key)
+        # We also store thumb_a as the default thumbnail in Clip
+        update_clip_paths_sync(clip_id, final_storage_key, thumb_a_storage_key)
         
         result["final_storage_key"] = final_storage_key
+        result["thumb_a_storage_key"] = thumb_a_storage_key
+        result["thumb_b_storage_key"] = thumb_b_storage_key
         
     except Ignore:
         raise
@@ -294,7 +378,11 @@ def output_validation_task(self, result: dict):
 
     clip_id = result.get("clip_id")
     final_storage_key = result.get("final_storage_key")
-    
+
+    if result.get("status") == "cancelled":
+        logger.info(f"Skipping output_validation_task for clip {clip_id}: upstream step was cancelled.")
+        return result
+
     logger.info(f"Validating output for clip {clip_id}")
     update_clip_status_sync(clip_id, "validating_output")
     
@@ -306,7 +394,7 @@ def output_validation_task(self, result: dict):
             raise FileNotFoundError(f"Output file missing in storage: {final_storage_key}")
             
         # We need to validate the file locally
-        with managed_download_sync(final_storage_key) as temp_path:
+        with managed_download_sync(storage_key=final_storage_key) as temp_path:
             validate_video_output(
                 video_path=temp_path,
                 expected_width=1080,
@@ -347,7 +435,19 @@ def publish_task(self, result: dict):
     clip_id = result.get("clip_id")
     job_id = result.get("job_id")
     final_storage_key = result.get("final_storage_key")
-    
+
+    if result.get("status") == "cancelled":
+        logger.info(f"Skipping publish_task for clip {clip_id}: upstream step was cancelled.")
+        return result
+
+    if job_id:
+        from backend.models.models import Job
+        with SyncSessionLocal() as session:
+            job_rec = session.query(Job).filter_by(id=job_id).first()
+            if job_rec and job_rec.status == "cancelled":
+                logger.info(f"Job {job_id} is cancelled. Aborting publish task for {clip_id}.")
+                return {"clip_id": clip_id, "job_id": job_id, "status": "cancelled"}
+
     logger.info(f"Publishing clip {clip_id}")
     update_clip_status_sync(clip_id, "publishing")
     
@@ -355,99 +455,226 @@ def publish_task(self, result: dict):
     content_version = "v1"
     idemp_key = f"{job_id}_{clip_id}_youtube_{content_version}"
     
-    yt_id = None
+    from backend.core.task_execution import check_and_claim_execution
+    from celery.exceptions import Ignore
+    try:
+        check_and_claim_execution(
+            task_id=self.request.id,
+            job_id=job_id,
+            clip_id=clip_id,
+            operation="publish",
+            idempotency_key=f"task_{idemp_key}",
+            worker_id=self.request.hostname or "unknown"
+        )
+    except Ignore:
+        logger.info(f"Publish task {self.request.id} for {clip_id} ignored due to idempotency.")
+        return {"clip_id": clip_id, "status": "skipped", "reason": "already_claimed"}
     
     try:
+        from backend.models.models import PublishTarget, Channel, Clip
+        from datetime import datetime, timezone
+        from sqlalchemy import update
+        from backend.models.artifact_sync import managed_download_sync
+
         with SyncSessionLocal() as session:
-            # Check Clip existence and metadata
             clip = session.query(Clip).filter_by(id=clip_id).first()
             if not clip:
                 raise ValueError(f"Clip {clip_id} not found")
-                
+
             title = clip.title
             description = clip.description or ""
             try:
                 tags = json.loads(clip.tags or "[]")
             except Exception:
                 tags = []
-                
-            # 2. Acquire Idempotency Lock using ON CONFLICT DO NOTHING
-            from sqlalchemy.dialects.postgresql import insert
-            
-            stmt = insert(PublishRecord).values(
-                idempotency_key=idemp_key,
-                job_id=job_id,
-                clip_id=clip_id,
-                target="youtube",
-                status="publishing"
-            )
-            stmt = stmt.on_conflict_do_nothing(index_elements=['idempotency_key'])
-            session.execute(stmt)
-            session.commit()
-            
-            record = session.query(PublishRecord).filter_by(idempotency_key=idemp_key).first()
-            
-            # If the record already indicates success, we skip
-            if record and record.status == "completed" and record.external_id:
-                logger.info(f"[Publish] Local DB says {idemp_key} already published: {record.external_id}")
-                yt_id = record.external_id
-                
-            if not yt_id:
-                # 3. Check External State (handles crash-after-upload scenario)
-                logger.info(f"[Publish] Checking external YouTube state for {idemp_key}...")
-                external_id = check_external_youtube_state(idemp_key)
-                if external_id:
-                    logger.info(f"[Publish] Recovered from external state: {external_id}")
-                    yt_id = external_id
-                    record.external_id = yt_id
-                    record.status = "completed"
-                    session.commit()
-            
-        if not yt_id:
-            # 4. Perform Upload
-            logger.info(f"[Publish] Uploading {idemp_key} to YouTube...")
-            
-            with managed_download_sync(storage_key=final_storage_key) as temp_final_path:
-                pub_res = upload_short(
-                    video_path=temp_final_path,
-                    title=title,
-                    description=description,
-                    tags=tags,
-                    idempotency_key=idemp_key
-                )
-                yt_id = pub_res.get("id")
-            
-            # Simulated Crash Hook for testing
-            if os.getenv("CRASH_AFTER_UPLOAD") == "1":
-                logger.error("[Publish] SIMULATING FATAL CRASH AFTER UPLOAD!")
-                import sys
-                sys.exit(1)  # hard crash
-                
-            # 5. Commit Success to DB
+
+            # Find PublishTarget rows for this clip
+            targets = session.query(PublishTarget).filter_by(clip_id=clip_id).all()
+            if not targets:
+                # If no targets exist, check legacy publish_destination_id
+                if clip.publish_destination_id:
+                    ch = session.query(Channel).filter_by(id=clip.publish_destination_id).first()
+                    if ch:
+                        import uuid
+                        now = datetime.now(timezone.utc)
+                        new_target = PublishTarget(
+                            id=str(uuid.uuid4()),
+                            clip_id=clip_id,
+                            destination_id=ch.id,
+                            status="pending",
+                            created_at=now,
+                            updated_at=now
+                        )
+                        session.add(new_target)
+                        session.commit()
+                        targets = [new_target]
+
+            if not targets:
+                is_test_mode = os.environ.get("PUBLISH_MODE") == "test" or getattr(settings, "PUBLISH_MODE", "prod") == "test"
+                if is_test_mode:
+                    logger.info(f"[Publish] In TEST mode with no targets configured for {clip_id}. Performing mock upload.")
+                    yt_res = upload_short(
+                        video_path=Path("/dev/null"),
+                        title=title,
+                        description=description,
+                        tags=tags,
+                        idempotency_key=idemp_key
+                    )
+                    yt_id = yt_res.get("id", f"mock_{clip_id[:8]}") if isinstance(yt_res, dict) else str(yt_res)
+                    update_clip_publish_sync(clip_id, "published", yt_id)
+                    update_clip_status_sync(clip_id, "completed")
+                    result["status"] = "published"
+                    result["youtube_id"] = yt_id
+                    return result
+                else:
+                    logger.info(f"[Publish] No destination targets configured for clip {clip_id}. Skipping upload.")
+                    update_clip_publish_sync(clip_id, "draft", None)
+                    update_clip_status_sync(clip_id, "completed")
+                    result["status"] = "skipped_no_destinations"
+                    return result
+
+            target_ids = [t.id for t in targets]
+
+        last_yt_id = None
+        for target_id in target_ids:
             with SyncSessionLocal() as session:
-                record = session.query(PublishRecord).filter_by(idempotency_key=idemp_key).first()
-                if record:
-                    record.external_id = yt_id
-                    record.status = "completed"
+                target = session.query(PublishTarget).filter_by(id=target_id).first()
+                if not target:
+                    continue
+
+                if target.status == "completed":
+                    if target.youtube_video_id:
+                        last_yt_id = target.youtube_video_id
+                    continue
+
+                now = datetime.now(timezone.utc)
+
+                # A. pending / failed -> atomic compare-and-update to publishing
+                if target.status in ("pending", "failed"):
+                    stmt = (
+                        update(PublishTarget)
+                        .where(PublishTarget.id == target.id, PublishTarget.status == target.status)
+                        .values(status="publishing", updated_at=now)
+                    )
+                    res = session.execute(stmt)
                     session.commit()
-                    
-        # Update Clip DB
-        update_clip_publish_sync(clip_id, "published", yt_id)
-        update_clip_status_sync(clip_id, "completed")
-        
-        result["status"] = "published"
-        result["youtube_id"] = yt_id
-        
-    except Exception as e:
-        logger.error(f"Publish failed for {clip_id}: {e}")
-        update_clip_status_sync(clip_id, "failed", str(e))
-        
+                    if res.rowcount == 0:
+                        logger.info(f"[Publish] Target {target.id} claimed by another worker. Skipping.")
+                        continue
+
+                # B / C. publishing: fresh vs stale
+                elif target.status == "publishing":
+                    is_stale = (target.updated_at is not None and (now - target.updated_at).total_seconds() > 3600)
+                    if not is_stale:
+                        logger.info(f"[Publish] Target {target.id} is actively being published by another worker (fresh). Skipping.")
+                        continue
+                    else:
+                        logger.info(f"[Publish] Target {target.id} has stale publishing claim (>1hr). Reconciling with YouTube...")
+                        dest_channel = session.query(Channel).filter_by(id=target.destination_id).first()
+                        yt_ch_id = dest_channel.youtube_channel_id if dest_channel else None
+                        idemp_key = f"{job_id}_{clip_id}_{target.destination_id}_v1"
+                        external_id = check_external_youtube_state(idemp_key, channel_id=yt_ch_id)
+                        if external_id == "MANUAL_REVIEW_REQUIRED":
+                            logger.error(f"[Publish] External state ambiguous for {idemp_key}. Marking manual_review.")
+                            target.status = "manual_review"
+                            session.commit()
+                            continue
+                        elif external_id:
+                            logger.info(f"[Publish] Reconciled remote video {external_id} for {idemp_key}.")
+                            target.status = "completed"
+                            target.youtube_video_id = external_id
+                            target.published_at = now
+                            session.commit()
+                            last_yt_id = external_id
+                            continue
+                        else:
+                            # Video does not exist remotely. Atomically reclaim:
+                            stmt = (
+                                update(PublishTarget)
+                                .where(PublishTarget.id == target.id, PublishTarget.status == "publishing")
+                                .values(status="publishing", updated_at=now)
+                            )
+                            res = session.execute(stmt)
+                            session.commit()
+                            if res.rowcount == 0:
+                                continue
+
+                dest_channel = session.query(Channel).filter_by(id=target.destination_id).first()
+                if not dest_channel or not dest_channel.is_active:
+                    target.status = "failed"
+                    target.error_message = f"Destination channel {target.destination_id} not found or inactive"
+                    session.commit()
+                    continue
+
+                auto_publish = dest_channel.auto_publish
+                dest_yt_channel_id = dest_channel.youtube_channel_id
+                target_privacy = target.privacy or "public"
+                target_kids = target.made_for_kids
+                idemp_key = f"{job_id}_{clip_id}_{target.destination_id}_v1"
+
+            if not auto_publish:
+                logger.info(f"[Publish] auto_publish is OFF for destination {dest_yt_channel_id}, marking target completed.")
+                with SyncSessionLocal() as session:
+                    tg = session.query(PublishTarget).filter_by(id=target_id).first()
+                    if tg:
+                        tg.status = "completed"
+                        session.commit()
+                continue
+
+            # Execute upload OUTSIDE database transaction
+            logger.info(f"[Publish] Uploading clip {clip_id} to destination {dest_yt_channel_id}...")
+            with managed_download_sync(storage_key=final_storage_key) as temp_path:
+                try:
+                    yt_id = upload_short(
+                        video_path=temp_path,
+                        title=title,
+                        description=description,
+                        tags=tags,
+                        privacy=target_privacy,
+                        made_for_kids=target_kids,
+                        channel_id=dest_yt_channel_id,
+                        idempotency_key=idemp_key
+                    )
+                    with SyncSessionLocal() as session:
+                        tg = session.query(PublishTarget).filter_by(id=target_id).first()
+                        if tg:
+                            tg.status = "completed"
+                            tg.youtube_video_id = yt_id
+                            tg.published_at = datetime.now(timezone.utc)
+                            session.commit()
+                    last_yt_id = yt_id
+                except Exception as exc:
+                    logger.error(f"[Publish] Upload failed for target {target_id}: {exc}")
+                    with SyncSessionLocal() as session:
+                        tg = session.query(PublishTarget).filter_by(id=target_id).first()
+                        if tg:
+                            tg.status = "failed"
+                            tg.error_message = str(exc)
+                            tg.retry_count = (tg.retry_count or 0) + 1
+                            session.commit()
+                    raise
+
+        # Check overall clip status
         with SyncSessionLocal() as session:
-            record = session.query(PublishRecord).filter_by(idempotency_key=idemp_key).first()
-            if record and record.status == "publishing":
-                record.status = "failed"
-                session.commit()
-                
+            all_targets = session.query(PublishTarget).filter_by(clip_id=clip_id).all()
+            all_completed = all(t.status == "completed" for t in all_targets) if all_targets else True
+            any_failed = any(t.status == "failed" for t in all_targets) if all_targets else False
+
+        if all_completed:
+            update_clip_publish_sync(clip_id, "published", last_yt_id)
+            update_clip_status_sync(clip_id, "completed")
+            result["status"] = "published"
+            result["youtube_id"] = last_yt_id
+        elif any_failed:
+            update_clip_publish_sync(clip_id, "failed", None)
+            update_clip_status_sync(clip_id, "failed", "One or more publish targets failed")
+            result["status"] = "failed"
+        else:
+            result["status"] = "in_progress"
+
+    except Exception as e:
+        logger.error(f"Publish handling failed for {clip_id}: {e}")
+        update_clip_status_sync(clip_id, "failed", str(e))
         raise self.retry(exc=e, countdown=30)
         
     return result
@@ -470,7 +697,7 @@ def apply_sfx_task(self, clip_id: str, sfx_plan_dict: dict):
     from backend.services.sfx_mixer import SFXMixer
     from backend.core.task_execution import check_and_claim_execution
     from backend.models.artifact_sync import managed_download_sync, managed_upload_sync
-    from backend.services.storage.manager import ArtifactManager
+    from backend.services.artifact_manager import ArtifactManager
     from celery.exceptions import Ignore
     from datetime import datetime, timezone
     import json
@@ -479,12 +706,20 @@ def apply_sfx_task(self, clip_id: str, sfx_plan_dict: dict):
     logger.info(f"Applying SFX to clip {clip_id}")
     
     plan = SFXPlan(**sfx_plan_dict)
+    if not plan.placements:
+        logger.info(f"SFX plan for clip {clip_id} has no placements. Skipping SFX mixing.")
+        return {
+            "clip_id": clip_id,
+            "sfx_applied": False,
+            "message": "No suitable sound-effect placements were found. The clip was not modified."
+        }
     
     try:
         with SyncSessionLocal() as session:
             clip = session.query(Clip).filter_by(id=clip_id).first()
             if not clip:
                 raise ValueError(f"Clip {clip_id} not found")
+            video_id = clip.video_id
                 
             if clip.run_identity:
                 parts = clip.run_identity.split("_")
@@ -511,7 +746,7 @@ def apply_sfx_task(self, clip_id: str, sfx_plan_dict: dict):
                 return {"clip_id": clip_id, "sfx_applied": True}
                 
         # Generate output
-        sfx_storage_key = f"videos/unknown/clips/{clip_id}/variants/sfx_{plan_hash}.mp4"
+        sfx_storage_key = f"outputs/{video_id}/clips/{clip_id}/variants/sfx_{plan_hash}.mp4"
         
         # Download the input video locally
         with managed_download_sync(storage_key=clip.output_path) as input_path:
@@ -615,12 +850,20 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
     logger.info(f"Applying B-roll to clip {clip_id}")
     
     plan = BrollPlan(**broll_plan_dict)
+    if not plan.placements:
+        logger.info(f"B-roll plan for clip {clip_id} has no placements. Skipping B-roll compositing.")
+        return {
+            "clip_id": clip_id,
+            "broll_applied": False,
+            "message": "No B-roll placements found in plan. Clip was not modified."
+        }
     
     try:
         with SyncSessionLocal() as session:
             clip = session.query(Clip).filter_by(id=clip_id).first()
             if not clip:
                 raise ValueError(f"Clip {clip_id} not found")
+            video_id = clip.video_id
                 
             if clip.run_identity:
                 parts = clip.run_identity.split("_")
@@ -651,7 +894,7 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
              raise ValueError("Clip does not have an output_path to apply B-roll onto")
              
         # Generate output
-        broll_storage_key = f"videos/unknown/clips/{clip_id}/variants/broll_{plan_hash}.mp4"
+        broll_storage_key = f"outputs/{video_id}/clips/{clip_id}/variants/broll_{plan_hash}.mp4"
         
         with managed_download_sync(storage_key=base_storage_key) as input_path:
             # Also download all B-roll assets
@@ -759,6 +1002,24 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
             ar = session.query(ArtifactRecord).filter_by(storage_key=broll_storage_key).first()
             if not ar:
                 raise ValueError("ArtifactRecord not found after managed_upload_sync")
+            
+            # Extract creator attribution from VisualAsset ArtifactRecords
+            meta_dict = plan.model_dump()
+            from backend.models.models import VisualAsset
+            for placement in plan.placements:
+                asset = session.query(VisualAsset).filter_by(id=placement.asset_id).first()
+                if asset and asset.artifact_id:
+                    asset_rec = session.query(ArtifactRecord).filter_by(id=asset.artifact_id).first()
+                    if asset_rec and asset_rec.processing_version and asset_rec.processing_version.startswith("{"):
+                        try:
+                            att_info = json.loads(asset_rec.processing_version)
+                            if att_info.get("source") == "pexels":
+                                meta_dict["creator_name"] = att_info.get("creator_name")
+                                meta_dict["creator_url"] = att_info.get("creator_url")
+                                meta_dict["pexels_video_url"] = att_info.get("pexels_video_url")
+                                break
+                        except Exception:
+                            pass
                 
             variant = ClipVariant(
                 clip_id=clip_id,
@@ -766,7 +1027,7 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
                 artifact_id=ar.id,
                 configuration_hash=plan_hash,
                 status="completed",
-                variant_metadata=plan.model_dump_json()
+                variant_metadata=json.dumps(meta_dict)
             )
             session.add(variant)
             session.commit()
@@ -792,3 +1053,493 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
                 tx.failure_reason = str(e)
                 session.commit()
         raise self.retry(exc=e, countdown=30)
+
+
+class PublishCancelledException(Exception):
+    """Raised when publication is cooperatively cancelled by user."""
+    pass
+
+
+@celery_app.task(
+    bind=True,
+    name="publish_clip",
+    max_retries=3,
+    default_retry_delay=30,
+)
+def publish_clip_task(self, *args, **kwargs):
+    """
+    Upload Studio Phase 3: Asynchronous YouTube publishing task.
+    - Locks clip row with DB-level lock.
+    - Validates eligibility (output file exists, video processed, not in active processing).
+    - Preserves stable idempotency key across retries and redelivery.
+    - Safely reconciles existing remote upload state before initiating upload.
+    - Transitions to manual_review when remote reconciliation is inconclusive.
+    - Truthfully streams byte/chunk progress callbacks without artificial 10% -> 100% jumps.
+    - Preserves storage reservation invariant (never alters Video/Batch reservations).
+    """
+    import json
+    from pathlib import Path
+    from datetime import datetime, timezone
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip, PublishStatus, PublishRecord
+
+    # Support both direct/mock invocation publish_clip_task(mock_task, clip_id=...)
+    # and Celery worker dispatch publish_clip_task(clip_id, channel_id=..., privacy=...)
+    task_context = self
+    pos_args = list(args)
+    if pos_args and hasattr(pos_args[0], "request"):
+        task_context = pos_args.pop(0)
+
+    clip_id = kwargs.get("clip_id") or (pos_args[0] if len(pos_args) > 0 else None)
+    channel_id = kwargs.get("channel_id") or (pos_args[1] if len(pos_args) > 1 else None)
+    privacy = kwargs.get("privacy", "public")
+
+    logger.info(f"[PublishTask] Starting publication task for clip {clip_id}")
+
+    # Step 1: Row lock & Eligibility Validation
+    with SyncSessionLocal() as session:
+        clip = session.query(Clip).filter_by(id=clip_id).with_for_update().first()
+        if not clip:
+            logger.error(f"[PublishTask] Clip {clip_id} not found.")
+            return {"clip_id": clip_id, "status": "failed", "error": "Clip not found"}
+
+        # 1a. Already published check
+        if clip.publish_status == PublishStatus.PUBLISHED.value and clip.youtube_short_id:
+            logger.info(f"[PublishTask] Clip {clip_id} is already published as {clip.youtube_short_id}.")
+            return {"clip_id": clip_id, "status": "published", "youtube_id": clip.youtube_short_id}
+
+        # 1b. Manual review lock
+        if clip.publish_status == PublishStatus.MANUAL_REVIEW.value:
+            logger.warning(f"[PublishTask] Clip {clip_id} is in manual_review state. Automatic retry blocked.")
+            return {"clip_id": clip_id, "status": "manual_review", "error": clip.publish_error}
+
+        # 1c. Cancellation check
+        if clip.publish_status in (PublishStatus.CANCELLED.value, PublishStatus.CANCELLING.value):
+            clip.publish_status = PublishStatus.CANCELLED.value
+            clip.publish_stage = "cancelled"
+            session.commit()
+            return {"clip_id": clip_id, "status": "cancelled"}
+
+        # 1d. Eligibility check: output path must exist on disk
+        if not clip.output_path or not Path(clip.output_path).exists():
+            clip.publish_status = PublishStatus.FAILED.value
+            clip.publish_stage = "failed"
+            clip.publish_error = f"Clip output video file missing from disk: {clip.output_path}"
+            session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
+
+        if clip.status in ("reframing", "cutting", "rendering", "transcribing", "processing"):
+            clip.publish_status = PublishStatus.FAILED.value
+            clip.publish_stage = "failed"
+            clip.publish_error = f"Cannot publish clip {clip_id} while processing is active (status: {clip.status})."
+            session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
+
+        # 1e. Stable logical idempotency key (independent of attempt count)
+        if clip.publish_idempotency_key:
+            idempotency_key = clip.publish_idempotency_key
+        else:
+            idempotency_key = f"pub_{clip.id}_{channel_id or 'default'}"
+            clip.publish_idempotency_key = idempotency_key
+
+        # 1f. Attempt number increments independently
+        req = getattr(task_context, "request", None)
+        task_req_id = getattr(req, "id", None) if req else None
+        clip.publish_attempt = (clip.publish_attempt or 0) + 1
+        clip.publish_task_id = task_req_id or "local_publish_task"
+        clip.publish_stage = "reconciling"
+        if not clip.publish_started_at:
+            clip.publish_started_at = datetime.now(timezone.utc)
+
+        # Enforce DB uniqueness & check existing PublishRecord
+        pub_rec = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
+        if pub_rec and pub_rec.external_id:
+            clip.youtube_short_id = pub_rec.external_id
+            clip.publish_status = PublishStatus.PUBLISHED.value
+            clip.publish_stage = "published"
+            clip.publish_progress = 100
+            clip.published_at = pub_rec.updated_at or datetime.now(timezone.utc)
+            clip.publish_completed_at = datetime.now(timezone.utc)
+            session.commit()
+            return {"clip_id": clip_id, "status": "published", "youtube_id": pub_rec.external_id}
+
+        if not pub_rec:
+            pub_rec = PublishRecord(
+                idempotency_key=idempotency_key,
+                job_id=clip.run_identity or clip_id,
+                clip_id=clip_id,
+                target="youtube",
+                status="publishing"
+            )
+            session.add(pub_rec)
+
+        session.commit()
+
+    # Step 2: Safe Remote Upload Reconciliation
+    remote_status = check_external_youtube_state(idempotency_key=idempotency_key, channel_id=channel_id)
+    if remote_status == "MANUAL_REVIEW_REQUIRED":
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            if c:
+                c.publish_status = PublishStatus.MANUAL_REVIEW.value
+                c.publish_stage = "manual_review"
+                c.publish_error = "Remote reconciliation inconclusive: video may already exist on YouTube. Manual review required."
+                session.commit()
+        return {"clip_id": clip_id, "status": "manual_review", "error": "Remote reconciliation inconclusive"}
+
+    elif remote_status and isinstance(remote_status, str):
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            if c:
+                c.youtube_short_id = remote_status
+                c.publish_status = PublishStatus.PUBLISHED.value
+                c.publish_stage = "published"
+                c.publish_progress = 100
+                c.published_at = datetime.now(timezone.utc)
+                c.publish_completed_at = datetime.now(timezone.utc)
+                c.publish_error = None
+            pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
+            if pr:
+                pr.external_id = remote_status
+                pr.status = "completed"
+
+            # Phase 5 auto-optimizer tracking queue entry
+            from backend.models.models import VideoTrackingQueue
+            import uuid
+            from datetime import timedelta
+            existing_track = session.query(VideoTrackingQueue).filter_by(youtube_video_id=remote_status).first()
+            if not existing_track:
+                now_utc = datetime.now(timezone.utc)
+                session.add(VideoTrackingQueue(
+                    id=str(uuid.uuid4()),
+                    clip_id=clip_id,
+                    youtube_video_id=remote_status,
+                    uploaded_at=now_utc,
+                    next_check_at=now_utc + timedelta(hours=2),
+                    optimization_attempts=0,
+                    status="active"
+                ))
+
+            session.commit()
+        return {"clip_id": clip_id, "status": "published", "youtube_id": remote_status}
+
+    # Step 3: Cooperative cancellation check before starting upload
+    with SyncSessionLocal() as session:
+        c = session.query(Clip).filter_by(id=clip_id).first()
+        if c and c.publish_status in (PublishStatus.CANCELLED.value, PublishStatus.CANCELLING.value):
+            c.publish_status = PublishStatus.CANCELLED.value
+            c.publish_stage = "cancelled"
+            session.commit()
+            return {"clip_id": clip_id, "status": "cancelled"}
+        if c:
+            c.publish_status = PublishStatus.UPLOADING.value
+            c.publish_stage = "uploading"
+            c.publish_progress = 1
+            session.commit()
+
+    # Step 4: Upload with Real Byte-Level Progress Callback
+    last_reported_pct = 0
+    def progress_callback(bytes_uploaded, total_bytes, progress_float):
+        nonlocal last_reported_pct
+        pct = int(progress_float * 100) if progress_float is not None else 0
+        pct = max(1, min(98, pct))
+        if pct - last_reported_pct >= 5 or pct >= 95:
+            last_reported_pct = pct
+            with SyncSessionLocal() as session:
+                c = session.query(Clip).filter_by(id=clip_id).first()
+                if c:
+                    if c.publish_status == PublishStatus.CANCELLING.value:
+                        raise PublishCancelledException("Publication cancelled by user during upload.")
+                    c.publish_progress = pct
+                    c.publish_stage = "uploading"
+                    session.commit()
+
+    try:
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            video_path = Path(c.output_path)
+            title = c.title
+            desc = c.description or c.transcript_segment or ""
+            thumb_path = Path(c.thumbnail_path) if c.thumbnail_path and Path(c.thumbnail_path).exists() else None
+            tags = json.loads(c.tags) if c.tags and c.tags.startswith("[") else ([t.strip() for t in c.tags.split(",") if t.strip()] if c.tags else [])
+            priv = privacy or c.privacy or "public"
+            kids = c.made_for_kids or False
+            cat = c.category or "22"
+            lic = c.license or "youtube"
+
+        upload_res = upload_short(
+            video_path=video_path,
+            title=title,
+            description=desc,
+            tags=tags,
+            thumbnail_path=thumb_path,
+            privacy=priv,
+            made_for_kids=kids,
+            category=cat,
+            license_type=lic,
+            idempotency_key=idempotency_key,
+            channel_id=channel_id,
+            progress_callback=progress_callback,
+            clip_id=clip_id,
+        )
+
+        remote_video_id = upload_res["id"]
+
+        # Step 5: Finalize and Persist Remote Video ID Immediately
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            if c:
+                c.publish_status = PublishStatus.FINALIZING.value
+                c.publish_stage = "finalizing"
+                c.publish_progress = 99
+                session.commit()
+
+                c.youtube_short_id = remote_video_id
+                c.published_at = datetime.now(timezone.utc)
+                c.publish_completed_at = datetime.now(timezone.utc)
+                c.publish_status = PublishStatus.PUBLISHED.value
+                c.publish_stage = "published"
+                c.publish_progress = 100
+                c.publish_error = None
+
+            pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
+            if pr:
+                pr.external_id = remote_video_id
+                pr.status = "completed"
+
+            # Phase 5 auto-optimizer tracking queue entry
+            from backend.models.models import VideoTrackingQueue
+            import uuid
+            from datetime import timedelta
+            existing_track = session.query(VideoTrackingQueue).filter_by(youtube_video_id=remote_video_id).first()
+            if not existing_track:
+                now_utc = datetime.now(timezone.utc)
+                session.add(VideoTrackingQueue(
+                    id=str(uuid.uuid4()),
+                    clip_id=clip_id,
+                    youtube_video_id=remote_video_id,
+                    uploaded_at=now_utc,
+                    next_check_at=now_utc + timedelta(hours=2),
+                    optimization_attempts=0,
+                    status="active"
+                ))
+
+            session.commit()
+
+        return {
+            "clip_id": clip_id,
+            "status": "published",
+            "youtube_id": remote_video_id,
+            "url": upload_res.get("url")
+        }
+
+    except PublishCancelledException:
+        logger.info(f"[PublishTask] Publishing cancelled for clip {clip_id}.")
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            if c:
+                c.publish_status = PublishStatus.CANCELLED.value
+                c.publish_stage = "cancelled"
+                c.publish_error = "Publication cancelled by user"
+                session.commit()
+        return {"clip_id": clip_id, "status": "cancelled"}
+
+    except Exception as exc:
+        err_msg = str(exc)
+        logger.error(f"[PublishTask] Publishing error for clip {clip_id}: {err_msg}")
+        is_permanent = any(keyword in err_msg.lower() for keyword in [
+            "credential", "authorization", "unauthorized", "quota", "missing", "invalid", "not found"
+        ])
+
+        req = getattr(task_context, "request", None)
+        retries = getattr(req, "retries", 0) if req else 0
+        max_retries = getattr(task_context, "max_retries", getattr(self, "max_retries", 3))
+
+        if is_permanent or retries >= max_retries:
+            with SyncSessionLocal() as session:
+                c = session.query(Clip).filter_by(id=clip_id).first()
+                if c:
+                    c.publish_status = PublishStatus.FAILED.value
+                    c.publish_stage = "failed"
+                    c.publish_error = err_msg
+                    session.commit()
+                pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
+                if pr:
+                    pr.status = "failed"
+                session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": err_msg}
+
+        else:
+            with SyncSessionLocal() as session:
+                c = session.query(Clip).filter_by(id=clip_id).first()
+                if c:
+                    c.publish_status = PublishStatus.QUEUED.value
+                    c.publish_stage = "retry_pending"
+                    c.publish_error = f"Transient error: {err_msg}. Retrying..."
+                    session.commit()
+            if hasattr(task_context, "retry"):
+                raise task_context.retry(exc=exc, countdown=30)
+            raise self.retry(exc=exc, countdown=30)
+
+
+@celery_app.task(name="recover_stranded_publish_jobs")
+def recover_stranded_publish_jobs_task(stale_threshold_seconds: int = 120):
+    """
+    Recovers publishing jobs committed as 'queued' in PostgreSQL
+    whose Celery task was never dispatched or failed to dispatch.
+    """
+    from datetime import datetime, timezone, timedelta
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip, PublishStatus
+
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_threshold_seconds)
+    recovered = []
+    with SyncSessionLocal() as session:
+        stranded_clips = session.query(Clip).filter(
+            Clip.publish_status == PublishStatus.QUEUED.value,
+            (Clip.publish_started_at < cutoff) | (Clip.publish_started_at == None),
+        ).all()
+
+        for clip in stranded_clips:
+            logger.info(f"[PublishRecovery] Recovering stranded publish job for clip {clip.id}")
+            task = publish_clip_task.apply_async(
+                args=[clip.id],
+                kwargs={"channel_id": clip.publish_destination_id, "privacy": clip.privacy or "public"}
+            )
+            clip.publish_task_id = task.id
+            clip.publish_started_at = datetime.now(timezone.utc)
+            recovered.append(clip.id)
+        session.commit()
+    return {"recovered_count": len(recovered), "clip_ids": recovered}
+
+
+@celery_app.task(
+    bind=True,
+    name="apply_autofix",
+    **DEFAULT_RETRY_KWARGS,
+)
+def apply_autofix_task(self, clip_id: str, layout_plan_dict: dict):
+    """
+    Renders an Auto-Fix candidate variant applying smooth zoom interventions
+    without destroying or overwriting the original clip output.
+    """
+    import json
+    import hashlib
+    import subprocess
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip, ClipVariant, ArtifactType, TaskExecution, TaskExecutionStatus, ArtifactRecord
+    from backend.models.layout import LayoutPlan
+    from backend.core.task_execution import check_and_claim_execution
+    from backend.models.artifact_sync import managed_download_sync, managed_upload_sync
+    from backend.services.layout_engine import LayoutEngine
+    from celery.exceptions import Ignore
+
+    logger.info(f"Applying Auto-Fix variant for clip {clip_id}")
+
+    try:
+        with SyncSessionLocal() as session:
+            clip = session.query(Clip).filter_by(id=clip_id).first()
+            if not clip:
+                raise ValueError(f"Clip {clip_id} not found")
+            video_id = clip.video_id
+
+            if clip.run_identity:
+                parts = clip.run_identity.split("_")
+                job_id = "_".join(parts[:-2]) if len(parts) > 2 else "unknown_job"
+            else:
+                job_id = "unknown_job"
+
+            plan_hash = hashlib.sha256(json.dumps(layout_plan_dict, sort_keys=True).encode()).hexdigest()
+            idemp_key = f"{clip_id}_autofix_{plan_hash}"
+
+            try:
+                check_and_claim_execution(
+                    task_id=self.request.id,
+                    job_id=job_id,
+                    clip_id=clip_id,
+                    operation="apply_autofix",
+                    idempotency_key=idemp_key,
+                    worker_id=self.request.hostname or "unknown"
+                )
+            except Ignore:
+                logger.info(f"Autofix task {self.request.id} ignored due to idempotency.")
+                return {"clip_id": clip_id, "autofix_applied": True}
+
+        base_storage_key = clip.output_path
+        if not base_storage_key:
+            raise ValueError("Clip does not have an output_path to apply Auto-Fix onto")
+
+        autofix_storage_key = f"outputs/{video_id}/clips/{clip_id}/variants/autofix_{plan_hash}.mp4"
+        layout_plan = LayoutPlan(**layout_plan_dict)
+
+        with managed_download_sync(storage_key=base_storage_key) as input_path:
+            with managed_upload_sync(
+                owner_type="clip",
+                owner_id=clip_id,
+                artifact_type=ArtifactType.VIDEO_RENDER,
+                storage_key=autofix_storage_key,
+                retention_policy="persistent",
+                processing_version="v1"
+            ) as temp_out:
+
+                def run_render():
+                    filtergraph = LayoutEngine.build_render_graph(layout_plan, [Path(input_path)])
+                    cmd = [
+                        "ffmpeg", "-y", "-i", str(input_path),
+                        "-filter_complex", filtergraph,
+                        "-map", "[outv]",
+                        "-map", "0:a?",
+                        "-c:v", "libx264", "-preset", "fast",
+                        "-c:a", "aac",
+                        "-f", "mp4",
+                        str(temp_out)
+                    ]
+                    process = subprocess.run(cmd, capture_output=True)
+                    if process.returncode != 0:
+                        raise RuntimeError(f"FFmpeg Auto-Fix rendering failed: {process.stderr.decode()[-500:]}")
+
+                from backend.core.task_execution import execution_heartbeater
+                with execution_heartbeater(self.request.id, interval=60):
+                    run_render()
+
+        # Create ClipVariant in DB
+        with SyncSessionLocal() as session:
+            ar = session.query(ArtifactRecord).filter_by(storage_key=autofix_storage_key).first()
+            if not ar:
+                raise ValueError("ArtifactRecord not found after managed_upload_sync")
+
+            interventions_count = len(layout_plan.regions[0].zoom_interventions) if layout_plan.regions else 0
+            variant = ClipVariant(
+                clip_id=clip_id,
+                variant_type="autofix",
+                artifact_id=ar.id,
+                configuration_hash=plan_hash,
+                status="completed",
+                variant_metadata=json.dumps({"plan_hash": plan_hash, "interventions": interventions_count})
+            )
+            session.add(variant)
+            session.commit()
+
+        # Mark TaskExecution as completed
+        with SyncSessionLocal() as session:
+            tx = session.query(TaskExecution).filter_by(id=self.request.id).first()
+            if tx:
+                tx.status = TaskExecutionStatus.SUCCEEDED.value
+                tx.completed_at = datetime.now(timezone.utc)
+                session.commit()
+
+        return {"clip_id": clip_id, "autofix_applied": True, "variant_storage_key": autofix_storage_key}
+
+    except Exception as e:
+        logger.error(f"Error applying Auto-Fix to {clip_id}: {e}")
+        with SyncSessionLocal() as session:
+            tx = session.query(TaskExecution).filter_by(id=self.request.id).first()
+            if tx:
+                tx.status = TaskExecutionStatus.FAILED.value
+                tx.error_message = str(e)
+                session.commit()
+        raise e
+

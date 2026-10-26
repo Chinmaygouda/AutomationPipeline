@@ -13,6 +13,7 @@ from backend.models.models import Video, Job, JobStatus
 from backend.core.config import settings
 from backend.services.downloader import get_video_info, extract_youtube_id
 from datetime import datetime
+import json
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
@@ -29,6 +30,11 @@ async def process_youtube_url(
     enable_broll: bool = Form(False),
     enable_hook: bool = Form(False),
     target_language: str | None = Form(None),
+    publish_destination_id: str | None = Form(None),
+    destination_ids: str | None = Form(None),
+    channel_id: str | None = Form(None),
+    target_duration: float | None = Form(None),
+    segmentation_strategy: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Submit a YouTube URL for processing."""
@@ -39,8 +45,54 @@ async def process_youtube_url(
     if not yt_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL")
 
+    # Parse destination_ids if provided
+    parsed_destination_ids = None
+    if destination_ids is not None:
+        trimmed = destination_ids.strip()
+        if trimmed.startswith("[") and trimmed.endswith("]"):
+            try:
+                parsed_destination_ids = json.loads(trimmed)
+            except Exception:
+                parsed_destination_ids = [x.strip() for x in trimmed.strip("[]").split(",") if x.strip()]
+        elif trimmed:
+            parsed_destination_ids = [x.strip() for x in trimmed.split(",") if x.strip()]
+        else:
+            parsed_destination_ids = []
+
+    # If channel_id is provided and publish_destination_id is not explicitly specified,
+    # inherit the monitored channel's configured publish_destination_id
+    if channel_id and not publish_destination_id:
+        from backend.models.models import Channel
+        ch_res = await db.execute(select(Channel).where(Channel.id == channel_id))
+        source_ch = ch_res.scalar_one_or_none()
+        if source_ch:
+            publish_destination_id = source_ch.publish_destination_id
+            if publish_destination_id and parsed_destination_ids is None:
+                parsed_destination_ids = [publish_destination_id]
+    # Auto-configure Equal Split strategy and target duration
+    if clip_mode == "equal_split":
+        if not segmentation_strategy:
+            segmentation_strategy = "equal_splits"
+        if target_duration is None and max_clip_duration:
+            target_duration = float(max_clip_duration)
+
     # Create job record
     job_id = str(uuid.uuid4())
+    config_data = {
+        "reframe_mode": reframe_mode,
+        "clip_mode": clip_mode,
+        "max_clip_duration": max_clip_duration,
+        "enable_broll": enable_broll,
+        "enable_hook": enable_hook,
+        "target_language": target_language,
+        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "publish_destination_id": publish_destination_id,
+        "destination_ids": parsed_destination_ids,
+        "channel_id": channel_id,
+        "target_duration": target_duration,
+        "segmentation_strategy": segmentation_strategy,
+    }
+
     job = Job(
         id=job_id,
         status=JobStatus.PENDING,
@@ -48,6 +100,7 @@ async def process_youtube_url(
         current_step="Queued",
         source_url=url,
         source_title=f"youtube.com/watch?v={yt_id}",
+        config=json.dumps(config_data)
     )
     db.add(job)
     await db.commit()
@@ -57,8 +110,8 @@ async def process_youtube_url(
         kwargs={
             "youtube_url": url,
             "job_id": job_id,
-            "num_clips": num_clips or clips_count,
-            "clips_count": clips_count or num_clips,
+            "num_clips": (num_clips or clips_count) if clip_mode != "equal_split" else None,
+            "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
             "reframe_mode": reframe_mode,
             "hook_title": hook_title,
             "clip_mode": clip_mode,
@@ -66,6 +119,11 @@ async def process_youtube_url(
             "enable_broll": enable_broll,
             "enable_hook": enable_hook,
             "target_language": target_language,
+            "publish_destination_id": publish_destination_id,
+            "destination_ids": parsed_destination_ids,
+            "channel_id": channel_id,
+            "target_duration": target_duration,
+            "segmentation_strategy": segmentation_strategy,
         },
         task_id=job_id
     )
@@ -85,6 +143,10 @@ class BatchURLRequest(BaseModel):
     enable_broll: bool | None = False
     enable_hook: bool | None = False
     target_language: str | None = "none"
+    reframe_mode: str | None = None
+    publish_destination_id: str | None = None
+    target_duration: float | None = None
+    segmentation_strategy: str | None = None
 
 @router.post("/batch")
 async def process_youtube_urls_batch(
@@ -113,7 +175,28 @@ async def process_youtube_urls_batch(
             skipped.append({"url": url, "reason": "Invalid YouTube URL"})
             continue
 
+        effective_seg_strategy = req.segmentation_strategy
+        effective_target_duration = req.target_duration
+        if req.clip_mode == "equal_split":
+            if not effective_seg_strategy:
+                effective_seg_strategy = "equal_splits"
+            if effective_target_duration is None and req.max_clip_duration:
+                effective_target_duration = float(req.max_clip_duration)
+
         job_id = str(uuid.uuid4())
+        config_data = {
+            "reframe_mode": req.reframe_mode,
+            "clip_mode": req.clip_mode or "ai_highlights",
+            "max_clip_duration": req.max_clip_duration,
+            "enable_broll": req.enable_broll or False,
+            "enable_hook": req.enable_hook or False,
+            "target_language": req.target_language,
+            "clips_count": req.clips_count if req.clip_mode != "equal_split" else None,
+            "publish_destination_id": req.publish_destination_id,
+            "target_duration": effective_target_duration,
+            "segmentation_strategy": effective_seg_strategy,
+        }
+
         job = Job(
             id=job_id,
             status=JobStatus.PENDING,
@@ -121,6 +204,7 @@ async def process_youtube_urls_batch(
             current_step="Queued (Batch)",
             source_url=url,
             source_title=f"youtube.com/watch?v={yt_id}",
+            config=json.dumps(config_data)
         )
         db.add(job)
         await db.commit()
@@ -129,13 +213,17 @@ async def process_youtube_urls_batch(
             kwargs={
                 "youtube_url": url,
                 "job_id": job_id,
-                "num_clips": req.clips_count,
-                "clips_count": req.clips_count,
+                "num_clips": req.clips_count if req.clip_mode != "equal_split" else None,
+                "clips_count": req.clips_count if req.clip_mode != "equal_split" else None,
+                "reframe_mode": req.reframe_mode,
                 "clip_mode": req.clip_mode or "ai_highlights",
                 "max_clip_duration": req.max_clip_duration,
                 "enable_broll": req.enable_broll or False,
                 "enable_hook": req.enable_hook or False,
                 "target_language": req.target_language,
+                "publish_destination_id": req.publish_destination_id,
+                "target_duration": effective_target_duration,
+                "segmentation_strategy": effective_seg_strategy,
             },
             task_id=job_id
         )
@@ -172,6 +260,9 @@ async def upload_video_file(
     enable_broll: bool = Form(False),
     enable_hook: bool = Form(False),
     target_language: str | None = Form(None),
+    publish_destination_id: str | None = Form(None),
+    target_duration: float | None = Form(None),
+    segmentation_strategy: str | None = Form(None),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
@@ -189,8 +280,27 @@ async def upload_video_file(
     with open(file_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
+    if clip_mode == "equal_split":
+        if not segmentation_strategy:
+            segmentation_strategy = "equal_splits"
+        if target_duration is None and max_clip_duration:
+            target_duration = float(max_clip_duration)
+
     # Create job record
     job_id = str(uuid.uuid4())
+    config_data = {
+        "reframe_mode": reframe_mode,
+        "clip_mode": clip_mode,
+        "max_clip_duration": max_clip_duration,
+        "enable_broll": enable_broll,
+        "enable_hook": enable_hook,
+        "target_language": target_language,
+        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "publish_destination_id": publish_destination_id,
+        "target_duration": target_duration,
+        "segmentation_strategy": segmentation_strategy,
+    }
+
     job = Job(
         id=job_id,
         status=JobStatus.PENDING,
@@ -198,6 +308,7 @@ async def upload_video_file(
         current_step="Queued",
         source_url=file.filename,
         source_title=file.filename,
+        config=json.dumps(config_data)
     )
     db.add(job)
     await db.commit()
@@ -206,8 +317,8 @@ async def upload_video_file(
         kwargs={
             "local_path": str(file_path),
             "job_id": job_id,
-            "num_clips": num_clips or clips_count,
-            "clips_count": clips_count or num_clips,
+            "num_clips": (num_clips or clips_count) if clip_mode != "equal_split" else None,
+            "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
             "reframe_mode": reframe_mode,
             "hook_title": hook_title,
             "clip_mode": clip_mode,
@@ -215,6 +326,9 @@ async def upload_video_file(
             "enable_broll": enable_broll,
             "enable_hook": enable_hook,
             "target_language": target_language,
+            "publish_destination_id": publish_destination_id,
+            "target_duration": target_duration,
+            "segmentation_strategy": segmentation_strategy,
         },
         task_id=job_id
     )

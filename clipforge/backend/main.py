@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from backend.models.database import init_db, cleanup_orphaned_jobs, AsyncSessionLocal
 from backend.core.config import settings
-from backend.api.routes import videos, clips, jobs, channels, publish, analytics
+from backend.api.routes import videos, clips, jobs, channels, publish, analytics, dubbing, studio, youtube_channels, settings as settings_route
 from backend.core.diagnostics import run_diagnostics
 
 
@@ -22,7 +22,7 @@ async def scheduled_channel_check():
     try:
         from backend.services.channel_monitor import run_channel_monitor
         async with AsyncSessionLocal() as db:
-            await asyncio.to_thread(run_channel_monitor, db)
+            await run_channel_monitor(db)
     except Exception as e:
         print(f"[ScheduledChannelCheck] Error: {e}")
 
@@ -59,10 +59,24 @@ async def lifespan(app: FastAPI):
     else:
         print("[ClipForge] Startup diagnostics passed successfully.")
 
+    # Dynamic Settings Initialization (Phase 5.1 / C-09)
+    try:
+        settings_route.init_dynamic_settings()
+        print("[ClipForge] Dynamic system settings initialized.")
+    except Exception as e:
+        print(f"[ClipForge] Dynamic settings initialization warning: {e}")
+
     await init_db()
     print("[ClipForge] Database initialized.")
     
     await cleanup_orphaned_jobs()
+
+    # Reconcile interrupted storage cleanup batches on startup
+    try:
+        from backend.api.routes.clips import reconcile_quarantine
+        await reconcile_quarantine()
+    except Exception as e:
+        print(f"[ClipForge] Quarantine reconciliation warning: {e}")
 
     scheduler.add_job(
         scheduled_channel_check,
@@ -131,6 +145,21 @@ app.include_router(jobs.router)
 app.include_router(channels.router)
 app.include_router(publish.router)
 app.include_router(analytics.router)   # Phase 4 — performance tracking
+app.include_router(dubbing.router)     # Phase 15 — multi-language dubbing
+app.include_router(studio.router)      # Upload Studio Phase 1
+app.include_router(youtube_channels.router)  # My YouTube Channels Management
+app.include_router(settings_route.router)    # Phase 5.1 — Settings Persistence (REQ-GAP-001)
+
+# ── Quarantine Protection Route (Registered BEFORE static mount) ────────────
+@app.api_route(
+    "/outputs/.storage_quarantine/{rest:path}",
+    methods=["GET", "HEAD", "POST"],
+    include_in_schema=False
+)
+async def block_quarantine_access(rest: str):
+    from fastapi import HTTPException
+    raise HTTPException(status_code=404, detail="Not Found")
+
 
 # ── Static Files (output videos/thumbnails) ─────────────────────────────────
 app.mount("/outputs", StaticFiles(directory=str(settings.OUTPUT_DIR)), name="outputs")
@@ -140,8 +169,64 @@ app.mount("/uploads", StaticFiles(directory=str(settings.UPLOAD_DIR)), name="upl
 # ── Health Check ────────────────────────────────────────────────────────────
 @app.get("/api/health")
 async def health():
+    import asyncio
+    import redis.asyncio as aioredis
+    from sqlalchemy import text
+    from backend.models.database import AsyncSessionLocal
+    from backend.tasks.celery_app import celery_app
+    from celery.exceptions import TimeoutError as CeleryTimeoutError
+
+    components = {"api": "ok", "db": "unknown", "redis": "unknown", "worker": "unknown"}
+    status = "ok"
+
+    # 1. DB Check
+    try:
+        async with AsyncSessionLocal() as session:
+            await asyncio.wait_for(session.execute(text('SELECT 1')), timeout=1.0)
+        components["db"] = "ok"
+    except asyncio.TimeoutError:
+        components["db"] = "timeout"
+        status = "degraded"
+    except Exception as e:
+        components["db"] = f"error: {str(e)}"
+        status = "degraded"
+
+    # 2. Redis Check
+    try:
+        r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0)
+        await r.ping()
+        await r.aclose()
+        components["redis"] = "ok"
+    except asyncio.TimeoutError:
+        components["redis"] = "timeout"
+        status = "degraded"
+    except Exception as e:
+        components["redis"] = f"error: {str(e)}"
+        status = "degraded"
+
+    # 3. Worker Check (Active Probe)
+    try:
+        # Use native celery ping timeout (1.0) so the thread doesn't hang indefinitely
+        # Wrapped in asyncio.wait_for as a secondary safety net
+        res = await asyncio.wait_for(
+            asyncio.to_thread(celery_app.control.ping, timeout=1.0),
+            timeout=1.5
+        )
+        if res:
+            components["worker"] = "online"
+        else:
+            components["worker"] = "timeout" # Worker is running but unreachable/busy
+            status = "degraded"
+    except (asyncio.TimeoutError, CeleryTimeoutError):
+        components["worker"] = "timeout"
+        status = "degraded"
+    except Exception as e:
+        components["worker"] = f"error: {str(e)}"
+        status = "degraded"
+
     return {
-        "status": "ok",
+        "status": status,
+        "components": components,
         "version": settings.VERSION,
         "app": settings.APP_NAME,
     }

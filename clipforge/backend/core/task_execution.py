@@ -24,10 +24,32 @@ def claim_task_execution(
     """
     now = datetime.now(timezone.utc)
     
+    # Ensure job_id exists in jobs table to satisfy foreign key constraint
+    valid_job_id = None
+    if job_id:
+        from backend.models.models import Job
+        job_exists = session.query(Job.id).filter_by(id=job_id).first()
+        if job_exists:
+            valid_job_id = job_id
+        elif clip_id:
+            from backend.models.models import Clip
+            clip = session.query(Clip.video_id).filter_by(id=clip_id).first()
+            if clip:
+                job_by_video = session.query(Job.id).filter_by(video_id=clip.video_id).order_by(Job.created_at.desc()).first()
+                if job_by_video:
+                    valid_job_id = job_by_video[0]
+    elif clip_id:
+        from backend.models.models import Clip, Job
+        clip = session.query(Clip.video_id).filter_by(id=clip_id).first()
+        if clip:
+            job_by_video = session.query(Job.id).filter_by(video_id=clip.video_id).order_by(Job.created_at.desc()).first()
+            if job_by_video:
+                valid_job_id = job_by_video[0]
+
     stmt = insert(TaskExecution).values(
         id=task_id,
         task_id=task_id,
-        job_id=job_id,
+        job_id=valid_job_id,
         clip_id=clip_id,
         operation=operation,
         status=TaskExecutionStatus.RUNNING.value,

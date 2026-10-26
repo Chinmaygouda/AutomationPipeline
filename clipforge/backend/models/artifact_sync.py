@@ -185,6 +185,10 @@ def managed_upload_sync(
     verifies the upload, and atomically registers/promotes the ArtifactRecord.
     If an exception occurs within the context, the file is cleaned up and no record is made.
     """
+    # Pre-validate owner to prevent orphaned uploads if the parent was deleted
+    with Session(sync_engine) as session:
+        _validate_owner_sync(session, owner_type, owner_id)
+        
     fd, temp_path = tempfile.mkstemp(prefix="clipforge_managed_ul_")
     os.close(fd)
     

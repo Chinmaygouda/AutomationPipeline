@@ -32,6 +32,10 @@ class StorageProvider:
     def list_prefix(self, prefix: str) -> List[str]:
         raise NotImplementedError
 
+    def get_local_path(self, key: str) -> Optional[Path]:
+        """Returns the physical local path if the provider is local, else None."""
+        return None
+
     def checksum(self, filepath: str) -> str:
         """Helper to calculate SHA256 of a local file."""
         sha256 = hashlib.sha256()
@@ -42,17 +46,30 @@ class StorageProvider:
 
 
 class LocalStorageProvider(StorageProvider):
-    def __init__(self, base_dir: Path):
-        self.base_dir = base_dir.resolve()
-        self.base_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, upload_dir: Path, output_dir: Path):
+        self.upload_dir = upload_dir.resolve()
+        self.output_dir = output_dir.resolve()
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def _resolve_path(self, key: str) -> Path:
-        """Safely resolve the key relative to the base directory, preventing path traversal."""
-        # Remove any leading slashes to prevent absolute path resolution issues
+        """Safely resolve the key relative to the appropriate base directory based on prefix, preventing path traversal."""
         safe_key = key.lstrip("/")
-        path = (self.base_dir / safe_key).resolve()
-        # Verify the resolved path is actually inside base_dir
-        if not str(path).startswith(str(self.base_dir)):
+        
+        if safe_key.startswith("outputs/"):
+            sub_key = safe_key[8:].lstrip("/")
+            base = self.output_dir
+        elif safe_key.startswith("uploads/"):
+            sub_key = safe_key[8:].lstrip("/")
+            base = self.upload_dir
+        else:
+            # Legacy keys (without explicit roots) default to UPLOAD_DIR
+            sub_key = safe_key
+            base = self.upload_dir
+            
+        path = (base / sub_key).resolve()
+        # Verify the resolved path is actually inside base directory
+        if not str(path).startswith(str(base)):
             raise ValueError(f"Path traversal detected for key: {key}")
         return path
 
@@ -89,32 +106,69 @@ class LocalStorageProvider(StorageProvider):
         }
 
     def list_prefix(self, prefix: str) -> List[str]:
-        prefix_path = self._resolve_path(prefix)
+        # Handle empty prefix (used by orphan detection)
+        if not prefix or prefix == "/":
+            results = []
+            for root, _, files in os.walk(self.upload_dir):
+                for f in files:
+                    full_path = Path(root) / f
+                    results.append(f"uploads/{full_path.relative_to(self.upload_dir).as_posix()}")
+            for root, _, files in os.walk(self.output_dir):
+                for f in files:
+                    full_path = Path(root) / f
+                    results.append(f"outputs/{full_path.relative_to(self.output_dir).as_posix()}")
+            return results
+
+        # Prefix is non-empty. Use safe resolution.
+        try:
+            prefix_path = self._resolve_path(prefix)
+        except ValueError:
+            return [] # Invalid prefix or traversal
+        
+        # Determine the logical base prefix for results
+        safe_key = prefix.lstrip("/")
+        if safe_key.startswith("outputs/"):
+            logical_prefix = "outputs/"
+            base = self.output_dir
+        elif safe_key.startswith("uploads/"):
+            logical_prefix = "uploads/"
+            base = self.upload_dir
+        else:
+            logical_prefix = ""
+            base = self.upload_dir
+
         # If the prefix itself is a file
         if prefix_path.is_file():
             return [prefix]
         
+        results = []
+        
         # If it's a directory, return all recursive files under it
         if prefix_path.is_dir():
-            results = []
             for root, _, files in os.walk(prefix_path):
                 for f in files:
                     full_path = Path(root) / f
-                    # Convert absolute path back to key relative to base_dir
-                    rel_key = full_path.relative_to(self.base_dir).as_posix()
-                    results.append(rel_key)
+                    rel_to_base = full_path.relative_to(base).as_posix()
+                    results.append(f"{logical_prefix}{rel_to_base}")
             return results
 
-        # Prefix is an incomplete string (e.g. "videos/123/sou")
-        # For simplicity in LocalStorageProvider, we will match files starting with this prefix in base_dir
-        results = []
-        for root, _, files in os.walk(self.base_dir):
+        # Prefix is an incomplete string (e.g. "outputs/123/sou")
+        # Walk the base directory and filter
+        for root, _, files in os.walk(base):
             for f in files:
                 full_path = Path(root) / f
-                rel_key = full_path.relative_to(self.base_dir).as_posix()
-                if rel_key.startswith(prefix.lstrip("/")):
-                    results.append(rel_key)
+                rel_to_base = full_path.relative_to(base).as_posix()
+                full_logical_key = f"{logical_prefix}{rel_to_base}"
+                if full_logical_key.startswith(safe_key):
+                    results.append(full_logical_key)
+                    
         return results
+
+    def get_local_path(self, key: str) -> Optional[Path]:
+        try:
+            return self._resolve_path(key)
+        except ValueError:
+            return None
 
 
 class S3StorageProvider(StorageProvider):
@@ -196,7 +250,7 @@ class StorageService:
         if self.backend_type == "s3":
             self.provider = S3StorageProvider()
         else:
-            self.provider = LocalStorageProvider(base_dir=settings.UPLOAD_DIR)
+            self.provider = LocalStorageProvider(upload_dir=settings.UPLOAD_DIR, output_dir=settings.OUTPUT_DIR)
 
     def put(self, key: str, local_filepath: str) -> None:
         self.provider.put(key, local_filepath)
@@ -218,6 +272,11 @@ class StorageService:
         
     def checksum(self, filepath: str) -> str:
         return self.provider.checksum(filepath)
+
+    def get_local_path(self, key: str) -> Optional[Path]:
+        if hasattr(self.provider, "get_local_path"):
+            return self.provider.get_local_path(key)
+        return None
 
 # Singleton instance
 storage_service = StorageService()

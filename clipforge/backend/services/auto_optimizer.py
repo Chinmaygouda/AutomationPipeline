@@ -8,6 +8,7 @@ Optimization cycle (per clip, max 3 attempts):
   4. Update YouTube video metadata via Data API v3.
   5. Record attempt, reset 3-day window.
   6. Repeat until ViewScore >= 8 or attempts == 3.
+"""
 from datetime import datetime
 from backend.core.config import settings
 
@@ -19,7 +20,8 @@ def update_youtube_metadata(
     title: str,
     description: str,
     tags: list[str],
-) -> None:
+    thumbnail_path: str | None = None
+) -> tuple[bool, bool]:
     """Update an existing YouTube video's title, description and tags via API v3."""
     from backend.services.publisher import get_youtube_client
 
@@ -35,11 +37,34 @@ def update_youtube_metadata(
     snippet["description"] = description[:5000]
     snippet["tags"] = tags[:500]
 
-    youtube.videos().update(
-        part="snippet",
-        body={"id": youtube_short_id, "snippet": snippet},
-    ).execute()
-    print(f"[Optimizer] Updated YouTube metadata for {youtube_short_id}: '{title}'")
+    title_success = False
+    thumb_success = False
+    
+    try:
+        youtube.videos().update(
+            part="snippet",
+            body={"id": youtube_short_id, "snippet": snippet},
+        ).execute()
+        print(f"[Optimizer] Updated YouTube metadata for {youtube_short_id}: '{title}'")
+        title_success = True
+    except Exception as e:
+        print(f"[Optimizer] Title update failed for {youtube_short_id}: {e}")
+        return False, False
+        
+    if thumbnail_path:
+        from googleapiclient.http import MediaFileUpload
+        try:
+            youtube.thumbnails().set(
+                videoId=youtube_short_id,
+                media_body=MediaFileUpload(thumbnail_path, mimetype="image/jpeg"),
+            ).execute()
+            print(f"[Optimizer] Updated thumbnail for {youtube_short_id}")
+            thumb_success = True
+        except Exception as e:
+            print(f"[Optimizer] Thumbnail update failed: {e}")
+            thumb_success = False
+            
+    return title_success, thumb_success
 
 
 def post_pinned_comment(youtube_short_id: str, comment_text: str) -> None:

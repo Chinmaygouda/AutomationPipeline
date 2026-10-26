@@ -9,9 +9,17 @@ import {
   getPublishQueue, 
   getAuthStatus, 
   getChannelInfo, 
+  getDestinations,
   submitOAuthCode,
-  thumbnailUrl 
+  thumbnailUrl,
+  cancelPublish,
+  retryPublish,
+  getClipPublishMetadata,
+  updateClipPublishMetadata,
+  type PublishQueueItem,
+  type ClipPublishMetadata
 } from '@/lib/api';
+import VisualClipPicker, { SquareClipThumbnail } from '@/components/publish/VisualClipPicker';
 
 // SVG Icons
 const BackIcon = () => (
@@ -104,11 +112,16 @@ function PublishPageContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const clipParam = searchParams.get('clip');
+  const channelParam = searchParams.get('channel');
   const oauthSuccess = searchParams.get('oauth');
 
   const [clips, setClips] = useState<any[]>([]);
   const [selectedClip, setSelectedClip] = useState<any>(null);
-  const [queue, setQueue] = useState<any[]>([]);
+  const [destinations, setDestinations] = useState<any[]>([]);
+  const [selectedDestinationId, setSelectedDestinationId] = useState<string>('');
+  const [queue, setQueue] = useState<PublishQueueItem[]>([]);
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [actionLoading, setActionLoading] = useState<{ [clipId: string]: 'cancel' | 'retry' | null }>({});
   const [authInfo, setAuthInfo] = useState<{ authenticated: boolean; oauth_url?: string } | null>(null);
   const [channelInfo, setChannelInfo] = useState<{ id: string; title: string; thumbnail: string; subscribers: number } | null>(null);
 
@@ -128,6 +141,8 @@ function PublishPageContent() {
   });
 
   const [publishing, setPublishing] = useState(false);
+  const [isSavingMetadata, setIsSavingMetadata] = useState(false);
+  const [metadataDirty, setMetadataDirty] = useState(false);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
   const [thumbSrc, setThumbSrc] = useState<string>('');
@@ -136,12 +151,43 @@ function PublishPageContent() {
   const [oauthPasteUrl, setOAuthPasteUrl] = useState('');
   const [submitAuthLoading, setSubmitAuthLoading] = useState(false);
 
+  // Load destinations once on mount and synchronize with URL / localStorage
+  useEffect(() => {
+    getDestinations().then(data => {
+      const destList = data || [];
+      setDestinations(destList);
+      
+      const storedChannel = typeof window !== 'undefined' ? localStorage.getItem('last_publish_channel_id') : null;
+      let initialChannelId = '';
+
+      if (channelParam && destList.some((d: any) => d.id === channelParam)) {
+        initialChannelId = channelParam;
+      } else if (storedChannel && destList.some((d: any) => d.id === storedChannel)) {
+        initialChannelId = storedChannel;
+      } else if (storedChannel && !destList.some((d: any) => d.id === storedChannel)) {
+        // Stale or unrecognized channel ID in localStorage -> purge it safely
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('last_publish_channel_id');
+        }
+      }
+
+      // Preserve explicit choice (including empty / None)
+      setSelectedDestinationId(initialChannelId);
+      if (typeof window !== 'undefined' && initialChannelId) {
+        localStorage.setItem('last_publish_channel_id', initialChannelId);
+      }
+    }).catch(err => {
+      console.error('Error fetching destinations:', err);
+    });
+  }, [channelParam]);
+
   useEffect(() => {
     // Handle OAuth callback redirect
     if (oauthSuccess === 'success') {
-      setMsg('Γ£à YouTube account connected successfully! You can now publish videos.');
-      // Refresh auth status
+      setMsg('✅ YouTube account connected successfully! You can now publish videos.');
+      // Refresh auth status and destinations
       getAuthStatus().then(setAuthInfo).catch(() => {});
+      getDestinations().then(setDestinations).catch(() => {});
       // Clean up URL parameter
       router.replace('/publish');
       return;
@@ -170,11 +216,81 @@ function PublishPageContent() {
             ageRestricted: found.age_restricted || false,
             privacy: found.privacy || 'public'
           }));
+
+          // Synchronize destination with clip's assigned destination
+          if (found.publish_destination_id) {
+            setSelectedDestinationId(found.publish_destination_id);
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('last_publish_channel_id', found.publish_destination_id);
+            }
+          } else {
+            setSelectedDestinationId('');
+          }
         }
       }
     }).catch(() => {});
-    getPublishQueue().then(setQueue).catch(() => {});
-  }, [clipParam]);
+    fetchQueue();
+  }, [clipParam, oauthSuccess]);
+
+  const fetchQueue = async () => {
+    try {
+      setQueueLoading(true);
+      const data = await getPublishQueue();
+      setQueue(data || []);
+    } catch (err: any) {
+      console.error('Error fetching publish queue:', err);
+    } finally {
+      setQueueLoading(false);
+    }
+  };
+
+  const handleCancelPublish = async (clipId: string) => {
+    try {
+      setActionLoading(prev => ({ ...prev, [clipId]: 'cancel' }));
+      setError('');
+      setMsg('');
+      const res = await cancelPublish(clipId);
+      setMsg(`✅ ${res.message || 'Publication cancelled successfully.'}`);
+      setQueue(prev => prev.map(item => item.id === clipId ? { ...item, publish_status: res.status || 'cancelled', publish_stage: 'cancelled' } : item));
+      await fetchQueue();
+    } catch (err: any) {
+      setError(err.message || 'Failed to cancel publication.');
+    } finally {
+      setActionLoading(prev => ({ ...prev, [clipId]: null }));
+    }
+  };
+
+  const handleRetryPublish = async (clipId: string, force: boolean = false) => {
+    try {
+      setActionLoading(prev => ({ ...prev, [clipId]: 'retry' }));
+      setError('');
+      setMsg('');
+      const res = await retryPublish(clipId, force);
+      setMsg(`🚀 ${res.message || 'Retry publication queued successfully.'}`);
+      setQueue(prev => prev.map(item => item.id === clipId ? { ...item, publish_status: 'queued', publish_stage: 'queued', publish_error: null } : item));
+      await fetchQueue();
+    } catch (err: any) {
+      setError(err.message || 'Failed to retry publication.');
+    } finally {
+      setActionLoading(prev => ({ ...prev, [clipId]: null }));
+    }
+  };
+
+  // Auto-poll queue every 4 seconds if any active publishing job exists
+  useEffect(() => {
+    const hasActive = queue.some(q => 
+      ['queued', 'uploading', 'finalizing', 'publishing', 'cancelling'].includes(q.publish_status)
+    );
+    if (!hasActive) return;
+
+    const interval = setInterval(() => {
+      getPublishQueue().then(data => {
+        if (data) setQueue(data);
+      }).catch(() => {});
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [queue]);
 
   useEffect(() => {
     if (authInfo?.authenticated) {
@@ -184,26 +300,189 @@ function PublishPageContent() {
     }
   }, [authInfo]);
 
-  const handleSelectClip = (clipId: string) => {
-    const found = clips.find(c => c.id === clipId);
-    if (found) {
-      setSelectedClip(found);
-      setThumbSrc(thumbnailUrl(found.id));
+  const handleDestinationChange = (destId: string) => {
+    setSelectedDestinationId(destId);
+    if (selectedClip) {
+      setMetadataDirty(true);
+    }
+    if (typeof window !== 'undefined') {
+      if (destId) {
+        localStorage.setItem('last_publish_channel_id', destId);
+      } else {
+        localStorage.removeItem('last_publish_channel_id');
+      }
+    }
+
+    // Stale selection check: if currently selected clip belongs to a different destination channel,
+    // clear it so it cannot remain selected when no longer eligible.
+    let activeClip = selectedClip;
+    if (selectedClip && selectedClip.publish_destination_id && destId && selectedClip.publish_destination_id !== destId) {
+      activeClip = null;
+      setSelectedClip(null);
+      setThumbSrc('');
       setForm({
-        title: found.title || '',
-        description: found.description || '',
-        privacy: found.privacy || 'public',
+        title: '',
+        description: '',
+        privacy: 'public',
         scheduleDate: '',
-        madeForKids: found.made_for_kids || false,
-        ageRestricted: found.age_restricted || false,
-        tags: found.tags || '',
-        category: found.category || '22',
-        license: found.license || 'youtube'
+        madeForKids: false,
+        ageRestricted: false,
+        tags: '',
+        category: '22',
+        license: 'youtube'
       });
-      setActiveSubScreen('main');
-      setMsg('');
-      setError('');
-      router.push(`/publish?clip=${clipId}`);
+    }
+
+    const clipPart = activeClip ? `clip=${activeClip.id}` : '';
+    const destPart = destId ? `channel=${destId}` : '';
+    const query = [clipPart, destPart].filter(Boolean).join('&');
+    router.push(query ? `/publish?${query}` : '/publish');
+  };
+
+  const handleSelectClip = async (clipId: string) => {
+    if (!clipId) {
+      setSelectedClip(null);
+      setThumbSrc('');
+      setForm({
+        title: '',
+        description: '',
+        privacy: 'public',
+        scheduleDate: '',
+        madeForKids: false,
+        ageRestricted: false,
+        tags: '',
+        category: '22',
+        license: 'youtube'
+      });
+      setMetadataDirty(false);
+      router.push('/publish');
+      return;
+    }
+
+    const found = clips.find(c => c.id === clipId);
+    setSelectedClip(found || { id: clipId, title: 'Selected Clip' });
+    setThumbSrc(thumbnailUrl(clipId));
+    setActiveSubScreen('main');
+    setMsg('');
+    setError('');
+
+    // Try fetching authoritative persisted metadata from backend
+    try {
+      const meta = await getClipPublishMetadata(clipId);
+      if (meta) {
+        setForm({
+          title: meta.title || '',
+          description: meta.description || '',
+          privacy: meta.privacy || 'public',
+          scheduleDate: meta.scheduled_at ? new Date(meta.scheduled_at).toISOString().slice(0, 16) : '',
+          madeForKids: meta.made_for_kids || false,
+          ageRestricted: meta.age_restricted || false,
+          tags: Array.isArray(meta.tags) ? meta.tags.join(', ') : (meta.tags || ''),
+          category: meta.category || '22',
+          license: meta.license || 'youtube'
+        });
+
+        if (meta.publish_destination_id) {
+          setSelectedDestinationId(meta.publish_destination_id);
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('last_publish_channel_id', meta.publish_destination_id);
+          }
+        }
+      }
+    } catch {
+      // Fallback to local clip attributes if network or offline
+      if (found) {
+        setForm({
+          title: found.title || '',
+          description: found.description || '',
+          privacy: found.privacy || 'public',
+          scheduleDate: found.scheduled_at ? new Date(found.scheduled_at).toISOString().slice(0, 16) : '',
+          madeForKids: found.made_for_kids || false,
+          ageRestricted: found.age_restricted || false,
+          tags: found.tags || '',
+          category: found.category || '22',
+          license: found.license || 'youtube'
+        });
+        if (found.publish_destination_id) {
+          setSelectedDestinationId(found.publish_destination_id);
+        }
+      }
+    }
+
+    setMetadataDirty(false);
+    const destId = found?.publish_destination_id || '';
+    const query = [`clip=${clipId}`, destId ? `channel=${destId}` : ''].filter(Boolean).join('&');
+    router.push(`/publish?${query}`);
+  };
+
+  const handleSaveMetadata = async () => {
+    if (!selectedClip) return;
+    const cleanTitle = form.title.trim();
+    if (!cleanTitle) {
+      setError('Title cannot be empty.');
+      return;
+    }
+    if (cleanTitle.length > 100) {
+      setError('Title cannot exceed 100 characters.');
+      return;
+    }
+    if (form.description.length > 5000) {
+      setError('Description cannot exceed 5000 characters.');
+      return;
+    }
+
+    setIsSavingMetadata(true);
+    setError('');
+    setMsg('');
+
+    try {
+      const res = await updateClipPublishMetadata(selectedClip.id, {
+        title: cleanTitle,
+        description: form.description,
+        tags: form.tags,
+        category: form.category,
+        license: form.license,
+        privacy: form.privacy,
+        made_for_kids: form.madeForKids,
+        age_restricted: form.ageRestricted,
+        publish_destination_id: selectedDestinationId || null,
+      });
+
+      // Update UI only after persistence succeeds
+      const savedMeta = res.metadata;
+      setSelectedClip((prev: any) => prev ? {
+        ...prev,
+        title: savedMeta.title,
+        description: savedMeta.description,
+        tags: savedMeta.tags.join(', '),
+        category: savedMeta.category,
+        license: savedMeta.license,
+        privacy: savedMeta.privacy,
+        made_for_kids: savedMeta.made_for_kids,
+        age_restricted: savedMeta.age_restricted,
+        publish_destination_id: savedMeta.publish_destination_id,
+      } : prev);
+
+      // Update clips list item
+      setClips((prevClips: any[]) => prevClips.map((c: any) =>
+        c.id === selectedClip.id
+          ? { ...c, title: savedMeta.title, description: savedMeta.description, tags: savedMeta.tags.join(', ') }
+          : c
+      ));
+
+      // Update queue item title if it exists in queue
+      setQueue((prevQueue: PublishQueueItem[]) => prevQueue.map(q =>
+        q.id === selectedClip.id
+          ? { ...q, title: savedMeta.title }
+          : q
+      ));
+
+      setMsg('💾 Clip metadata saved successfully!');
+      setMetadataDirty(false);
+    } catch (err: any) {
+      setError(err.message || 'Failed to save clip metadata.');
+    } finally {
+      setIsSavingMetadata(false);
     }
   };
 
@@ -216,6 +495,7 @@ function PublishPageContent() {
       if (form.scheduleDate) {
         await schedulePublish({
           clip_id: selectedClip.id,
+          destination_channel_id: selectedDestinationId || undefined,
           scheduled_at: new Date(form.scheduleDate).toISOString(),
           title: form.title,
           description: form.description,
@@ -226,10 +506,11 @@ function PublishPageContent() {
           category: form.category,
           license: form.license
         });
-        setMsg(`≡ƒôà Scheduled for ${new Date(form.scheduleDate).toLocaleString()}`);
+        setMsg(`📅 Scheduled for ${new Date(form.scheduleDate).toLocaleString()}`);
       } else {
         const res = await publishNow({
           clip_id: selectedClip.id,
+          destination_channel_id: selectedDestinationId || undefined,
           title: form.title,
           description: form.description,
           privacy: form.privacy,
@@ -239,9 +520,9 @@ function PublishPageContent() {
           category: form.category,
           license: form.license
         });
-        setMsg(`≡ƒÜÇ Upload Successful! Video ID: ${res.video_id}`);
+        setMsg(`🚀 Upload Successful! Video ID: ${res.video_id}`);
       }
-      getPublishQueue().then(setQueue).catch(() => {});
+      fetchQueue();
     } catch (e: any) {
       setError(e.message || 'Publish operations failed');
     }
@@ -369,29 +650,73 @@ function PublishPageContent() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr 340px', gap: 28, alignItems: 'start' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 360px) minmax(360px, 460px) minmax(320px, 380px)', gap: 28, alignItems: 'start' }}>
         
         {/* LEFT COLUMN: Selector and stats */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div className="glass" style={{ padding: 20 }}>
             <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
-              ≡ƒÄ¼ Choose Clip
+              🎬 Choose Clip
             </h3>
             
             <div style={{ marginBottom: 16 }}>
-              <select 
-                className="input-field" 
-                value={selectedClip?.id || ''} 
-                onChange={e => handleSelectClip(e.target.value)}
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                Select Clip
+              </label>
+              <VisualClipPicker
+                clips={clips}
+                selectedClipId={selectedClip?.id || null}
+                onSelectClip={handleSelectClip}
+                selectedDestinationId={selectedDestinationId}
+              />
+            </div>
+
+            {/* Destination Channel Selector */}
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                🎯 Publishing Destination Channel
+              </label>
+              <select
+                className="input-field"
+                value={selectedDestinationId}
+                onChange={e => handleDestinationChange(e.target.value)}
                 style={{ fontSize: 13, padding: '10px 12px' }}
               >
-                <option value="" disabled>-- Select generated clip --</option>
-                {clips.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.title} ({(c.score || 0).toFixed(1)} Γÿà)
+                <option value="">None (Select at publish time)</option>
+                {destinations.map(d => (
+                  <option key={d.id} value={d.id} disabled={d.is_authorized === false}>
+                    {d.channel_name} ({d.youtube_channel_id})
+                    {d.is_default_destination ? ' (Default)' : ''}
+                    {d.is_authorized === false ? ' (Needs Reauthorization)' : ''}
                   </option>
                 ))}
               </select>
+              {selectedDestinationId ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+                  {destinations.find(d => d.id === selectedDestinationId)?.thumbnail_url && (
+                    <img 
+                      src={destinations.find(d => d.id === selectedDestinationId)?.thumbnail_url} 
+                      alt="avatar" 
+                      style={{ width: 16, height: 16, borderRadius: '50%', objectFit: 'cover' }} 
+                    />
+                  )}
+                  <span>Target: <strong style={{ color: 'var(--accent)' }}>
+                    {destinations.find(d => d.id === selectedDestinationId)?.channel_name || selectedDestinationId}
+                  </strong></span>
+                  <span style={{ color: 'var(--success)' }}>● Authorized</span>
+                </div>
+              ) : (
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                  ℹ️ Clips published without an assigned destination will remain in draft/unassigned state.{' '}
+                  <a href="/youtube-channels" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>Manage channels</a>
+                </div>
+              )}
+              {destinations.length === 0 && (
+                <div style={{ fontSize: 11, color: '#f59e0b', marginTop: 6 }}>
+                  ⚠️ No authorized YouTube channels connected.{' '}
+                  <a href="/youtube-channels" style={{ color: '#f59e0b', textDecoration: 'underline', fontWeight: 600 }}>Connect channel</a>
+                </div>
+              )}
             </div>
 
             {selectedClip && (
@@ -455,23 +780,48 @@ function PublishPageContent() {
                         <span style={{ fontSize: 16, fontWeight: 700 }}>Add details</span>
                       </div>
                       
-                      <button 
-                        onClick={handleActionSubmit}
-                        disabled={publishing || !form.title.trim() || !!(authInfo && !authInfo.authenticated)}
-                        style={{
-                          background: publishing || !form.title.trim() ? '#333' : '#3ea6ff',
-                          color: publishing || !form.title.trim() ? '#777' : '#000',
-                          border: 'none',
-                          borderRadius: 18,
-                          padding: '6px 14px',
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: publishing || !form.title.trim() ? 'not-allowed' : 'pointer',
-                          transition: 'all 0.2s'
-                        }}
-                      >
-                        {publishing ? '...' : (form.scheduleDate ? 'Schedule' : 'UPLOAD')}
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <button
+                          onClick={handleSaveMetadata}
+                          disabled={isSavingMetadata || !selectedClip || !form.title.trim()}
+                          data-testid="btn-save-metadata"
+                          style={{
+                            background: metadataDirty ? 'rgba(59, 130, 246, 0.2)' : 'rgba(255, 255, 255, 0.08)',
+                            color: metadataDirty ? '#60a5fa' : '#bbb',
+                            border: metadataDirty ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid #444',
+                            borderRadius: 18,
+                            padding: '6px 12px',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: isSavingMetadata || !selectedClip || !form.title.trim() ? 'not-allowed' : 'pointer',
+                            transition: 'all 0.2s',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4
+                          }}
+                          title="Save metadata draft to database without publishing"
+                        >
+                          {isSavingMetadata ? '⏳ Saving...' : (metadataDirty ? '💾 Save Draft •' : '✓ Saved')}
+                        </button>
+
+                        <button 
+                          onClick={handleActionSubmit}
+                          disabled={publishing || !form.title.trim() || !!(authInfo && !authInfo.authenticated)}
+                          style={{
+                            background: publishing || !form.title.trim() ? '#333' : '#3ea6ff',
+                            color: publishing || !form.title.trim() ? '#777' : '#000',
+                            border: 'none',
+                            borderRadius: 18,
+                            padding: '6px 14px',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: publishing || !form.title.trim() ? 'not-allowed' : 'pointer',
+                            transition: 'all 0.2s'
+                          }}
+                        >
+                          {publishing ? '...' : (form.scheduleDate ? 'Schedule' : 'UPLOAD')}
+                        </button>
+                      </div>
                     </div>
 
                     {/* Content Area */}
@@ -483,7 +833,10 @@ function PublishPageContent() {
                         <div style={{ flex: 1, position: 'relative' }}>
                           <textarea
                             value={form.title}
-                            onChange={e => setForm(f => ({ ...f, title: e.target.value.slice(0, 100) }))}
+                            onChange={e => {
+                              setForm(f => ({ ...f, title: e.target.value.slice(0, 100) }));
+                              setMetadataDirty(true);
+                            }}
                             placeholder="Title your Short (e.g. #Shorts)"
                             maxLength={100}
                             style={{
@@ -575,10 +928,12 @@ function PublishPageContent() {
                         </div>
                         <div>
                           <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>
-                            {channelInfo?.title || 'Creator Channel'}
+                            {destinations.find(d => d.id === selectedDestinationId)?.channel_name || channelInfo?.title || 'Creator Channel'}
                           </div>
                           <div style={{ fontSize: 11, color: '#aaa', marginTop: 2 }}>
-                            {channelInfo ? `${(channelInfo.subscribers).toLocaleString()} subscribers` : 'Connecting channel...'}
+                            {destinations.find(d => d.id === selectedDestinationId)
+                              ? 'Publishing Target Destination'
+                              : (channelInfo ? `${(channelInfo.subscribers).toLocaleString()} subscribers` : 'Connecting channel...')}
                           </div>
                         </div>
                       </div>
@@ -748,7 +1103,10 @@ function PublishPageContent() {
                     <div style={{ flex: 1, padding: 16, position: 'relative' }}>
                       <textarea
                         value={form.description}
-                        onChange={e => setForm(f => ({ ...f, description: e.target.value.slice(0, 5000) }))}
+                        onChange={e => {
+                          setForm(f => ({ ...f, description: e.target.value.slice(0, 5000) }));
+                          setMetadataDirty(true);
+                        }}
                         placeholder="Describe your short video here..."
                         maxLength={5000}
                         style={{
@@ -795,7 +1153,10 @@ function PublishPageContent() {
                           name="privacy" 
                           value="public"
                           checked={form.privacy === 'public'}
-                          onChange={() => setForm(f => ({ ...f, privacy: 'public' }))}
+                          onChange={() => {
+                            setForm(f => ({ ...f, privacy: 'public' }));
+                            setMetadataDirty(true);
+                          }}
                           style={{ marginTop: 4 }}
                         />
                         <div>
@@ -811,7 +1172,10 @@ function PublishPageContent() {
                           name="privacy" 
                           value="unlisted"
                           checked={form.privacy === 'unlisted'}
-                          onChange={() => setForm(f => ({ ...f, privacy: 'unlisted' }))}
+                          onChange={() => {
+                            setForm(f => ({ ...f, privacy: 'unlisted' }));
+                            setMetadataDirty(true);
+                          }}
                           style={{ marginTop: 4 }}
                         />
                         <div>
@@ -827,7 +1191,10 @@ function PublishPageContent() {
                           name="privacy" 
                           value="private"
                           checked={form.privacy === 'private'}
-                          onChange={() => setForm(f => ({ ...f, privacy: 'private' }))}
+                          onChange={() => {
+                            setForm(f => ({ ...f, privacy: 'private' }));
+                            setMetadataDirty(true);
+                          }}
                           style={{ marginTop: 4 }}
                         />
                         <div>
@@ -849,7 +1216,10 @@ function PublishPageContent() {
                         <input 
                           type="datetime-local" 
                           value={form.scheduleDate}
-                          onChange={e => setForm(f => ({ ...f, scheduleDate: e.target.value }))}
+                          onChange={e => {
+                            setForm(f => ({ ...f, scheduleDate: e.target.value }));
+                            setMetadataDirty(true);
+                          }}
                           style={{
                             width: '100%',
                             background: '#1c1c1c',
@@ -870,6 +1240,7 @@ function PublishPageContent() {
                               const d = new Date(Date.now() + 3600000);
                               d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
                               setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                              setMetadataDirty(true);
                             }}
                             style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
                           >
@@ -883,6 +1254,7 @@ function PublishPageContent() {
                               d.setHours(9, 0, 0, 0);
                               d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
                               setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                              setMetadataDirty(true);
                             }}
                             style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
                           >
@@ -896,6 +1268,7 @@ function PublishPageContent() {
                               d.setHours(18, 0, 0, 0);
                               d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
                               setForm(f => ({ ...f, scheduleDate: d.toISOString().slice(0, 16) }));
+                              setMetadataDirty(true);
                             }}
                             style={{ padding: '4px 8px', borderRadius: 6, background: '#262626', border: '1px solid #404040', color: '#ccc', fontSize: 11, cursor: 'pointer' }}
                           >
@@ -905,7 +1278,10 @@ function PublishPageContent() {
 
                         {form.scheduleDate && (
                           <button
-                            onClick={() => setForm(f => ({ ...f, scheduleDate: '' }))}
+                            onClick={() => {
+                              setForm(f => ({ ...f, scheduleDate: '' }));
+                              setMetadataDirty(true);
+                            }}
                             style={{
                               marginTop: 10,
                               background: 'none',
@@ -953,7 +1329,10 @@ function PublishPageContent() {
                               type="radio" 
                               name="madeForKids" 
                               checked={form.madeForKids === true}
-                              onChange={() => setForm(f => ({ ...f, madeForKids: true }))}
+                              onChange={() => {
+                                setForm(f => ({ ...f, madeForKids: true }));
+                                setMetadataDirty(true);
+                              }}
                             />
                             <span style={{ fontSize: 13 }}>Yes, it's made for kids.</span>
                           </label>
@@ -963,7 +1342,10 @@ function PublishPageContent() {
                               type="radio" 
                               name="madeForKids" 
                               checked={form.madeForKids === false}
-                              onChange={() => setForm(f => ({ ...f, madeForKids: false }))}
+                              onChange={() => {
+                                setForm(f => ({ ...f, madeForKids: false }));
+                                setMetadataDirty(true);
+                              }}
                             />
                             <span style={{ fontSize: 13 }}>No, it's not made for kids.</span>
                           </label>
@@ -985,7 +1367,10 @@ function PublishPageContent() {
                               type="radio" 
                               name="ageRestricted" 
                               checked={form.ageRestricted === true}
-                              onChange={() => setForm(f => ({ ...f, ageRestricted: true }))}
+                              onChange={() => {
+                                setForm(f => ({ ...f, ageRestricted: true }));
+                                setMetadataDirty(true);
+                              }}
                             />
                             <span style={{ fontSize: 13 }}>Yes, restrict my video to viewers over 18</span>
                           </label>
@@ -995,7 +1380,10 @@ function PublishPageContent() {
                               type="radio" 
                               name="ageRestricted" 
                               checked={form.ageRestricted === false}
-                              onChange={() => setForm(f => ({ ...f, ageRestricted: false }))}
+                              onChange={() => {
+                                setForm(f => ({ ...f, ageRestricted: false }));
+                                setMetadataDirty(true);
+                              }}
                             />
                             <span style={{ fontSize: 13 }}>No, don't restrict my video to viewers over 18</span>
                           </label>
@@ -1029,7 +1417,10 @@ function PublishPageContent() {
                         </label>
                         <select
                           value={form.category}
-                          onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
+                          onChange={e => {
+                            setForm(f => ({ ...f, category: e.target.value }));
+                            setMetadataDirty(true);
+                          }}
                           style={{
                             width: '100%',
                             background: '#1c1c1c',
@@ -1060,7 +1451,10 @@ function PublishPageContent() {
                         </label>
                         <select
                           value={form.license}
-                          onChange={e => setForm(f => ({ ...f, license: e.target.value }))}
+                          onChange={e => {
+                            setForm(f => ({ ...f, license: e.target.value }));
+                            setMetadataDirty(true);
+                          }}
                           style={{
                             width: '100%',
                             background: '#1c1c1c',
@@ -1087,7 +1481,10 @@ function PublishPageContent() {
                         </p>
                         <textarea
                           value={form.tags}
-                          onChange={e => setForm(f => ({ ...f, tags: e.target.value }))}
+                          onChange={e => {
+                            setForm(f => ({ ...f, tags: e.target.value }));
+                            setMetadataDirty(true);
+                          }}
                           placeholder="gaming, shorts, funny"
                           style={{
                             width: '100%',
@@ -1151,46 +1548,330 @@ function PublishPageContent() {
         {/* RIGHT COLUMN: Queue status and lists */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           
-          <div className="glass" style={{ padding: 20 }}>
-            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-              ≡ƒôï Publishing Queue
-            </h3>
+          <div className="glass" style={{ padding: 20, minWidth: 320 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <h3 style={{ fontSize: 15, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                📋 Publishing Queue
+                {queue.length > 0 && (
+                  <span style={{ fontSize: 11, background: 'rgba(255,255,255,0.08)', padding: '2px 8px', borderRadius: 12, color: 'var(--text-secondary)' }}>
+                    {queue.length}
+                  </span>
+                )}
+              </h3>
+              <button
+                onClick={fetchQueue}
+                disabled={queueLoading}
+                data-testid="btn-refresh-queue"
+                style={{
+                  background: 'transparent',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  color: 'var(--text-secondary)',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: queueLoading ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <span style={{ display: 'inline-block', transform: queueLoading ? 'rotate(180deg)' : 'none', transition: 'transform 0.4s ease' }}>🔄</span>
+                Refresh
+              </button>
+            </div>
             
             {queue.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: 32, marginBottom: 8 }}>≡ƒôª</div>
+              <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: 32, marginBottom: 8 }}>📦</div>
                 <div style={{ fontSize: 12 }}>Queue empty. Broadcasts will display here.</div>
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {queue.map(q => (
-                  <div key={q.id} style={{ padding: 12, borderRadius: 10, background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border)', fontSize: 12 }}>
-                    <div style={{ fontWeight: 600, marginBottom: 6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--text-primary)' }}>
-                      {q.title}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: 'calc(100vh - 240px)', overflowY: 'auto', paddingRight: 4 }}>
+                {queue.map(q => {
+                  const matchingClip = clips.find(c => c.id === q.id);
+                  const destinationChannel = destinations.find(d => d.id === q.publish_destination_id);
+                  const canCancel = ['queued', 'scheduled', 'draft', 'uploading', 'finalizing', 'publishing'].includes(q.publish_status);
+                  const canRetry = ['failed', 'cancelled', 'manual_review'].includes(q.publish_status);
+                  const isUploading = ['uploading', 'finalizing', 'publishing'].includes(q.publish_status);
+                  const isManualReview = q.publish_status === 'manual_review';
+
+                  // Badge styling logic
+                  let badgeClass = 'badge-warning';
+                  let badgeIcon = '⏱';
+                  let badgeText = q.publish_status;
+
+                  if (q.publish_status === 'published') {
+                    badgeClass = 'badge-success';
+                    badgeIcon = '✓';
+                    badgeText = 'published';
+                  } else if (q.publish_status === 'failed') {
+                    badgeClass = 'badge-danger';
+                    badgeIcon = '⚠';
+                    badgeText = 'failed';
+                  } else if (q.publish_status === 'cancelled') {
+                    badgeClass = '';
+                    badgeIcon = '✕';
+                    badgeText = 'cancelled';
+                  } else if (q.publish_status === 'cancelling') {
+                    badgeClass = 'badge-warning';
+                    badgeIcon = '⏳';
+                    badgeText = 'cancelling...';
+                  } else if (q.publish_status === 'manual_review') {
+                    badgeClass = 'badge-warning';
+                    badgeIcon = '🔍';
+                    badgeText = 'manual review';
+                  } else if (isUploading) {
+                    badgeClass = '';
+                    badgeIcon = '⚡';
+                    badgeText = q.publish_stage ? `${q.publish_stage} (${q.publish_progress || 0}%)` : `uploading (${q.publish_progress || 0}%)`;
+                  } else if (q.publish_status === 'scheduled') {
+                    badgeClass = '';
+                    badgeIcon = '📅';
+                    badgeText = 'scheduled';
+                  }
+
+                  return (
+                    <div 
+                      key={q.id} 
+                      data-testid={`publish-queue-item-${q.id}`}
+                      style={{ 
+                        padding: 12, 
+                        borderRadius: 10, 
+                        background: 'rgba(255,255,255,0.02)', 
+                        border: '1px solid var(--border)', 
+                        fontSize: 12,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                        transition: 'border-color 0.2s ease'
+                      }}
+                    >
+                      {/* Top Row: Square Thumbnail + Details + Badge */}
+                      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                        {/* 1:1 Square Thumbnail (56x56 px) */}
+                        <SquareClipThumbnail
+                          clipId={q.id}
+                          alt={q.title || 'Published Short'}
+                          size={56}
+                          youtubeShortId={q.youtube_short_id}
+                        />
+
+                        {/* Text Metadata */}
+                        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                            <div 
+                              style={{ 
+                                fontWeight: 600, 
+                                color: 'var(--text-primary)', 
+                                overflow: 'hidden', 
+                                textOverflow: 'ellipsis', 
+                                whiteSpace: 'nowrap', 
+                                maxWidth: 170,
+                                fontSize: 13,
+                              }} 
+                              title={q.title || 'Untitled Short'}
+                            >
+                              {q.title || 'Untitled Short'}
+                            </div>
+                            <span 
+                              className={`badge ${badgeClass}`} 
+                              style={{ 
+                                fontSize: 9, 
+                                textTransform: 'uppercase', 
+                                letterSpacing: '0.04em',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                whiteSpace: 'nowrap',
+                                padding: '2px 6px',
+                                flexShrink: 0
+                              }}
+                            >
+                              <span>{badgeIcon}</span>
+                              <span>{badgeText}</span>
+                            </span>
+                          </div>
+
+                          {/* Source Video Title */}
+                          <div 
+                            style={{ 
+                              fontSize: 11, 
+                              color: 'var(--text-muted)', 
+                              overflow: 'hidden', 
+                              textOverflow: 'ellipsis', 
+                              whiteSpace: 'nowrap' 
+                            }}
+                            title={matchingClip?.source_title ? `Source: ${matchingClip.source_title}` : 'Source video'}
+                          >
+                            Source: {matchingClip?.source_title || 'Original Video'}
+                          </div>
+
+                          {/* Channel & Timestamp Info */}
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+                            {q.privacy && (
+                              <span style={{ padding: '1px 5px', borderRadius: 3, background: 'rgba(255,255,255,0.06)', color: 'var(--text-secondary)' }}>
+                                {q.privacy}
+                              </span>
+                            )}
+                            {destinationChannel && (
+                              <span style={{ color: 'var(--accent)', fontWeight: 500 }} title={`Target: ${destinationChannel.channel_name}`}>
+                                📺 {destinationChannel.channel_name}
+                              </span>
+                            )}
+                            {q.publish_attempt && q.publish_attempt > 1 ? (
+                              <span style={{ color: '#f59e0b' }}>
+                                Attempt #{q.publish_attempt}
+                              </span>
+                            ) : null}
+                            <span>
+                              {q.publish_status === 'published'
+                                ? (q.published_at ? new Date(q.published_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '')
+                                : (q.scheduled_at ? new Date(q.scheduled_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : (
+                                  q.publish_started_at ? new Date(q.publish_started_at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : ''
+                                ))
+                              }
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* In-flight progress bar */}
+                      {isUploading && (
+                        <div style={{ marginTop: 2, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ height: 4, width: '100%', background: 'rgba(255,255,255,0.08)', borderRadius: 2, overflow: 'hidden' }}>
+                            <div 
+                              style={{ 
+                                height: '100%', 
+                                width: `${Math.max(q.publish_progress || 0, 5)}%`, 
+                                background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', 
+                                transition: 'width 0.3s ease' 
+                              }} 
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Error details box */}
+                      {q.publish_error && (
+                        <div style={{ 
+                          padding: '6px 10px', 
+                          borderRadius: 6, 
+                          background: 'rgba(239, 68, 68, 0.08)', 
+                          border: '1px solid rgba(239, 68, 68, 0.2)', 
+                          color: '#fca5a5', 
+                          fontSize: 11, 
+                          lineHeight: 1.35,
+                          wordBreak: 'break-word' 
+                        }}>
+                          <div style={{ fontWeight: 600, fontSize: 10, textTransform: 'uppercase', marginBottom: 2, color: '#ef4444' }}>
+                            Error Details
+                          </div>
+                          {q.publish_error}
+                        </div>
+                      )}
+
+                      {/* Interactive Controls Row */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                          {canCancel && (
+                            <button
+                              onClick={() => handleCancelPublish(q.id)}
+                              disabled={actionLoading[q.id] === 'cancel'}
+                              data-testid={`btn-cancel-publish-${q.id}`}
+                              style={{
+                                background: 'rgba(239, 68, 68, 0.1)',
+                                border: '1px solid rgba(239, 68, 68, 0.3)',
+                                color: '#ef4444',
+                                borderRadius: 6,
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                cursor: actionLoading[q.id] === 'cancel' ? 'not-allowed' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              {actionLoading[q.id] === 'cancel' ? '⏳ Cancelling...' : '✕ Cancel'}
+                            </button>
+                          )}
+
+                          {canRetry && (
+                            <button
+                              onClick={() => handleRetryPublish(q.id, isManualReview)}
+                              disabled={actionLoading[q.id] === 'retry'}
+                              data-testid={isManualReview ? `btn-force-retry-${q.id}` : `btn-retry-publish-${q.id}`}
+                              title={isManualReview ? 'Force retry after checking YouTube remote state' : 'Retry publication'}
+                              style={{
+                                background: isManualReview ? 'rgba(249, 115, 22, 0.15)' : 'rgba(59, 130, 246, 0.15)',
+                                border: isManualReview ? '1px solid rgba(249, 115, 22, 0.4)' : '1px solid rgba(59, 130, 246, 0.4)',
+                                color: isManualReview ? '#f97316' : '#60a5fa',
+                                borderRadius: 6,
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                cursor: actionLoading[q.id] === 'retry' ? 'not-allowed' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              {actionLoading[q.id] === 'retry' ? '⏳ Queuing...' : (isManualReview ? '⚠️ Force Retry' : '🔄 Retry')}
+                            </button>
+                          )}
+
+                          {['queued', 'draft', 'failed', 'cancelled', 'manual_review'].includes(q.publish_status) && (
+                            <button
+                              onClick={() => handleSelectClip(q.id)}
+                              data-testid={`btn-edit-metadata-${q.id}`}
+                              title="Edit clip metadata in editor"
+                              style={{
+                                background: 'rgba(255, 255, 255, 0.06)',
+                                border: '1px solid rgba(255, 255, 255, 0.15)',
+                                color: 'var(--text-secondary)',
+                                borderRadius: 6,
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              ✏️ Edit
+                            </button>
+                          )}
+                        </div>
+
+                        {q.youtube_short_id && (
+                          <a 
+                            href={q.youtube_url || `https://youtube.com/shorts/${q.youtube_short_id}`} 
+                            target="_blank" 
+                            rel="noopener noreferrer" 
+                            data-testid={`link-youtube-${q.id}`}
+                            style={{ 
+                              color: 'var(--accent)', 
+                              textDecoration: 'none', 
+                              fontSize: 11, 
+                              fontWeight: 600,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4
+                            }}
+                          >
+                            🔗 View Short
+                          </a>
+                        )}
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className={`badge ${q.publish_status === 'published' ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: 10 }}>
-                        {q.publish_status}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>
-                        {q.publish_status === 'published'
-                          ? (q.published_at ? new Date(q.published_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '')
-                          : (q.scheduled_at ? new Date(q.scheduled_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '')
-                        }
-                      </span>
-                    </div>
-                    {q.youtube_short_id && (
-                      <a 
-                        href={`https://youtube.com/shorts/${q.youtube_short_id}`} 
-                        target="_blank" 
-                        rel="noopener noreferrer" 
-                        style={{ display: 'block', marginTop: 8, color: 'var(--accent)', textDecoration: 'none', fontSize: 10, fontWeight: 600 }}
-                      >
-                        ≡ƒöù View Short on YouTube
-                      </a>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

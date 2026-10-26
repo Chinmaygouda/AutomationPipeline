@@ -29,8 +29,8 @@ def extract_audio_task(self, result: dict):
     logger.info(f"Extracting audio for video {video_id} (job: {job_id})")
     update_job_sync(job_id, "extracting_audio", 20, "Extracting audio from video...")
     
-    storage_key_video = f"videos/{video_id}/source.mp4"
-    storage_key_audio = f"videos/{video_id}/extracted_audio.mp3"
+    storage_key_video = f"uploads/{video_id}/source.mp4"
+    storage_key_audio = f"uploads/{video_id}/extracted_audio.mp3"
     
     try:
         with managed_download_sync(storage_key=storage_key_video) as temp_video_path:
@@ -47,10 +47,13 @@ def extract_audio_task(self, result: dict):
                 cmd = [
                     "ffmpeg", "-y", "-i", str(temp_video_path),
                     "-vn", "-acodec", "libmp3lame", "-ac", "1", "-ar", "16000",
-                    "-q:a", "5",
+                    "-q:a", "5", "-f", "mp3",
                     str(temp_audio_path)
                 ]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode != 0:
+                    logger.error(f"FFmpeg failed with {proc.returncode}: {proc.stderr}")
+                    proc.check_returncode()
         
     except Exception as e:
         logger.error(f"Failed to extract audio for video {video_id}: {e}")

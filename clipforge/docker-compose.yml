@@ -32,14 +32,14 @@ services:
     image: clipforge-backend:latest
     container_name: clipforge_backend
     ports:
-      - "8000:8000"
-      - "8080:8080"
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./backend:/app/backend
       - ./uploads:/app/uploads
       - ./outputs:/app/outputs
       - ./tmp:/tmp
-      - ./youtube_token.json:/app/youtube_token.json
+      - ./tokens:/app/tokens
       - ./Gemini_Generated_Image_2rh1j72rh1j72rh1.png:/app/Gemini_Generated_Image_2rh1j72rh1j72rh1.png
     env_file:
       - .env
@@ -49,9 +49,9 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
-      - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - DATABASE_URL=postgresql+asyncpg://clipforge_user:clipforge_password@postgres:5432/clipforge
       - SYNC_DATABASE_URL=postgresql+psycopg2://clipforge_user:clipforge_password@postgres:5432/clipforge
+      - STORAGE_IDENTITY_SECRET=${STORAGE_IDENTITY_SECRET}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -70,6 +70,7 @@ services:
       - ./uploads:/app/uploads
       - ./outputs:/app/outputs
       - ./tmp:/tmp
+      - ./tokens:/app/tokens
       - ./Gemini_Generated_Image_2rh1j72rh1j72rh1.png:/app/Gemini_Generated_Image_2rh1j72rh1j72rh1.png
     env_file:
       - .env
@@ -79,9 +80,9 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
-      - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - DATABASE_URL=postgresql+asyncpg://clipforge_user:clipforge_password@postgres:5432/clipforge
       - SYNC_DATABASE_URL=postgresql+psycopg2://clipforge_user:clipforge_password@postgres:5432/clipforge
+      - STORAGE_IDENTITY_SECRET=${STORAGE_IDENTITY_SECRET}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

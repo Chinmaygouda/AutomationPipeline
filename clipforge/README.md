@@ -1,13 +1,13 @@
 # ⚡ ClipForge — AI YouTube Automation Platform
 
-ClipForge is an industry-ready, self-hosted platform that automatically monitors YouTube channels, detects new uploads, clips them into highly engaging short-form videos (9:16) using local AI models, and publishes/schedules them directly to YouTube Shorts.
+ClipForge is an industry-ready, self-hosted platform that automatically monitors YouTube channels, detects new uploads, clips them into highly engaging short-form videos (9:16) using Cloud AI models, and publishes/schedules them directly to YouTube Shorts.
 
 ---
 
 ## ✨ Features
 
 - **Automated YouTube Channel Monitoring**: 24/7 scanning of added channels for new uploads.
-- **AI moment detection**: Local Whisper audio transcription combined with Ollama Qwen2.5:7b to detect high-retention viral moments.
+- **AI moment detection**: Local Whisper audio transcription combined with Cloud AI (OpenRouter, Groq, Nvidia NIM) to detect high-retention viral moments.
 - **Smart 9:16 Reframing**: Automated center crop with fallback letterbox to fit portrait format (1080x1920).
 - **Auto Transcription**: Word-level Whisper timestamps generated for content analysis and reframing logic.
 - **YouTube Shorts Publishing & Scheduling**: Directly upload your clips instantly or schedule them.
@@ -20,10 +20,10 @@ ClipForge is an industry-ready, self-hosted platform that automatically monitors
 
 ## 🏗️ Architecture
 
-- **Frontend**: Next.js 14+ (React 19, TypeScript, Vanilla CSS)
-- **Backend API**: Python FastAPI (Async, sqlite + aiosqlite, sqlalchemy)
+- **Frontend**: Next.js 14+ (React 18/19, TypeScript, Vanilla/Tailwind CSS)
+- **Backend API**: Python FastAPI (Async, PostgreSQL 15, SQLAlchemy, Alembic)
 - **Task Queue**: Celery + Redis
-- **AI / ML**: Local Whisper (base model) + local Ollama (Qwen2.5:7b / Qwen2.5-coder:3b)
+- **AI / ML**: Local Whisper (base model) + Cloud AI providers (OpenRouter, Groq Cloud Audio, Nvidia NIM)
 - **Video engine**: FFmpeg + OpenCV + yt-dlp
 
 ---
@@ -32,22 +32,20 @@ ClipForge is an industry-ready, self-hosted platform that automatically monitors
 
 ### Prerequisites
 Before starting, ensure you have:
-1. **Ollama** installed and running on your system.
+1. **Cloud AI API Key(s)** (OpenRouter, Groq, or Nvidia NIM) configured in your environment.
 2. **Docker & Docker Compose** installed (recommended for simplified execution).
-3. Alternatively, you can run services manually on Windows with **FFmpeg** and **Python 3.11** installed.
+3. Alternatively, you can run services manually on Windows with **FFmpeg** and **Python 3.11/3.12** installed.
 
 ---
 
-### Step 1: Set up AI Models (Ollama)
-Open a terminal and pull the required open-source models:
-```bash
-# Pull the orchestrator / planner model
-ollama pull qwen2.5:7b
+### Step 1: Set up Cloud AI API Keys
+ClipForge uses Cloud AI models for intelligent moment detection, hook planning, and auto-optimization:
+- **OpenRouter** (Recommended, supports free models): [openrouter.ai](https://openrouter.ai/)
+- **Groq Cloud** (Fast Whisper & LLM): [console.groq.com](https://console.groq.com/)
+- **Nvidia NIM**: [build.nvidia.com](https://build.nvidia.com/)
 
-# Pull the coding / JSON extraction model
-ollama pull qwen2.5-coder:3b
-```
-Ensure Ollama is running at `http://localhost:11434`.
+Configure your API key(s) in `.env` (e.g. `OPENROUTER_API_KEY=...` or `GROQ_API_KEY=...`).
+
 
 ---
 

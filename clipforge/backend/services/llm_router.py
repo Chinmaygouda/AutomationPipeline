@@ -1,9 +1,10 @@
 """
 Unified Dynamic LLM Router — dynamically discovers, ranks, and queries
-models across OpenRouter, Nvidia NIM, and local Ollama with automatic failover.
+models across OpenRouter and Nvidia NIM with automatic failover.
 """
 import time
 import httpx
+import asyncio
 import re
 import json
 from typing import Optional, List, Dict, Any
@@ -182,64 +183,124 @@ async def query_nvidia_nim(prompt: str) -> str:
         return res_json["choices"][0]["message"]["content"]
 
 
-async def query_local_ollama(prompt: str) -> str:
-    """Send generation request to local Ollama."""
-    url = f"{settings.OLLAMA_BASE_URL}/api/generate"
-    payload = {
-        "model": settings.OLLAMA_ORCHESTRATOR_MODEL,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"temperature": 0.3, "num_predict": 500}
-    }
+import redis
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        response = await client.post(url, json=payload)
-        response.raise_for_status()
-        result = response.json()
-        return result.get("response", "")
+# Redis client for shared state
+_redis_client = None
+try:
+    _redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+except Exception as e:
+    print(f"[LLM Router] Failed to initialize Redis client: {e}")
 
+def set_openrouter_cooldown():
+    """Set a 1-hour cooldown for paid OpenRouter models."""
+    if _redis_client:
+        try:
+            _redis_client.setex("openrouter:credits_exhausted", 3600, "1")
+            print("[LLM Router] Set global OpenRouter cooldown (402 Payment Required).")
+        except Exception as e:
+            print(f"[LLM Router] Failed to set OpenRouter cooldown: {e}")
+
+def is_openrouter_cooldown_active() -> bool:
+    """Check if the paid OpenRouter models are currently on cooldown."""
+    if _redis_client:
+        try:
+            return bool(_redis_client.get("openrouter:credits_exhausted"))
+        except Exception as e:
+            print(f"[LLM Router] Failed to check OpenRouter cooldown: {e}")
+    return False
 
 async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
     """
     Main orchestration entry point:
-    1. Try user-configured model first.
+    1. Try user-configured model first (if not skipped due to global cooldown).
     2. Try remaining ranked OpenRouter models (free first, then paid).
     3. Try Nvidia NIM (if key set).
     4. Raise RuntimeError with full per-provider diagnostics if all fail.
     """
     errors = []
-
+    
     # ── 1. OpenRouter ─────────────────────────────────────────────────────────
     if settings.OPENROUTER_API_KEY and settings.OPENROUTER_API_KEY.strip():
-        user_model = getattr(settings, "OPENROUTER_MODEL", None)
-        if user_model and user_model.strip():
-            try:
-                print(f"[LLM Router] Trying user-configured model: {user_model}")
-                return await query_openrouter(prompt, user_model)
-            except Exception as e:
-                print(f"[LLM Router] User model {user_model} failed: {e}. Trying fallback models...")
-                errors.append(f"User model ({user_model}): {e}")
-
+        # Pre-fetch ranked models to determine free/paid status
         ranked = await get_ranked_openrouter_models()
         free_models = [m for m in ranked if m.get("is_free")]
         paid_models = [m for m in ranked if not m.get("is_free")]
-        candidates = free_models[:3] + paid_models[:2]
+        
+        # Build map of models to quickly check if they are free
+        is_free_map = {m["id"]: m.get("is_free", False) for m in ranked}
+
+        # Determine if we have a global cooldown on PAID OpenRouter models
+        openrouter_out_of_credits = is_openrouter_cooldown_active()
+
+        user_model = getattr(settings, "OPENROUTER_MODEL", None)
+        if user_model and user_model.strip():
+            # Treat unknown user models as paid by default unless we know they are free
+            user_model_is_free = is_free_map.get(user_model, "free" in user_model.lower())
+            
+            if openrouter_out_of_credits and not user_model_is_free:
+                print(f"[LLM Router] Skipping user-configured paid model {user_model} due to global 402 cooldown.")
+            else:
+                try:
+                    print(f"[LLM Router] Trying user-configured model: {user_model}")
+                    return await query_openrouter(prompt, user_model)
+                except httpx.HTTPStatusError as e:
+                    errors.append(f"User model ({user_model}): {e}")
+                    if e.response.status_code == 402:
+                        print(f"[LLM Router] Detected 402 Payment Required for {user_model}.")
+                        set_openrouter_cooldown()
+                        openrouter_out_of_credits = True
+                    else:
+                        print(f"[LLM Router] User model {user_model} failed: {e}. Trying fallback models...")
+                except Exception as e:
+                    print(f"[LLM Router] User model {user_model} failed: {e}. Trying fallback models...")
+                    errors.append(f"User model ({user_model}): {e}")
+
+        candidates = list(free_models[:3])
+        if not openrouter_out_of_credits:
+            candidates += paid_models[:2]
 
         for model_info in candidates:
             model_id = model_info["id"]
             if user_model and model_id == user_model:
                 continue
+                
+            if openrouter_out_of_credits and not model_info.get("is_free"):
+                print(f"[LLM Router] Skipping paid model {model_id} due to global 402 cooldown.")
+                continue
+
             label = "FREE" if model_info.get("is_free") else "PAID"
-            try:
-                print(f"[LLM Router] -> Trying OpenRouter [{label}]: {model_id}")
-                result = await query_openrouter(prompt, model_id)
-                if not result or not result.strip():
-                    raise ValueError("Model returned empty or null content.")
-                print(f"[LLM Router] [OK] OpenRouter '{model_id}' OK.")
-                return result
-            except Exception as e:
-                print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
-                errors.append(f"OpenRouter/{model_id}: {e}")
+            
+            max_retries = 1
+            for attempt in range(max_retries + 1):
+                try:
+                    print(f"[LLM Router] -> Trying OpenRouter [{label}]: {model_id} (Attempt {attempt+1})")
+                    result = await query_openrouter(prompt, model_id)
+                    if not result or not result.strip():
+                        raise ValueError("Model returned empty or null content.")
+                    print(f"[LLM Router] [OK] OpenRouter '{model_id}' OK.")
+                    return result
+                except httpx.HTTPStatusError as e:
+                    print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
+                    errors.append(f"OpenRouter/{model_id}: {e}")
+                    if e.response.status_code == 402:
+                        print(f"[LLM Router] Detected 402 Payment Required for {model_id}.")
+                        set_openrouter_cooldown()
+                        openrouter_out_of_credits = True
+                        break # Break retry loop, move to next model (which will skip paid models)
+                    elif e.response.status_code == 429:
+                        if attempt < max_retries:
+                            print(f"[LLM Router] Detected 429 Too Many Requests. Retrying in 2 seconds...")
+                            await asyncio.sleep(2)
+                            continue
+                        else:
+                            break
+                    else:
+                        break
+                except Exception as e:
+                    print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
+                    errors.append(f"OpenRouter/{model_id}: {e}")
+                    break
 
     # ── 2. Nvidia NIM ─────────────────────────────────────────────────────────
     if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():

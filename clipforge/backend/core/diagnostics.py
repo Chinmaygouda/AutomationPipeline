@@ -10,7 +10,6 @@ def run_diagnostics() -> dict:
         "ffmpeg": False,
         "ffprobe": False,
         "yt-dlp": False,
-        "ollama": False,
         "cloud_apis": {},
         "issues": [],
     }
@@ -29,17 +28,12 @@ def run_diagnostics() -> dict:
         else:
             results["issues"].append(f"Missing external binary: '{binary}'. Please install it and add to PATH.")
 
-    # 2. Check Ollama if cloud API keys are not configured
-    if not settings.OPENROUTER_API_KEY and not settings.NVIDIA_API_KEY and not settings.GROQ_API_KEY:
-        try:
-            req = urllib.request.Request(f"{settings.OLLAMA_BASE_URL}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=2.0) as response:
-                if response.status == 200:
-                    results["ollama"] = True
-        except Exception:
-            results["issues"].append(
-                f"Cannot reach Ollama at {settings.OLLAMA_BASE_URL} and no Cloud API keys are configured."
-            )
+    # 2. Check Cloud AI API keys
+    has_cloud_api = bool(settings.OPENROUTER_API_KEY or settings.NVIDIA_API_KEY or settings.GROQ_API_KEY)
+    if not has_cloud_api:
+        results["issues"].append(
+            "No Cloud AI API keys configured (OPENROUTER_API_KEY, GROQ_API_KEY, or NVIDIA_API_KEY). Please configure API keys in Settings."
+        )
 
     # 3. Check Cloud API Key configuration status
     for api_name, api_key in [

@@ -63,7 +63,7 @@ async def cleanup_orphaned_jobs():
     
     async with AsyncSessionLocal() as session:
         try:
-            terminal = [JobStatus.DONE.value, JobStatus.FAILED.value]
+            terminal = [JobStatus.COMPLETED.value, JobStatus.COMPLETED_WITH_FAILURES.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]
             result = await session.execute(
                 select(Job).where(Job.status.not_in(terminal))
             )

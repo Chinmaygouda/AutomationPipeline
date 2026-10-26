@@ -40,7 +40,7 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('idempotency_key')
     )
-    op.drop_table('migration_test')
+    # op.drop_table('migration_test')
     op.drop_column('clips', 'caption_style')
     op.drop_column('clips', 'srt_path')
     op.drop_column('clips', 'caption')

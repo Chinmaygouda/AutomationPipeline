@@ -28,45 +28,23 @@ def cleanup():
     
     reclaimed_bytes = 0
     
-    # 1. Clean outputs/ folder
-    if OUTPUTS_DIR.exists():
-        for video_dir in OUTPUTS_DIR.iterdir():
-            if not video_dir.is_dir():
-                continue
-                
-            # If the video ID is actively being processed, do not touch it
-            if video_dir.name in active_video_ids:
-                print(f"Skipping active job directory: {video_dir.name}")
-                continue
-                
-            # Iterate through clip folders
-            for clip_dir in video_dir.iterdir():
-                if not clip_dir.is_dir():
-                    continue
-                    
-                final_mp4 = clip_dir / "final.mp4"
-                raw_mp4 = clip_dir / "raw.mp4"
-                vertical_mp4 = clip_dir / "vertical.mp4"
-                
-                # If final.mp4 exists, raw.mp4 and vertical.mp4 are redundant
-                if final_mp4.exists():
-                    if raw_mp4.exists():
-                        size = raw_mp4.stat().st_size
-                        raw_mp4.unlink()
-                        reclaimed_bytes += size
-                        print(f"Deleted redundant raw clip: {raw_mp4.relative_to(BASE_DIR)} ({size / (1024*1024):.2f} MB)")
-                        
-                    if vertical_mp4.exists():
-                        size = vertical_mp4.stat().st_size
-                        vertical_mp4.unlink()
-                        reclaimed_bytes += size
-                        print(f"Deleted redundant vertical clip: {vertical_mp4.relative_to(BASE_DIR)} ({size / (1024*1024):.2f} MB)")
+    # 1. Clean outputs/ folder (REMOVED)
+    # The outputs/ directory contains canonical final artifacts.
+    # It must NEVER be touched by generic transient cleanup.
                         
     # 2. Clean uploads/ folder
     # We delete downloaded source videos for jobs that are 'done' or 'failed' (completed)
     if UPLOADS_DIR.exists():
         for upload_dir in UPLOADS_DIR.iterdir():
             if not upload_dir.is_dir():
+                continue
+                
+            import uuid
+            try:
+                uuid_obj = uuid.UUID(upload_dir.name)
+            except ValueError:
+                # Not a valid UUID, might be legacy folder or other file
+                print(f"Skipping non-UUID directory: {upload_dir.name}")
                 continue
                 
             if upload_dir.name in active_video_ids:

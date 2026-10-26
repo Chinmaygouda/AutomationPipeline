@@ -1,6 +1,21 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getStats, submitYouTubeUrl, submitBatchYouTubeUrls, uploadVideoFile, listJobs, getJob, cancelJob, getJobStats, retryJob } from '@/lib/api';
+import {
+  getStats,
+  submitYouTubeUrl,
+  submitBatchYouTubeUrls,
+  uploadVideoFile,
+  listJobs,
+  getActiveJobs,
+  getJobHistory,
+  getJob,
+  cancelJob,
+  getJobStats,
+  retryJob,
+  type QueueStats,
+} from '@/lib/api';
+import LayoutThumbnailSelector from '@/components/LayoutThumbnailSelector';
+import ProcessVideoModal, { ProcessVideoConfig } from '@/components/ProcessVideoModal';
 
 // WebSocket base — ws:// equivalent of API_BASE
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -8,13 +23,66 @@ const WS_BASE = API_BASE.replace(/^http/, 'ws');
 
 interface Stats { total_videos: number; total_clips: number; published_clips: number; active_channels: number; }
 interface Job {
-  id: string; status: string; progress: number; current_step: string | null;
-  source_url: string | null; source_title: string | null;
-  error_message: string | null; created_at: string | null; updated_at: string | null;
+  id: string;
+  video_id?: string | null;
+  status: string;
+  progress: number;
+  current_step: string | null;
+  source_url: string | null;
+  source_title: string | null;
+  error_message: string | null;
+  created_at: string | null;
+  created_at_ist?: string | null;
+  updated_at: string | null;
+  updated_at_ist?: string | null;
+  thumbnail_url?: string | null;
+  pipeline_started_at?: string | null;
+  completed_at?: string | null;
+  is_test?: boolean;
 }
-interface QueueStats {
-  queue: { total: number; active: number; pending: number; done: number; failed: number };
-  last_failure?: { job_id: string; source_title: string; error: string; failed_at: string } | null;
+
+function formatISTDate(iso: string | null | undefined, istStr?: string | null): string {
+  if (istStr) return istStr;
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date(iso)) + ' IST';
+  } catch {
+    return iso;
+  }
+}
+
+function formatCompactIST(iso: string | null | undefined, istStr?: string | null): string {
+  if (istStr) {
+    const parts = istStr.replace(' IST', '').split(', ');
+    if (parts.length === 2) {
+      const d = parts[0];
+      const t = parts[1].replace(/:\d{2} /, ' ');
+      const dShort = d.replace(/ \d{4}$/, '');
+      return `${dShort}, ${t} IST`;
+    }
+    return istStr;
+  }
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date(iso)) + ' IST';
+  } catch {
+    return iso;
+  }
 }
 
 
@@ -29,17 +97,20 @@ const STAT_CARDS = [
 const PIPELINE_STEPS = [
   { key: 'pending',      label: 'Queued',             icon: '⏳' },
   { key: 'downloading',  label: 'Downloading video',  icon: '⬇️' },
+  { key: 'validating',   label: 'Validating',         icon: '🔍' },
   { key: 'transcribing', label: 'Transcribing audio', icon: '🎤' },
-  { key: 'analyzing',   label: 'AI scoring moments',  icon: '🧠' },
-  { key: 'clipping',    label: 'Cutting clips',        icon: '✂️' },
-  { key: 'reframing',   label: 'Reframing to 9:16',   icon: '📱' },
-  { key: 'done',        label: 'Done!',                icon: '✅' },
+  { key: 'analyzing',    label: 'AI scoring moments', icon: '🧠' },
+  { key: 'selecting',    label: 'Selecting clips',    icon: '🎯' },
+  { key: 'clipping_in_progress', label: 'Processing clips', icon: '✂️' },
+  { key: 'completed',    label: 'Done!',              icon: '✅' },
+  { key: 'completed_with_failures', label: 'Done (with errors)', icon: '⚠️' },
 ];
 
 const STATUS_COLOR: Record<string, string> = {
-  pending: '#f59e0b', downloading: '#6366f1', transcribing: '#8b5cf6',
-  analyzing: '#06b6d4', clipping: '#8b5cf6', reframing: '#ec4899',
-  done: '#10b981', failed: '#ef4444',
+  pending: '#f59e0b', downloading: '#6366f1', validating: '#3b82f6',
+  transcribing: '#8b5cf6', analyzing: '#06b6d4', selecting: '#14b8a6',
+  clipping_in_progress: '#ec4899', completed: '#10b981', 
+  completed_with_failures: '#f59e0b', failed: '#ef4444', cancelled: '#94a3b8',
 };
 
 function shortTitle(job: Job): string {
@@ -63,6 +134,7 @@ function timeAgo(iso: string | null): string {
 function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => void }) {
   const stepIdx = PIPELINE_STEPS.findIndex(s => s.key === job.status);
   const color = STATUS_COLOR[job.status] || '#6366f1';
+  const isTerminal = ['completed', 'completed_with_failures', 'failed', 'cancelled'].includes(job.status);
 
   return (
     <div style={{
@@ -73,7 +145,7 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
       {/* Title row */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
         <span style={{ fontSize: 18 }}>
-          {job.status === 'done' ? '✅' : job.status === 'failed' ? '❌' : '⚡'}
+          {['completed', 'completed_with_failures'].includes(job.status) ? '✅' : job.status === 'failed' ? '❌' : job.status === 'cancelled' ? '⏹️' : '⚡'}
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{
@@ -96,7 +168,13 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
             )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'flex', gap: 6, alignItems: 'center' }}>
-            <span>{job.current_step || job.status}</span>
+            <span>
+              {job.status === 'cancelled'
+                ? 'Cancelled by user'
+                : job.status === 'completed'
+                ? 'Completed successfully'
+                : (job.current_step || job.status)}
+            </span>
             {job.source_url && (
               <>
                 <span>•</span>
@@ -129,28 +207,32 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
             fontSize: 11, fontWeight: 700, color, background: `${color}20`,
             borderRadius: 6, padding: '3px 8px', whiteSpace: 'nowrap',
           }}>
-            {job.progress}%
+            {job.status === 'cancelled' ? 'Cancelled' :
+             job.status === 'completed' ? 'Done' :
+             job.status === 'failed' ? 'Failed' : `${job.progress}%`}
           </span>
-          {/* Cancel button */}
-          <button
-            onClick={() => onCancel(job.id)}
-            title="Cancel this job"
-            style={{
-              padding: '3px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600,
-              cursor: 'pointer', border: '1px solid rgba(239,68,68,0.4)',
-              background: 'rgba(239,68,68,0.1)', color: '#f87171',
-              transition: 'all 0.15s',
-            }}
-            onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.25)'; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.1)'; }}
-          >✕ Cancel</button>
+          {/* Cancel button: only for non-terminal jobs */}
+          {!isTerminal && (
+            <button
+              onClick={() => onCancel(job.id)}
+              title="Cancel this job"
+              style={{
+                padding: '3px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600,
+                cursor: 'pointer', border: '1px solid rgba(239,68,68,0.4)',
+                background: 'rgba(239,68,68,0.1)', color: '#f87171',
+                transition: 'all 0.15s',
+              }}
+              onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.25)'; }}
+              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.1)'; }}
+            >✕ Cancel</button>
+          )}
         </div>
       </div>
 
       {/* Progress bar */}
       <div style={{ background: 'var(--border)', borderRadius: 99, height: 6, marginBottom: 14, overflow: 'hidden' }}>
         <div style={{
-          height: '100%', width: `${job.progress}%`, borderRadius: 99,
+          height: '100%', width: job.status === 'completed' ? '100%' : `${job.progress}%`, borderRadius: 99,
           background: `linear-gradient(90deg, ${color}, ${color}cc)`,
           transition: 'width 0.5s ease',
           boxShadow: `0 0 8px ${color}80`,
@@ -158,25 +240,36 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
       </div>
 
       {/* Pipeline step pills */}
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-        {PIPELINE_STEPS.map((step, i) => {
-          const isCurrent = step.key === job.status;
-          const isDone = stepIdx > i && job.status !== 'failed';
-          return (
-            <div key={step.key} style={{
-              display: 'flex', alignItems: 'center', gap: 4,
-              fontSize: 10, padding: '3px 8px', borderRadius: 20,
-              background: isDone ? 'rgba(16,185,129,0.12)' : isCurrent ? `${color}20` : 'transparent',
-              border: `1px solid ${isDone ? 'rgba(16,185,129,0.3)' : isCurrent ? `${color}50` : 'var(--border)'}`,
-              color: isDone ? '#10b981' : isCurrent ? color : 'var(--text-muted)',
-              fontWeight: isCurrent ? 700 : 400,
-              transition: 'all 0.3s',
-            }}>
-              {isDone ? '✓' : step.icon} {step.label}
-            </div>
-          );
-        })}
-      </div>
+      {job.status === 'cancelled' ? (
+        <div style={{
+          display: 'inline-flex', alignItems: 'center', gap: 6,
+          fontSize: 11, padding: '4px 10px', borderRadius: 20,
+          background: 'rgba(148,163,184,0.15)', border: '1px solid rgba(148,163,184,0.3)',
+          color: '#94a3b8', fontWeight: 600
+        }}>
+          ⏹️ Processing stopped • Cancelled by user
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {PIPELINE_STEPS.map((step, i) => {
+            const isCurrent = step.key === job.status;
+            const isDone = stepIdx > i && !['failed', 'cancelled'].includes(job.status);
+            return (
+              <div key={step.key} style={{
+                display: 'flex', alignItems: 'center', gap: 4,
+                fontSize: 10, padding: '3px 8px', borderRadius: 20,
+                background: isDone ? 'rgba(16,185,129,0.12)' : isCurrent ? `${color}20` : 'transparent',
+                border: `1px solid ${isDone ? 'rgba(16,185,129,0.3)' : isCurrent ? `${color}50` : 'var(--border)'}`,
+                color: isDone ? '#10b981' : isCurrent ? color : 'var(--text-muted)',
+                fontWeight: isCurrent ? 700 : 400,
+                transition: 'all 0.3s',
+              }}>
+                {isDone ? '✓' : step.icon} {step.label}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {job.status === 'failed' && job.error_message && (
         <div style={{
@@ -188,6 +281,402 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
           {job.error_message.split('\n')[0]}
         </div>
       )}
+    </div>
+  );
+}
+
+// ── Video Thumbnail Component ──────────────────────────────────────────────
+function JobThumbnail({
+  url,
+  title,
+  sourceUrl,
+}: {
+  url?: string | null;
+  title: string;
+  sourceUrl?: string | null;
+}) {
+  const [hasError, setHasError] = useState(false);
+  const showPlaceholder = !url || hasError;
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        aspectRatio: '16 / 9',
+        position: 'relative',
+        background: '#090d16',
+        overflow: 'hidden',
+        borderTopLeftRadius: 12,
+        borderTopRightRadius: 12,
+        borderBottom: '1px solid var(--border)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {!showPlaceholder ? (
+        <img
+          src={url}
+          alt={title || 'Video thumbnail'}
+          loading="lazy"
+          onError={() => setHasError(true)}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            transition: 'transform 0.3s ease',
+          }}
+          className="thumbnail-img"
+        />
+      ) : (
+        <div
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'linear-gradient(135deg, #111827 0%, #0b0f19 100%)',
+            color: 'var(--text-muted)',
+            padding: 12,
+            textAlign: 'center',
+          }}
+        >
+          <div
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: '50%',
+              background: 'rgba(255, 255, 255, 0.05)',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 20,
+              marginBottom: 4,
+            }}
+          >
+            🎬
+          </div>
+          <span style={{ fontSize: 11, fontWeight: 500, color: '#94a3b8' }}>
+            No Thumbnail Preview
+          </span>
+          {sourceUrl && (
+            <span style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+              {sourceUrl.includes('youtube.com') || sourceUrl.includes('youtu.be')
+                ? 'YouTube Video'
+                : 'Direct Media File'}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Recent Job Card (Responsive Grid) ───────────────────────────────────────
+function RecentJobCard({
+  job,
+  onCancel,
+  onRetry,
+}: {
+  job: Job;
+  onCancel: (id: string) => void;
+  onRetry: (id: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const color = STATUS_COLOR[job.status] || '#6366f1';
+  const isTerminal = ['completed', 'completed_with_failures', 'failed', 'cancelled'].includes(job.status);
+
+  const statusLabel =
+    job.status === 'completed' ? 'DONE' :
+    job.status === 'completed_with_failures' ? 'PARTIAL' :
+    job.status === 'failed' ? 'FAILED' :
+    job.status === 'cancelled' ? 'CANCELLED' :
+    job.status === 'pending' ? 'QUEUED' :
+    job.status.toUpperCase();
+
+  const titleText = shortTitle(job);
+  const isYouTube = job.source_url && (job.source_url.includes('youtube.com') || job.source_url.includes('youtu.be'));
+
+  const handleCardClick = () => {
+    if (job.source_url) {
+      window.open(job.source_url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleCopyLink = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (job.source_url) {
+      navigator.clipboard.writeText(job.source_url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    }
+  };
+
+  return (
+    <div
+      onClick={handleCardClick}
+      className="recent-job-card"
+      style={{
+        background: 'var(--bg-secondary)',
+        border: '1px solid var(--border)',
+        borderRadius: 12,
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        cursor: job.source_url ? 'pointer' : 'default',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
+        position: 'relative',
+      }}
+    >
+      {/* 16:9 Thumbnail with Overlay Badges */}
+      <div style={{ position: 'relative', width: '100%' }}>
+        <JobThumbnail url={job.thumbnail_url} title={titleText} sourceUrl={job.source_url} />
+
+        {/* Top-Left Floating Status Pill */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 8,
+            left: 8,
+            zIndex: 2,
+            fontSize: 10,
+            fontWeight: 700,
+            letterSpacing: '0.04em',
+            textTransform: 'uppercase',
+            color: color,
+            background: 'rgba(15, 23, 42, 0.88)',
+            border: `1px solid ${color}60`,
+            borderRadius: 6,
+            padding: '3px 7px',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <span>
+            {job.status === 'completed' ? '●' :
+             job.status === 'completed_with_failures' ? '▲' :
+             job.status === 'failed' ? '✕' :
+             job.status === 'cancelled' ? '■' : '▶'}
+          </span>
+          {statusLabel}
+        </div>
+
+        {/* Top-Right Source Badge / External Indicator */}
+        {job.source_url && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 8,
+              right: 8,
+              zIndex: 2,
+              fontSize: 10,
+              fontWeight: 600,
+              background: 'rgba(15, 23, 42, 0.88)',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
+              borderRadius: 6,
+              padding: '3px 6px',
+              color: '#e2e8f0',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+            title="Open original video"
+          >
+            {isYouTube ? (
+              <span style={{ color: '#f87171' }}>▶ YouTube</span>
+            ) : (
+              <span>🔗 Link</span>
+            )}
+          </div>
+        )}
+
+        {/* Bottom-Right Progress / State Indicator */}
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 8,
+            right: 8,
+            zIndex: 2,
+            fontSize: 10,
+            fontWeight: 700,
+            background: 'rgba(15, 23, 42, 0.88)',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            borderRadius: 6,
+            padding: '2px 6px',
+            color: isTerminal ? '#cbd5e1' : '#818cf8',
+            backdropFilter: 'blur(6px)',
+          }}
+        >
+          {job.status === 'completed' ? '100%' :
+           job.status === 'cancelled' ? 'Stopped' :
+           job.status === 'failed' ? 'Failed' :
+           `${job.progress}%`}
+        </div>
+      </div>
+
+      {/* Card Content Body */}
+      <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', flex: 1, gap: 8 }}>
+        {/* Video Title (Clamped to 2 lines) */}
+        <div>
+          <h3
+            title={job.source_title || titleText}
+            style={{
+              margin: 0,
+              fontSize: 13,
+              fontWeight: 600,
+              lineHeight: 1.4,
+              color: 'var(--text-primary)',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              minHeight: 36,
+            }}
+          >
+            {titleText}
+          </h3>
+        </div>
+
+        {/* Stage / Error Details */}
+        <div style={{ fontSize: 11, minHeight: 18 }}>
+          {job.status === 'failed' && job.error_message ? (
+            <span
+              style={{ color: '#ef4444', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              title={job.error_message}
+            >
+              Error: {job.error_message.split('\n')[0]}
+            </span>
+          ) : job.status === 'cancelled' ? (
+            <span style={{ color: '#94a3b8' }}>⏹️ Cancelled by user</span>
+          ) : job.status === 'completed' ? (
+            <span style={{ color: '#10b981' }}>✓ Completed successfully</span>
+          ) : (
+            <span style={{ color: 'var(--text-muted)' }}>
+              Stage: {job.current_step || job.status}
+            </span>
+          )}
+        </div>
+
+        {/* Active Progress Bar */}
+        {!isTerminal && (
+          <div style={{ width: '100%', background: 'var(--border)', borderRadius: 99, height: 4, overflow: 'hidden' }}>
+            <div
+              style={{
+                height: '100%',
+                width: `${job.progress}%`,
+                borderRadius: 99,
+                background: `linear-gradient(90deg, ${color}, ${color}cc)`,
+                transition: 'width 0.4s ease',
+              }}
+            />
+          </div>
+        )}
+
+        {/* Creation Timestamp in IST */}
+        <div style={{ fontSize: 10, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: 4 }}>
+          <span title={`Created at: ${job.created_at_ist || formatISTDate(job.created_at)}`}>
+            📅 {formatCompactIST(job.created_at, job.created_at_ist)}
+          </span>
+          <span style={{ color: '#64748b' }}>
+            {timeAgo(job.completed_at || job.updated_at || job.created_at)}
+          </span>
+        </div>
+
+        {/* Action Controls Footer */}
+        <div
+          style={{
+            borderTop: '1px solid var(--border)',
+            paddingTop: 8,
+            marginTop: 4,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Copy Link */}
+          {job.source_url ? (
+            <button
+              onClick={handleCopyLink}
+              title="Copy video link"
+              style={{
+                background: copied ? 'rgba(16,185,129,0.1)' : 'transparent',
+                border: `1px solid ${copied ? 'rgba(16,185,129,0.4)' : 'var(--border)'}`,
+                color: copied ? '#10b981' : 'var(--text-muted)',
+                borderRadius: 6,
+                padding: '4px 8px',
+                fontSize: 10,
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                transition: 'all 0.15s ease',
+              }}
+            >
+              {copied ? '✓ Copied' : '🔗 Copy Link'}
+            </button>
+          ) : (
+            <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>Local</span>
+          )}
+
+          {/* Contextual Actions (Cancel / Retry) */}
+          <div style={{ display: 'flex', gap: 6 }}>
+            {!isTerminal ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancel(job.id);
+                }}
+                title="Cancel active job"
+                style={{
+                  padding: '4px 9px',
+                  borderRadius: 6,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  border: '1px solid rgba(239,68,68,0.35)',
+                  background: 'rgba(239,68,68,0.08)',
+                  color: '#f87171',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                ✕ Cancel
+              </button>
+            ) : (job.status === 'failed' || job.status === 'cancelled') ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRetry(job.id);
+                }}
+                title="Retry this job"
+                style={{
+                  padding: '4px 9px',
+                  borderRadius: 6,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  border: '1px solid rgba(99,102,241,0.35)',
+                  background: 'rgba(99,102,241,0.1)',
+                  color: '#818cf8',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                🔄 Retry
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -212,7 +701,8 @@ export default function DashboardPage() {
   const [enableHook, setEnableHook] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState('none');
   const [hookTitle, setHookTitle] = useState(true);
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [activeJobs, setActiveJobs] = useState<Job[]>([]);
+  const [recentJobs, setRecentJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -222,14 +712,22 @@ export default function DashboardPage() {
   const wsMapRef = useRef<Map<string, WebSocket>>(new Map());
 
   const refreshAll = useCallback(async () => {
-    const [s, j, q] = await Promise.all([
+    const [s, active, history, q] = await Promise.all([
       getStats().catch(() => null),
-      fetch(`${API_BASE}/api/jobs/`).then(r => r.json()).catch(() => []),
+      getActiveJobs().catch(() => []),
+      getJobHistory(24).catch(() => []),
       getJobStats().catch(() => null),
     ]);
     if (s) setStats(s);
     if (q) setQueueStats(q);
-    setJobs(j as Job[]);
+    setActiveJobs((active || []) as Job[]);
+    const sortedHistory = [...((history || []) as Job[])].sort((a, b) => {
+      const timeA = new Date(a.created_at || 0).getTime();
+      const timeB = new Date(b.created_at || 0).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+      return (b.id || '').localeCompare(a.id || '');
+    });
+    setRecentJobs(sortedHistory);
   }, []);
 
   const handleBatchSubmit = async () => {
@@ -256,7 +754,7 @@ export default function DashboardPage() {
   };
 
 
-  // Open a WebSocket for a given job, merging updates into the jobs list
+  // Open a WebSocket for a given job, merging updates into activeJobs list
   const openJobWs = useCallback((jobId: string) => {
     if (wsMapRef.current.has(jobId)) return; // already connected
     const ws = new WebSocket(`${WS_BASE}/api/jobs/ws/${jobId}`);
@@ -267,14 +765,20 @@ export default function DashboardPage() {
     ws.onmessage = (evt) => {
       try {
         const updated: Job = JSON.parse(evt.data);
-        setJobs(prev => prev.map(j => j.id === updated.id ? updated : j));
-        // If job is terminal, close the socket
-        if (['done', 'failed'].includes(updated.status)) {
+        // If job is terminal, close socket and refresh all to move it to recent history
+        if (['completed', 'completed_with_failures', 'failed', 'cancelled'].includes(updated.status)) {
           ws.close();
           wsMapRef.current.delete(jobId);
           if (wsMapRef.current.size === 0) setWsConnected(false);
-          // Refresh stats so counts update
-          getStats().then(s => { if (s) setStats(s); }).catch(() => null);
+          refreshAll();
+        } else {
+          setActiveJobs(prev => {
+            const exists = prev.some(j => j.id === updated.id);
+            if (exists) {
+              return prev.map(j => j.id === updated.id ? updated : j);
+            }
+            return [updated, ...prev];
+          });
         }
       } catch { /* ignore parse errors */ }
     };
@@ -289,33 +793,42 @@ export default function DashboardPage() {
       wsMapRef.current.delete(jobId);
       if (wsMapRef.current.size === 0) setWsConnected(false);
     };
-  }, []);
-
-  // Initial load + slow refresh every 10s (to pick up NEW jobs added elsewhere)
-  useEffect(() => {
-    refreshAll();
-    pollRef.current = setInterval(refreshAll, 10000);
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      // Close all open WebSockets on unmount
-      wsMapRef.current.forEach(ws => ws.close());
-      wsMapRef.current.clear();
-    };
   }, [refreshAll]);
 
-  // Watch jobs list — open WebSocket for every non-terminal job
+  // Dynamic polling: fast (2s) if we have active jobs and NO websocket connection. Slow (10s) otherwise.
   useEffect(() => {
-    const terminal = ['done', 'failed'];
-    jobs.forEach(job => {
+    setTimeout(refreshAll, 0);
+    const hasActiveJobs = activeJobs.length > 0;
+    const interval = (!wsConnected && hasActiveJobs) ? 2000 : 10000;
+    
+    pollRef.current = setInterval(refreshAll, interval);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, [refreshAll, wsConnected, activeJobs.length]);
+
+  // Clean up WebSockets on unmount
+  useEffect(() => {
+    const wsMap = wsMapRef.current;
+    return () => {
+      wsMap.forEach(ws => ws.close());
+      wsMap.clear();
+    };
+  }, []);
+
+  // Watch activeJobs list — open WebSocket for every non-terminal active job
+  useEffect(() => {
+    const terminal = ['completed', 'completed_with_failures', 'failed', 'cancelled'];
+    activeJobs.forEach(job => {
       if (!terminal.includes(job.status)) {
         openJobWs(job.id);
       }
     });
-  }, [jobs, openJobWs]);
+  }, [activeJobs, openJobWs]);
 
-  const activeJobs = jobs.filter(j => !['done', 'failed'].includes(j.status));
-  const recentJobs = jobs.slice(0, 8);
-  const queueCount = activeJobs.length;
+  const queueCount = queueStats?.queue
+    ? (queueStats.queue.active + queueStats.queue.pending)
+    : activeJobs.length;
 
   const handleCancelJob = async (id: string) => {
     if (!confirm('Cancel this job? The video will stop processing.')) return;
@@ -338,13 +851,38 @@ export default function DashboardPage() {
   };
 
   const [isPendingBatch, setIsPendingBatch] = useState(false);
+  const [isSubmittingModal, setIsSubmittingModal] = useState(false);
+  const [modalError, setModalError] = useState('');
+
+  const extractYouTubeVideoId = (inputUrl: string): string | null => {
+    if (!inputUrl || typeof inputUrl !== 'string') return null;
+    const match = inputUrl.match(
+      /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([a-zA-Z0-9_-]{11})/
+    );
+    return match ? match[1] : null;
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showModal && !isSubmittingModal) {
+        setShowModal(false);
+        setPendingUrl('');
+        setPendingFile(null);
+        setIsPendingBatch(false);
+        setModalError('');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showModal, isSubmittingModal]);
 
   // Open modal for URL submission
   const handleSubmitUrl = () => {
-    if (!url.trim()) return;
+    if (!url.trim() || !extractYouTubeVideoId(url.trim())) return;
     setPendingUrl(url);
     setPendingFile(null);
     setIsPendingBatch(false);
+    setModalError('');
     setShowModal(true);
   };
 
@@ -355,6 +893,7 @@ export default function DashboardPage() {
     setIsPendingBatch(true);
     setPendingUrl('');
     setPendingFile(null);
+    setModalError('');
     setShowModal(true);
   };
 
@@ -364,33 +903,109 @@ export default function DashboardPage() {
     setPendingFile(file);
     setPendingUrl('');
     setIsPendingBatch(false);
+    setModalError('');
     setShowModal(true);
   };
 
   // Actually dispatch after modal confirm
-  const confirmAndProcess = async () => {
-    const computedClipsCount = clipMode === 'equal_split' ? undefined : (customClips !== '' ? parseInt(customClips, 10) : (numClips !== '' ? numClips as number : clipsCount));
-    setShowModal(false);
-    setLoading(true); setError('');
+  const confirmAndProcess = async (config: ProcessVideoConfig) => {
+    if (isSubmittingModal) return;
+
+    // Sync dashboard state with chosen modal config
+    setClipsCount(config.clipsCount);
+    setClipMode(config.clipMode);
+    setMaxClipDuration(config.maxClipDuration);
+    setReframeMode(config.reframeMode);
+    setHookTitle(config.hookTitle);
+    setEnableBroll(config.enableBroll);
+    setEnableHook(config.enableHook);
+    setTargetLanguage(config.targetLanguage);
+
+    const computedClipsCount = config.clipMode === 'equal_split' ? undefined : config.clipsCount;
+    const targetDuration = config.clipMode === 'equal_split' ? (config.targetDuration || config.maxClipDuration) : undefined;
+    const segmentationStrategy = config.clipMode === 'equal_split' ? 'equal_splits' : undefined;
+    setIsSubmittingModal(true);
+    setLoading(true);
+    setModalError('');
+    setError('');
+
     try {
       if (isPendingBatch) {
         const rawList = batchUrls.split('\n').map(u => u.trim()).filter(Boolean);
-        await submitBatchYouTubeUrls(rawList, computedClipsCount, maxClipDuration);
+        await submitBatchYouTubeUrls(
+          rawList,
+          computedClipsCount,
+          config.maxClipDuration,
+          config.clipMode,
+          config.reframeMode,
+          config.enableBroll,
+          config.enableHook,
+          config.targetLanguage,
+          targetDuration,
+          segmentationStrategy
+        );
         setBatchUrls('');
         setIsPendingBatch(false);
+        setShowModal(false);
+        setPendingUrl('');
+        setPendingFile(null);
         setTimeout(refreshAll, 800);
       } else if (pendingUrl) {
-        const res = await submitYouTubeUrl(pendingUrl, computedClipsCount, reframeMode, hookTitle, enableBroll, enableHook, targetLanguage, maxClipDuration);
-        if (res.job_id) { setUrl(''); setTimeout(refreshAll, 800); }
-        else setError(res.detail || 'Failed to start processing');
+        const res = await submitYouTubeUrl(pendingUrl, {
+          numClips: computedClipsCount,
+          clipsCount: computedClipsCount,
+          maxClipDuration: config.maxClipDuration,
+          reframeMode: config.reframeMode,
+          hookTitle: config.hookTitle,
+          enableBroll: config.enableBroll,
+          enableHook: config.enableHook,
+          targetLanguage: config.targetLanguage,
+          clipMode: config.clipMode,
+          targetDuration: targetDuration,
+          segmentationStrategy: segmentationStrategy,
+        });
+        if (res.job_id) {
+          setUrl('');
+          setShowModal(false);
+          setPendingUrl('');
+          setPendingFile(null);
+          setTimeout(refreshAll, 800);
+        } else {
+          setModalError(res.detail || 'Failed to start processing');
+          setError(res.detail || 'Failed to start processing');
+        }
       } else if (pendingFile) {
-        const res = await uploadVideoFile(pendingFile, computedClipsCount, reframeMode, hookTitle, enableBroll, enableHook, targetLanguage, maxClipDuration);
-        if (res.job_id) { setTimeout(refreshAll, 800); }
-        else setError(res.detail || 'Failed to start processing');
+        const res = await uploadVideoFile(
+          pendingFile,
+          computedClipsCount,
+          config.reframeMode,
+          config.hookTitle,
+          config.enableBroll,
+          config.enableHook,
+          config.targetLanguage,
+          config.maxClipDuration,
+          config.clipMode,
+          targetDuration,
+          segmentationStrategy
+        );
+        if (res.job_id) {
+          setShowModal(false);
+          setPendingUrl('');
+          setPendingFile(null);
+          setTimeout(refreshAll, 800);
+        } else {
+          setModalError(res.detail || 'Failed to start processing');
+          setError(res.detail || 'Failed to start processing');
+        }
       }
-    } catch (e: any) { setError(e.message || 'Failed to connect to backend server'); }
-    setLoading(false);
-    setPendingUrl(''); setPendingFile(null); setIsPendingBatch(false);
+    } catch (e: any) {
+      const msg = e.message || 'Failed to connect to backend server';
+      setModalError(msg);
+      setError(msg);
+    } finally {
+      setIsSubmittingModal(false);
+      setLoading(false);
+    }
   };
 
   const handleFileDrop = useCallback((e: React.DragEvent) => {
@@ -413,7 +1028,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Stat Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16, marginBottom: 28 }}>
+      <div className="dashboard-stats-grid">
         {STAT_CARDS.map(card => (
           <div key={card.key} className="glass stat-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -431,7 +1046,7 @@ export default function DashboardPage() {
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 400px', gap: 24 }}>
+      <div className="dashboard-main-grid">
         {/* Input Section */}
         <div className="glass" style={{ padding: 28 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
@@ -470,11 +1085,23 @@ export default function DashboardPage() {
                   value={url}
                   onChange={e => setUrl(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleSubmitUrl()}
+                  aria-invalid={url.trim().length > 0 && !extractYouTubeVideoId(url.trim())}
                 />
-                <button className="btn-primary" onClick={handleSubmitUrl} disabled={loading || !url.trim()} style={{ whiteSpace: 'nowrap' }}>
+                <button
+                  className="btn-primary"
+                  onClick={handleSubmitUrl}
+                  disabled={loading || !url.trim() || !extractYouTubeVideoId(url.trim())}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
                   {loading ? '⏳' : '⚡ Generate'}
                 </button>
               </div>
+              {url.trim().length > 0 && !extractYouTubeVideoId(url.trim()) && (
+                <p style={{ fontSize: 12, color: '#f87171', marginTop: 6, display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span>⚠️</span>
+                  <span>Please enter a valid YouTube video or Shorts URL (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...)</span>
+                </p>
+              )}
             </div>
           ) : (
             <div style={{ marginBottom: 16 }}>
@@ -568,6 +1195,14 @@ export default function DashboardPage() {
             <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
           </div>
 
+          {/* ── Layout Mode selector (Visual Thumbnail Selector) ── */}
+          <div style={{ marginBottom: 24 }}>
+            <LayoutThumbnailSelector
+              value={reframeMode || 'blur'}
+              onChange={val => setReframeMode(val)}
+            />
+          </div>
+
           <div
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
@@ -630,7 +1265,7 @@ export default function DashboardPage() {
           {/* ── Queue Breakdown Pills ── */}
           {queueStats && queueStats.queue && (
             <div style={{
-              display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, marginBottom: 14,
+              display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6, marginBottom: 14,
               padding: 8, background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)'
             }}>
               <div style={{ textAlign: 'center' }}>
@@ -648,6 +1283,10 @@ export default function DashboardPage() {
               <div style={{ textAlign: 'center' }}>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>FAILED</div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: '#ef4444' }}>{queueStats.queue.failed}</div>
+              </div>
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>CANCELLED</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#94a3b8' }}>{queueStats.queue.cancelled ?? 0}</div>
               </div>
             </div>
           )}
@@ -695,548 +1334,106 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Recent Jobs Table */}
-      {recentJobs.length > 0 && (
-        <div className="glass" style={{ padding: 24, marginTop: 24 }}>
-          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16 }}>📋 Recent Jobs</h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {recentJobs.map(job => {
-              const color = STATUS_COLOR[job.status] || '#6366f1';
-              return (
-                <div key={job.id} style={{
-                  display: 'grid', gridTemplateColumns: '100px 1fr auto auto',
-                  alignItems: 'center', gap: 14,
-                  padding: '10px 16px', borderRadius: 10,
-                  background: 'var(--bg-secondary)', border: '1px solid var(--border)',
-                }}>
-                  {/* Status badge */}
-                  <span style={{
-                    fontSize: 11, fontWeight: 700, textTransform: 'uppercase',
-                    color, background: `${color}18`, border: `1px solid ${color}40`,
-                    borderRadius: 6, padding: '3px 8px', textAlign: 'center',
-                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                  }}>
-                    {job.status}
-                  </span>
+      {/* Recent Jobs Section */}
+      <div className="glass" style={{ padding: 24, marginTop: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>📋 Recent Jobs</h2>
+            <span style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: 'var(--text-muted)',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border)',
+              padding: '2px 8px',
+              borderRadius: 12,
+            }}>
+              {recentJobs.length} {recentJobs.length === 1 ? 'job' : 'jobs'}
+            </span>
+          </div>
 
-                   {/* Video title + step */}
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{
-                      fontSize: 13, fontWeight: 600,
-                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                    }}>
-                      {job.source_url ? (
-                        <a 
-                          href={job.source_url} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
-                          style={{ color: '#818cf8', textDecoration: 'none' }}
-                          onMouseEnter={e => { (e.currentTarget as HTMLAnchorElement).style.textDecoration = 'underline'; }}
-                          onMouseLeave={e => { (e.currentTarget as HTMLAnchorElement).style.textDecoration = 'none'; }}
-                        >
-                          {shortTitle(job)} 🔗
-                        </a>
-                      ) : (
-                        <span style={{ color: 'var(--text-primary)' }}>{shortTitle(job)}</span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'flex', gap: 6, alignItems: 'center' }}>
-                      <span>{job.current_step || '—'}</span>
-                      {job.source_url && (
-                        <>
-                          <span>•</span>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigator.clipboard.writeText(job.source_url || '');
-                              const btn = e.currentTarget as HTMLButtonElement;
-                              btn.innerText = 'Copied!';
-                              btn.style.color = '#10b981';
-                              setTimeout(() => {
-                                btn.innerText = 'Copy Link';
-                                btn.style.color = 'inherit';
-                              }, 1500);
-                            }}
-                            style={{
-                              background: 'none', border: 'none', padding: 0,
-                              color: 'var(--text-muted)', fontSize: 10, cursor: 'pointer',
-                              textDecoration: 'underline',
-                            }}
-                          >
-                            Copy Link
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Mini progress bar (only non-terminal) */}
-                  {!['done', 'failed'].includes(job.status) ? (
-                    <div style={{ width: 80, background: 'var(--border)', borderRadius: 99, height: 4 }}>
-                      <div style={{
-                        height: '100%', width: `${job.progress}%`, borderRadius: 99,
-                        background: `linear-gradient(90deg, ${color}, ${color}cc)`,
-                        transition: 'width 0.5s',
-                      }} />
-                    </div>
-                  ) : (
-                    <span style={{ fontSize: 16 }}>{job.status === 'done' ? '✅' : '❌'}</span>
-                  )}
-
-                  {/* Time + Cancel */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                      {timeAgo(job.created_at)}
-                    </span>
-                    {!['done', 'failed'].includes(job.status) ? (
-                      <button
-                        onClick={() => handleCancelJob(job.id)}
-                        title="Cancel job"
-                        style={{
-                          padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 600,
-                          cursor: 'pointer', border: '1px solid rgba(239,68,68,0.35)',
-                          background: 'rgba(239,68,68,0.08)', color: '#f87171',
-                          transition: 'all 0.15s',
-                        }}
-                        onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.2)'; }}
-                        onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.08)'; }}
-                      >✕</button>
-                    ) : (
-                      <button
-                        onClick={() => handleDeleteJob(job.id)}
-                        title="Delete job record"
-                        style={{
-                          padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 600,
-                          cursor: 'pointer', border: '1px solid rgba(255,255,255,0.1)',
-                          background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)',
-                          transition: 'all 0.15s',
-                        }}
-                        onMouseEnter={e => { 
-                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(239,68,68,0.15)'; 
-                          (e.currentTarget as HTMLButtonElement).style.color = '#ef4444'; 
-                        }}
-                        onMouseLeave={e => { 
-                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.05)'; 
-                          (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-muted)'; 
-                        }}
-                      >🗑</button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+            <span>⚡ Sorted newest first</span>
+            <button
+              onClick={() => refreshAll()}
+              style={{
+                background: 'transparent',
+                border: '1px solid var(--border)',
+                color: 'var(--text-secondary)',
+                borderRadius: 6,
+                padding: '4px 8px',
+                fontSize: 11,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+              title="Refresh job history"
+            >
+              🔄 Refresh
+            </button>
           </div>
         </div>
-      )}
+
+        {recentJobs.length > 0 ? (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+              gap: 16,
+            }}
+          >
+            {recentJobs.map(job => (
+              <RecentJobCard
+                key={job.id}
+                job={job}
+                onCancel={handleCancelJob}
+                onRetry={handleManualRetry}
+              />
+            ))}
+          </div>
+        ) : (
+          <div style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-muted)' }}>
+            <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
+            <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 4 }}>
+              No processing jobs recorded yet
+            </div>
+            <div style={{ fontSize: 13 }}>
+              Enter a YouTube link or drop a video file above to generate your first Shorts.
+            </div>
+          </div>
+        )}
+      </div>
     </div>
 
-      {/* ── Clip Count Modal ────────────────────────── */}
-      {showModal && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 1000,
-          background: 'rgba(0,0,0,0.65)',
-          backdropFilter: 'blur(8px)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          animation: 'fadeIn 0.2s ease',
-        }}>
-          <div className="modal-scroll" style={{
-            background: 'linear-gradient(135deg, rgba(25,28,40,0.98) 0%, rgba(18,22,36,0.99) 100%)',
-            border: '1px solid rgba(99,102,241,0.3)',
-            borderRadius: 20,
-            padding: '36px 40px',
-            width: '100%',
-            maxWidth: 480,
-            maxHeight: '90vh',
-            overflowY: 'auto',
-            boxShadow: '0 30px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05), inset 0 1px 0 rgba(255,255,255,0.08)',
-            animation: 'slideUp 0.25s cubic-bezier(0.34,1.56,0.64,1)',
-            scrollbarWidth: 'thin',
-            scrollbarColor: 'rgba(99,102,241,0.4) transparent',
-          } as React.CSSProperties}>
-            {/* Modal Header */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 8 }}>
-              <div style={{
-                width: 44, height: 44, borderRadius: 12,
-                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                fontSize: 20, flexShrink: 0,
-                boxShadow: '0 4px 15px rgba(99,102,241,0.4)',
-              }}>✂️</div>
-              <div>
-                <div style={{ fontWeight: 800, fontSize: 20, color: '#fff', fontFamily: "'Space Grotesk', sans-serif" }}>
-                  {(clipMode === 'equal_split' || isPendingBatch) ? 'Customize Clip Settings' : 'How many Shorts?'}
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  {isPendingBatch ? `Batch URLs (${batchUrls.split('\n').filter(u => u.trim()).length} videos)` : pendingUrl ? `From: ${pendingUrl.slice(0, 45)}${pendingUrl.length > 45 ? '…' : ''}` : pendingFile ? `File: ${pendingFile.name}` : ''}
-                </div>
-              </div>
-            </div>
-
-            {clipMode === 'ai_highlights' && !isPendingBatch ? (
-              <>
-                <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 24, lineHeight: 1.6 }}>
-                  Choose how many clips to generate. The AI will pick the <strong style={{ color: 'var(--text-secondary)' }}>most viral moments</strong> from your video.
-                </p>
-
-                {/* Preset buttons */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 20 }}>
-                  {[2, 3, 5, 8, 10].map(n => (
-                    <button
-                      key={n}
-                      onClick={() => { setNumClips(n); setCustomClips(''); }}
-                      style={{
-                        padding: '14px 0',
-                        borderRadius: 12,
-                        border: numClips === n && customClips === ''
-                          ? '2px solid #6366f1'
-                          : '1px solid rgba(255,255,255,0.1)',
-                        background: numClips === n && customClips === ''
-                          ? 'rgba(99,102,241,0.2)'
-                          : 'rgba(255,255,255,0.04)',
-                        color: numClips === n && customClips === '' ? '#818cf8' : 'var(--text-secondary)',
-                        fontWeight: 700,
-                        fontSize: 18,
-                        cursor: 'pointer',
-                        transition: 'all 0.15s',
-                        fontFamily: "'Space Grotesk', sans-serif",
-                        boxShadow: numClips === n && customClips === '' ? '0 0 15px rgba(99,102,241,0.25)' : 'none',
-                      }}
-                      onMouseEnter={e => {
-                        if (numClips !== n || customClips !== '') {
-                          (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(99,102,241,0.4)';
-                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(99,102,241,0.08)';
-                        }
-                      }}
-                      onMouseLeave={e => {
-                        if (numClips !== n || customClips !== '') {
-                          (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.1)';
-                          (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)';
-                        }
-                      }}
-                    >
-                      {n}
-                      {n === 5 && <div style={{ fontSize: 9, fontWeight: 500, opacity: 0.6, marginTop: 2, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Default</div>}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Custom input */}
-                <div style={{ marginBottom: 28 }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                    Or enter a custom number (1–20)
-                  </label>
-                  <input
-                    type="number"
-                    className="input-field"
-                    placeholder="e.g. 7"
-                    value={customClips}
-                    onChange={e => {
-                      setCustomClips(e.target.value);
-                      setNumClips('');
-                    }}
-                    min={1}
-                    max={20}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-              </>
-            ) : (
-              <div style={{
-                marginBottom: 24, padding: '14px 16px', borderRadius: 12,
-                background: isPendingBatch ? 'rgba(16,185,129,0.08)' : 'rgba(99,102,241,0.1)',
-                border: isPendingBatch ? '1px solid rgba(16,185,129,0.25)' : '1px solid rgba(99,102,241,0.25)',
-                color: isPendingBatch ? '#6ee7b7' : '#a5b4fc',
-                fontSize: 13, lineHeight: 1.5, display: 'flex', alignItems: 'center', gap: 10
-              }}>
-                <span style={{ fontSize: 18 }}>{isPendingBatch ? '📦' : '⚡'}</span>
-                <div>
-                  {isPendingBatch ? (
-                    <><strong>Batch Mode:</strong> Each URL will be processed as a separate job. Clip count is determined per-video using your current mode ({clipMode === 'equal_split' ? 'Equal Split — auto-computed' : 'AI Highlights'}).</>
-                  ) : (
-                    <><strong>Equal Split Mode Active:</strong> Clip count is automatically computed based on total video length (Max 49s per clip for YouTube Shorts).</>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Max Clip Duration Selector */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                ⏱️ Max Clip Duration
-              </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
-                {[15, 30, 45, 49, 60].map(dur => (
-                  <button
-                    key={dur}
-                    type="button"
-                    onClick={() => setMaxClipDuration(dur)}
-                    style={{
-                      padding: '10px 0',
-                      borderRadius: 10,
-                      border: maxClipDuration === dur ? '2px solid #6366f1' : '1px solid rgba(255,255,255,0.08)',
-                      background: maxClipDuration === dur ? 'rgba(99,102,241,0.2)' : 'rgba(255,255,255,0.03)',
-                      color: maxClipDuration === dur ? '#818cf8' : 'var(--text-secondary)',
-                      fontWeight: 700,
-                      fontSize: 14,
-                      cursor: 'pointer',
-                      transition: 'all 0.15s',
-                      fontFamily: "'Space Grotesk', sans-serif",
-                      boxShadow: maxClipDuration === dur ? '0 0 12px rgba(99,102,241,0.2)' : 'none',
-                    }}
-                  >
-                    {dur}s
-                    {dur === 49 && <div style={{ fontSize: 8, opacity: 0.7, fontWeight: 500, marginTop: 2 }}>Optimal</div>}
-                    {dur === 60 && <div style={{ fontSize: 8, opacity: 0.7, fontWeight: 500, marginTop: 2 }}>Shorts Max</div>}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-
-            {/* Hook Title Toggle */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                🎯 Hook Title Overlay
-              </label>
-              <button
-                type="button"
-                onClick={() => setHookTitle(!hookTitle)}
-                style={{
-                  width: '100%',
-                  padding: '12px 14px',
-                  borderRadius: 12,
-                  border: hookTitle ? '2px solid #f59e0b' : '1px solid rgba(255,255,255,0.08)',
-                  background: hookTitle ? 'rgba(245,158,11,0.12)' : 'rgba(255,255,255,0.03)',
-                  color: hookTitle ? '#fbbf24' : 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                  textAlign: 'left',
-                  fontFamily: 'inherit',
-                  boxShadow: hookTitle ? '0 0 12px rgba(245,158,11,0.2)' : 'none',
-                }}
-                onMouseEnter={e => {
-                  if (!hookTitle) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(245,158,11,0.3)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(245,158,11,0.06)';
-                  }
-                }}
-                onMouseLeave={e => {
-                  if (!hookTitle) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                  }
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {hookTitle ? '✅ Enabled' : '⚫ Disabled'}
-                    </div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
-                      {hookTitle ? 'AI title burned as bold text at top of clip' : 'No static title overlay at top'}
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 16 }}>
-                    {hookTitle ? '🔤' : '🚫'}
-                  </div>
-                </div>
-              </button>
-            </div>
-
-            {/* B-Roll Overlay Toggle */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                🎬 AI B-Roll Overlay
-              </label>
-              <button
-                type="button"
-                onClick={() => setEnableBroll(!enableBroll)}
-                style={{
-                  width: '100%',
-                  padding: '12px 14px',
-                  borderRadius: 12,
-                  border: enableBroll ? '2px solid #14b8a6' : '1px solid rgba(255,255,255,0.08)',
-                  background: enableBroll ? 'rgba(20,184,166,0.12)' : 'rgba(255,255,255,0.03)',
-                  color: enableBroll ? '#2dd4bf' : 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                  textAlign: 'left',
-                  fontFamily: 'inherit',
-                  boxShadow: enableBroll ? '0 0 12px rgba(20,184,166,0.2)' : 'none',
-                }}
-                onMouseEnter={e => {
-                  if (!enableBroll) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(20,184,166,0.3)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(20,184,166,0.06)';
-                  }
-                }}
-                onMouseLeave={e => {
-                  if (!enableBroll) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                  }
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {enableBroll ? '✅ Enabled' : '⚫ Disabled'}
-                    </div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
-                      {enableBroll ? 'Contextual B-roll will be overlaid on the clip' : 'No B-roll — main footage only'}
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 16 }}>
-                    {enableBroll ? '🎬' : '📹'}
-                  </div>
-                </div>
-              </button>
-            </div>
-
-            {/* AI Kinetic Hook Intro Toggle */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                ⚡ AI Kinetic Hook Intro
-              </label>
-              <button
-                type="button"
-                onClick={() => setEnableHook(!enableHook)}
-                style={{
-                  width: '100%',
-                  padding: '12px 14px',
-                  borderRadius: 12,
-                  border: enableHook ? '2px solid #f59e0b' : '1px solid rgba(255,255,255,0.08)',
-                  background: enableHook ? 'rgba(245,158,11,0.12)' : 'rgba(255,255,255,0.03)',
-                  color: enableHook ? '#fbbf24' : 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s',
-                  textAlign: 'left',
-                  fontFamily: 'inherit',
-                  boxShadow: enableHook ? '0 0 12px rgba(245,158,11,0.2)' : 'none',
-                }}
-                onMouseEnter={e => {
-                  if (!enableHook) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(245,158,11,0.3)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(245,158,11,0.06)';
-                  }
-                }}
-                onMouseLeave={e => {
-                  if (!enableHook) {
-                    (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(255,255,255,0.08)';
-                    (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.03)';
-                  }
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {enableHook ? '✅ Enabled' : '⚫ Disabled'}
-                    </div>
-                    <div style={{ fontSize: 10, opacity: 0.6, marginTop: 2 }}>
-                      {enableHook ? 'AI curiosity hook prepended — stops the scroll instantly' : 'No hook intro — main clip starts immediately'}
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 16 }}>
-                    {enableHook ? '⚡' : '💤'}
-                  </div>
-                </div>
-              </button>
-            </div>
-
-            {/* AI Multi-Language Auto-Dubbing Selector */}
-            <div style={{ marginBottom: 28 }}>
-              <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                🌍 AI Auto-Dubbing & Voice Clone
-              </label>
-              <select
-                value={targetLanguage}
-                onChange={e => setTargetLanguage(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '12px 14px',
-                  borderRadius: 12,
-                  border: targetLanguage !== 'none' ? '2px solid #ec4899' : '1px solid rgba(255,255,255,0.08)',
-                  background: targetLanguage !== 'none' ? 'rgba(236,72,153,0.12)' : 'rgba(255,255,255,0.03)',
-                  color: targetLanguage !== 'none' ? '#f472b6' : 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  fontFamily: 'inherit',
-                  outline: 'none',
-                }}
-              >
-                <option value="none" style={{ background: '#12121a', color: '#fff' }}>🇺🇸 English (Original Audio)</option>
-                <option value="es" style={{ background: '#12121a', color: '#fff' }}>🇪🇸 Spanish (Español Dubbing)</option>
-                <option value="hi" style={{ background: '#12121a', color: '#fff' }}>🇮🇳 Hindi (हिंदी Dubbing)</option>
-                <option value="de" style={{ background: '#12121a', color: '#fff' }}>🇩🇪 German (Deutsch Dubbing)</option>
-                <option value="ja" style={{ background: '#12121a', color: '#fff' }}>🇯🇵 Japanese (日本語 Dubbing)</option>
-                <option value="pt" style={{ background: '#12121a', color: '#fff' }}>🇧🇷 Portuguese (Português Dubbing)</option>
-                <option value="fr" style={{ background: '#12121a', color: '#fff' }}>🇫🇷 French (Français Dubbing)</option>
-              </select>
-            </div>
-
-            {/* Default callout */}
-            {numClips === '' && customClips === '' && (
-              <div style={{
-                padding: '10px 14px', borderRadius: 10, marginBottom: 20,
-                background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
-                fontSize: 12, color: '#818cf8', display: 'flex', alignItems: 'center', gap: 8,
-              }}>
-                <span>💡</span>
-                <span>Nothing selected — will use your default setting of <strong>5 clips</strong>.</span>
-              </div>
-            )}
-
-            {/* Action buttons */}
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button
-                onClick={() => { setShowModal(false); setPendingUrl(''); setPendingFile(null); }}
-                style={{
-                  flex: 1, padding: '13px 0', borderRadius: 10,
-                  border: '1px solid rgba(255,255,255,0.1)',
-                  background: 'rgba(255,255,255,0.04)',
-                  color: 'var(--text-secondary)', fontSize: 14, fontWeight: 600, cursor: 'pointer',
-                  transition: 'all 0.15s',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.08)'; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(255,255,255,0.04)'; }}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmAndProcess}
-                style={{
-                  flex: 2, padding: '13px 0', borderRadius: 10,
-                  border: 'none',
-                  background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                  color: '#fff', fontSize: 14, fontWeight: 700, cursor: 'pointer',
-                  transition: 'all 0.2s',
-                  boxShadow: '0 4px 20px rgba(99,102,241,0.4)',
-                  fontFamily: "'Space Grotesk', sans-serif",
-                }}
-                onMouseEnter={e => {
-                  (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(-1px)';
-                  (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 6px 25px rgba(99,102,241,0.55)';
-                }}
-                onMouseLeave={e => {
-                  (e.currentTarget as HTMLButtonElement).style.transform = 'translateY(0)';
-                  (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 4px 20px rgba(99,102,241,0.4)';
-                }}
-              >
-                ⚡ Start Processing
-              </button>
-            </div>
-          </div>
-          <style dangerouslySetInnerHTML={{ __html: `
-            @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-            @keyframes slideUp { from { opacity: 0; transform: translateY(30px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
-            .modal-scroll::-webkit-scrollbar { width: 5px; }
-            .modal-scroll::-webkit-scrollbar-track { background: transparent; }
-            .modal-scroll::-webkit-scrollbar-thumb { background: rgba(99,102,241,0.4); border-radius: 99px; }
-            .modal-scroll::-webkit-scrollbar-thumb:hover { background: rgba(99,102,241,0.7); }
-          `}} />
-        </div>
-      )}
+      {/* ── Modernized YouTube Processing Configuration Modal ── */}
+      <ProcessVideoModal
+        isOpen={showModal}
+        onClose={() => {
+          if (!isSubmittingModal) {
+            setShowModal(false);
+            setPendingUrl('');
+            setPendingFile(null);
+            setIsPendingBatch(false);
+            setModalError('');
+          }
+        }}
+        onConfirm={confirmAndProcess}
+        pendingUrl={pendingUrl}
+        pendingFile={pendingFile}
+        isPendingBatch={isPendingBatch}
+        batchUrlsCount={batchUrls.split('\n').filter(u => u.trim()).length}
+        initialClipsCount={clipsCount}
+        initialClipMode={clipMode}
+        initialDuration={maxClipDuration}
+        initialLayout={reframeMode}
+        initialHookTitle={hookTitle}
+        initialEnableBroll={enableBroll}
+        initialEnableHook={enableHook}
+        initialTargetLanguage={targetLanguage}
+        isSubmitting={isSubmittingModal}
+        errorMessage={modalError}
+      />
     </>
   );
 }

@@ -36,6 +36,18 @@ celery_app.conf.update(
             "task": "backend.tasks.orchestration.stale_recovery_task",
             "schedule": 300,  # runs every 5 minutes
         },
+        "recover-stale-studio-batches": {
+            "task": "backend.tasks.studio_tasks.recover_stale_studio_batches_task",
+            "schedule": 300,  # runs every 5 minutes
+        },
+        "recover-stranded-publish-jobs": {
+            "task": "recover_stranded_publish_jobs",
+            "schedule": 120,  # runs every 2 minutes
+        },
+        "sweep-pending-decisions": {
+            "task": "backend.tasks.orchestration.sweep_pending_decisions_task",
+            "schedule": 15,  # runs every 15 seconds
+        },
     },
 )
 
@@ -50,5 +62,8 @@ celery_app.conf.update(
         "backend.tasks.clip_tasks",
         "backend.tasks.scheduler", # if exists
         "backend.tasks.storage_tasks",
+        "backend.tasks.hook_tasks",
+        "backend.tasks.dubbing_tasks",
+        "backend.tasks.studio_tasks",
     ]
 )

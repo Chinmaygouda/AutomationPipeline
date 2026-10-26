@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { getClipRetention, applyAutofix as apiApplyAutofix, getSfxPlan, generateSfxPlan, applySfxPlan, SFXPlan } from '@/lib/api';
 
 interface DropoffRisk {
   start_time: number;
@@ -17,41 +18,45 @@ interface RetentionHeatmapProps {
 
 export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
   const [data, setData] = useState<{ overall_score: number; risks: DropoffRisk[] } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [autofixing, setAutofixing] = useState(false);
   const [applyingSfx, setApplyingSfx] = useState(false);
 
-  const fetchRetentionData = async () => {
+  const fetchRetentionData = useCallback(() => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await fetch(`/api/clips/${clipId}/retention`);
-      if (!res.ok) {
-        throw new Error('Failed to load retention data');
-      }
-      const json = await res.json();
-      setData(json);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+    setRetryCount((c) => c + 1);
+  }, []);
 
   useEffect(() => {
-    fetchRetentionData();
-  }, [clipId]);
+    let ignore = false;
+    getClipRetention(clipId)
+      .then((json) => {
+        if (!ignore) {
+          setData(json);
+          setError(null);
+          setLoading(false);
+        }
+      })
+      .catch((err: any) => {
+        if (!ignore) {
+          setError(err.message || 'Failed to load retention data');
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      ignore = true;
+    };
+  }, [clipId, retryCount]);
 
   const applyAutofix = async () => {
     setAutofixing(true);
     try {
-      const res = await fetch(`/api/clips/${clipId}/autofix`, { method: 'POST' });
-      if (!res.ok) {
-        throw new Error('Failed to apply autofix');
-      }
-      const json = await res.json();
-      alert(`Auto-fix applied. Re-rendering clip with ${json.interventions} interventions! Check console for status.`);
+      const json = await apiApplyAutofix(clipId);
+      alert(`Auto-fix variant rendering started with ${json.interventions} zoom interventions! You can preview it in the clip preview modal once complete.`);
     } catch (err: any) {
       alert(`Error applying Auto-fix: ${err.message}`);
     } finally {
@@ -62,17 +67,21 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
   const applySfx = async () => {
     setApplyingSfx(true);
     try {
-      const planRes = await fetch(`/api/clips/${clipId}/sfx-plan`);
-      if (!planRes.ok) throw new Error('Failed to generate SFX plan');
-      const plan = await planRes.json();
-      
-      const applyRes = await fetch(`/api/clips/${clipId}/sfx-apply`, { 
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(plan)
-      });
-      if (!applyRes.ok) throw new Error('Failed to apply SFX');
-      
+      let plan: SFXPlan;
+      try {
+        plan = await getSfxPlan(clipId);
+      } catch {
+        plan = await generateSfxPlan(clipId);
+      }
+      if (!plan.placements || plan.placements.length === 0) {
+        alert("No suitable sound-effect placements were found. The clip was not modified.");
+        return;
+      }
+      const res = await applySfxPlan(clipId, plan);
+      if (res.applied === false) {
+        alert(res.message || "No suitable sound-effect placements were found. The clip was not modified.");
+        return;
+      }
       alert(`Auto-SFX applied! Task started. Note: This creates a new ClipVariant.`);
     } catch (err: any) {
       alert(`Error applying Auto-SFX: ${err.message}`);
@@ -97,7 +106,7 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
         <div>
           <div style={{ fontSize: 14, fontWeight: 700, color: '#60a5fa' }}>Retention Heatmap & Auto-Fix</div>
           <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.6)', marginTop: 4 }}>
-            Heuristic Retention-Risk Score: <span style={{ fontWeight: 'bold', color: '#fff' }}>{(data.overall_score * 100).toFixed(0)} / 100</span>
+            Retention Health Score: <span style={{ fontWeight: 'bold', color: '#fff' }}>{(data.overall_score > 1.0 ? Math.min(100, Math.max(0, data.overall_score)) : Math.min(100, Math.max(0, data.overall_score * 100))).toFixed(0)} / 100</span>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>

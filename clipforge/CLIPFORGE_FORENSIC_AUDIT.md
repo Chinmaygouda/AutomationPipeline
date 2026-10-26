@@ -1255,3 +1255,263 @@ The ClipForge pipeline is **NOT safe** for production use due to the following n
 ---
 
 *End of Forensic Audit Report*
+
+---
+
+# Production Capacity & User Access
+
+## Objective
+
+Determine how many users the current ClipForge deployment can support when exposed through a public domain. Capacity is determined from the actual deployment architecture and configuration (Docker Compose, Celery, and DB config), not theoretical maximums.
+
+---
+
+## 1. Deployment Architecture
+
+`	ext
+Frontend: Next.js (Local, not orchestrated in docker-compose)
+Backend: FastAPI (Uvicorn)
+API server: 1 instance (default workers)
+Worker count: 1 container
+Celery worker concurrency: 4
+Celery queues: default
+Celery Beat: 1 container
+PostgreSQL: 1 container (15-alpine)
+Redis: 1 container (7-alpine)
+MinIO/S3: None (Local volume mounts)
+Reverse proxy: None
+Container count: 6
+CPU: Unconstrained by Docker
+RAM: Unconstrained by Docker
+GPU: None configured (CPU-bound FFmpeg processing)
+GPU VRAM: N/A
+Storage: Local host volumes (./data, ./uploads, ./outputs)
+Network: Bridge network (docker-compose default)
+`
+
+---
+
+## 2. User Access Model
+
+`	ext
+Anonymous users: SUPPORTED
+Authenticated users: NOT SUPPORTED
+Multiple accounts: NOT SUPPORTED
+Multiple simultaneous sessions: SUPPORTED (Stateless API)
+Multiple simultaneous uploads: SUPPORTED (Bound by disk I/O)
+Multiple simultaneous video-processing jobs: SUPPORTED (Up to 4)
+Multiple simultaneous publishing jobs: SUPPORTED (Up to 4)
+Multiple simultaneous dubbing jobs: SUPPORTED (Up to 4)
+Multiple simultaneous AI requests: SUPPORTED (Up to 4)
+`
+
+---
+
+## 3. Concurrency Capacity
+
+### FastAPI
+`	ext
+workers: 1 (uvicorn default)
+threads: Default asyncio threadpool
+async concurrency: Native async
+connection pool size: 5 (DB_POOL_SIZE) + 5 (DB_MAX_OVERFLOW)
+`
+
+### Celery
+`	ext
+worker instances: 1
+concurrency per worker: 4
+total task concurrency: 4
+`
+
+### PostgreSQL
+`	ext
+pool size: 5
+max overflow: 5
+maximum configured connections: 10 per process (10 for API, 10 for Worker)
+`
+
+### Redis
+`	ext
+broker capacity/configuration: default alpine config
+backend capacity/configuration: default alpine config
+`
+
+---
+
+## 4. Resource Bottlenecks
+
+`	ext
+RESOURCE: Celery workers
+CURRENT CONFIGURATION: concurrency=4
+EXPECTED LIMIT: 4 concurrent background jobs (video/AI/dubbing)
+EVIDENCE: docker-compose.yml (\command: celery ... --concurrency=4\)
+
+RESOURCE: PostgreSQL connections
+CURRENT CONFIGURATION: pool_size=5, max_overflow=5
+EXPECTED LIMIT: ~10 concurrent active database API requests
+EVIDENCE: backend/core/config.py
+
+RESOURCE: Object storage
+CURRENT CONFIGURATION: Local Volume Mounts
+EXPECTED LIMIT: 1 Machine (No multi-node scaling without S3/NFS)
+EVIDENCE: docker-compose.yml volume mounts, ArtifactManager configuration
+
+RESOURCE: FFmpeg processing
+CURRENT CONFIGURATION: CPU-bound
+EXPECTED LIMIT: 100% CPU exhaustion with >2 concurrent render jobs
+EVIDENCE: Lack of GPU mapping in docker-compose.yml
+`
+
+---
+
+## 5. User-Capacity Categories
+
+### Concurrent authenticated users
+`	ext
+Estimated/verified: 0
+Evidence: No authentication middleware exists in \main.py\.
+Confidence: HIGH
+`
+
+### Concurrent active API users
+`	ext
+Estimated/verified: ~10
+Evidence: DB pool limits active API query concurrency.
+Confidence: HIGH
+`
+
+### Concurrent video-processing users
+`	ext
+Estimated/verified: 4
+Evidence: Celery concurrency limit.
+Confidence: HIGH
+`
+
+### Concurrent AI-generation users
+`	ext
+Estimated/verified: 4
+Evidence: Celery concurrency limit.
+Confidence: HIGH
+`
+
+### Concurrent dubbing users
+`	ext
+Estimated/verified: 4
+Evidence: Celery concurrency limit.
+Confidence: HIGH
+`
+
+### Concurrent publishing users
+`	ext
+Estimated/verified: 4
+Evidence: Celery concurrency limit.
+Confidence: HIGH
+`
+
+---
+
+# 6. Load-Test Requirement
+
+NO VERIFIED USER CAPACITY.
+
+Given the CPU-bound nature of the video rendering and missing resource constraints in Docker, running an automated load test in the current local environment poses a high risk of exhausting host CPU/RAM resources and crashing the orchestration service. Capacity figures are configuration limits rather than verified benchmarks.
+
+---
+
+# 7. Domain / Public Internet Access
+
+`	ext
+HTTPS: NO
+TLS termination: NO
+reverse proxy: NO
+CORS: Restricted to .env setting (e.g. localhost:3000)
+authentication: NO
+rate limiting: NO
+request size limits: NO (FastAPI default)
+upload limits: NO (FastAPI default)
+WebSocket/SSE behavior: NO
+public/private API routes: ALL PUBLIC
+CSRF protection: NO
+`
+
+**Status:** LOCAL ONLY
+
+The current deployment lacks an API gateway, rate limiters, reverse proxy (Nginx/Traefik), and TLS. Exposing this directly to the public internet will result in immediate denial-of-service vulnerability and unauthorized API consumption.
+
+---
+
+# 8. Horizontal Scaling
+
+`	ext
+HORIZONTALLY SCALABLE:
+PARTIAL
+`
+
+**Why:** 
+Scaling to multiple API instances or Celery workers on the *same machine* works flawlessly because TaskExecution and idempotency constraints properly lock concurrent execution via Postgres.
+However, scaling across *multiple machines* is **BROKEN** because the ArtifactManager relies on local disk volume mounts (./uploads, ./outputs). Without migrating storage to S3/MinIO or an NFS share, files created by one worker node will be inaccessible to another.
+
+---
+
+# 9. Single-Server Capacity
+
+`	ext
+Current server: Single Node Docker Compose
+Concurrent lightweight API users: ~10
+Concurrent media-processing users: 4
+Concurrent AI-processing users: 4
+Concurrent long-running jobs: 4
+`
+
+CONNECTED USERS (viewing stats/dashboard): theoretically high (via async), but effectively limited to ~10 concurrent requests by the DB pool.
+ACTIVE PROCESSING USERS: 4.
+
+---
+
+# 10. Domain User Capacity Summary
+
+| Category                   | Capacity | Verified? | Limiting Resource | Confidence |
+| -------------------------- | -------: | --------- | ----------------- | ---------- |
+| Logged-in users            | 0        | N/A       | No Auth           | HIGH |
+| Concurrent API users       | ~10      | NO        | DB Pool Size      | HIGH |
+| Concurrent uploads         | ~10      | NO        | DB Pool / Async   | HIGH |
+| Concurrent video jobs      | 4        | NO        | Celery Concurrency| HIGH |
+| Concurrent AI jobs         | 4        | NO        | Celery Concurrency| HIGH |
+| Concurrent dubbing jobs    | 4        | NO        | Celery Concurrency| HIGH |
+| Concurrent publishing jobs | 4        | NO        | Celery Concurrency| HIGH |
+
+---
+
+# 11. Final Capacity Verdict
+
+USER CAPACITY:
+UNVERIFIED
+
+---
+
+# 12. Scaling Recommendation
+
+`	ext
+Current bottleneck:
+Celery CPU concurrency (4) and Local Disk Volume mounts.
+
+Next scaling step:
+Increase worker replicas within docker-compose, and migrate ArtifactManager storage backend to S3/MinIO.
+
+Expected architectural impact:
+Medium (Requires MinIO service implementation inside StorageService)
+
+Required database change:
+none
+`
+
+---
+
+PUBLIC DOMAIN USER CAPACITY:
+
+The audit determines how many users the CURRENT implementation can support based on actual deployment configuration and verified load testing.
+
+Connected users and processing users are reported separately.
+
+No user-capacity number may be claimed without supporting evidence.

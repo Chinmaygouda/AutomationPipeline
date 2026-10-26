@@ -8,10 +8,19 @@ logger = logging.getLogger(__name__)
 class OutputValidatorError(Exception):
     pass
 
-def validate_video_output(video_path: Path, expected_duration: float = None, require_audio: bool = False, expected_width: int = None, expected_height: int = None):
+def validate_video_output(
+    video_path: Path,
+    expected_duration: float = None,
+    require_audio: bool = False,
+    expected_width: int = None,
+    expected_height: int = None,
+    max_duration: float = 30.0
+):
     """
     Validates that a video file is a valid media artifact.
+    Enforces Shorts max_duration limit (default 30.0s).
     """
+    video_path = Path(video_path)
     if not video_path.exists():
         raise OutputValidatorError(f"File does not exist: {video_path}")
         
@@ -64,6 +73,11 @@ def validate_video_output(video_path: Path, expected_duration: float = None, req
     actual_duration = float(format_info.get("duration", 0.0))
     if actual_duration <= 0.0:
         raise OutputValidatorError(f"Invalid duration {actual_duration} for {video_path}")
+
+    if max_duration is not None and actual_duration > (max_duration + 0.1):
+        raise OutputValidatorError(
+            f"Duration {actual_duration}s exceeds maximum Shorts duration limit of {max_duration}s"
+        )
         
     # If we expect a duration, check if it roughly matches (within 0.5s tolerance)
     if expected_duration is not None:

@@ -3,6 +3,7 @@ Scene Detector — PySceneDetect based camera cut and visual activity analyzer
 """
 from pathlib import Path
 def detect_scenes(video_path: Path) -> list[tuple[float, float]]:
+    video_path = Path(video_path)
     """
     Detect camera cuts (scene changes) in the video.
     Returns a list of (start_seconds, end_seconds) for each scene.

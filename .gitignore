@@ -45,17 +45,43 @@ out/
 # ClipForge Specific Media & Config
 clipforge/.env
 clipforge/youtube_token.json
+clipforge/tokens/
+clipforge/youtube_token*.json
 clipforge/uploads/
 clipforge/outputs/
 clipforge/brain/
 clipforge/backend/cookies.txt
 
-# OS Files
+# OS & Scratch Files
 .DS_Store
 Thumbs.db
 desktop.ini
 clipforge/tmp/
 clipforge/scratch/
-clipforge/*.mp4
-clipforge/*.wav
-clipforge/*.mp3
+*.mp4
+*.wav
+*.mp3
+*.pcm
+clipforge/*_out.txt
+clipforge/*_output.txt
+clipforge/*_errors.txt
+clipforge/*_logs.txt
+clipforge/frontend/*_out.txt
+clipforge/frontend/*_output.txt
+clipforge/frontend/*_errors.txt
+clipforge/frontend/*_logs.txt
+clipforge/git_*.txt
+clipforge/pre_phase_*.txt
+publisher_diff.txt
+clipforge/job_status.json
+clipforge/storage_cleanup_journals/
+clipforge/frontend/eslint_output.json
+*.har
+clip_cutter_old.py
+clipforge/clip_cutter_old.py
+clipforge/scratch_check_clips.py
+clipforge/test_2_ws.js
+clipforge/test_6_cleanup.py
+clipforge/test_inline_pipeline.py
+clipforge/test_reframe.py
+

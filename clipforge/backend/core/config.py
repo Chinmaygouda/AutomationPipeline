@@ -9,14 +9,18 @@ class Settings(BaseSettings):
     SCORING_MODE: str = "prod"  # "prod" or "test"
     PUBLISH_MODE: str = "test"  # "prod" or "test"
 
+    # Security
+    SECRET_KEY: str = "clipforge_default_secret_key_change_in_prod"
+    STORAGE_IDENTITY_SECRET: str = ""
+
     # Paths
     BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
     OUTPUT_DIR: Path = BASE_DIR / "outputs"
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5433/clipforge_utf8"
-    SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5433/clipforge_utf8"
+    DATABASE_URL: str = "postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5433/clipforge"
+    SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5433/clipforge"
 
     # Connection Pooling
     DB_POOL_SIZE: int = 5
@@ -34,15 +38,10 @@ class Settings(BaseSettings):
     YOUTUBE_CLIENT_ID: str = ""
     YOUTUBE_CLIENT_SECRET: str = ""
     YOUTUBE_REFRESH_TOKEN: str = ""
-    YOUTUBE_TOKEN_FILE: str = "youtube_token.json"
+    YOUTUBE_TOKEN_FILE: str = "/app/tokens/youtube_token.json"
     YOUTUBE_OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/publish/oauth-callback"
 
-    # Ollama (local AI)
-    OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_ORCHESTRATOR_MODEL: str = "qwen2.5:7b"
-    OLLAMA_WORKER_MODEL: str = "qwen2.5-coder:3b"
-
-    # Cloud APIs (optional, recommended for production speed)
+    # Cloud APIs (OpenRouter, Groq, Nvidia)
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "whisper-large-v3-turbo"
     OPENROUTER_API_KEY: str = ""
@@ -56,7 +55,7 @@ class Settings(BaseSettings):
 
     # Clip Settings
     MIN_CLIP_DURATION: int = 15
-    MAX_CLIP_DURATION: int = 49
+    MAX_CLIP_DURATION: int = 40
     CLIPS_PER_VIDEO: int = 5
     REFRAME_MODE: str = "blur"  # crop | fit | blur | template
 

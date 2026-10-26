@@ -70,19 +70,33 @@ class MockVoiceProvider(BaseVoiceProvider):
 
 class VoiceoverEngine:
     def __init__(self):
-        # Could inject providers here, defaulting to mock
-        self.provider = MockVoiceProvider()
+        self._providers = {
+            "mock": MockVoiceProvider(),
+        }
+        
+        # Try to register local TTS if available
+        try:
+            from backend.services.local_tts_provider import LocalTTSVoiceProvider
+            self._providers["local_tts"] = LocalTTSVoiceProvider()
+        except ImportError:
+            logger.warning("LocalTTSVoiceProvider could not be imported.")
 
     async def execute_plan(
         self,
         clip_id: str,
         segments: list[VoiceoverSegment],
-        output_dir: Path
+        output_dir: Path,
+        provider_name: str = "mock"
     ) -> list[VoiceoverArtifact]:
         
+        provider = self._providers.get(provider_name)
+        if not provider:
+            logger.warning(f"Provider '{provider_name}' not found, falling back to mock")
+            provider = self._providers.get("mock")
+            
         artifacts = []
         for seg in segments:
-            art = await self.provider.generate_voiceover(clip_id, seg, output_dir)
+            art = await provider.generate_voiceover(clip_id, seg, output_dir)
             artifacts.append(art)
         
         return artifacts

@@ -18,10 +18,48 @@ SCOPES = [
 ]
 
 
-def get_youtube_client():
-    """Build authenticated YouTube API client."""
+def _resolve_token_dir() -> Path:
+    """Resolve the directory containing YouTube tokens (Docker /app or host filesystem)."""
+    base = Path(settings.YOUTUBE_TOKEN_FILE).parent
+    if base.exists():
+        return base
+    workspace_dir = Path(__file__).resolve().parent.parent.parent / "tokens"
+    if workspace_dir.exists():
+        return workspace_dir
+    return base
+
+
+def _resolve_token_file(channel_id: str = None) -> Path:
+    """Resolve the token file path cross-platform."""
+    token_dir = _resolve_token_dir()
+    if channel_id:
+        chan_file = token_dir / f"youtube_token_{channel_id}.json"
+        if chan_file.exists():
+            return chan_file
+    return token_dir / "youtube_token.json"
+
+
+def get_youtube_client(channel_id: str = None):
+    """Build authenticated YouTube API client with robust ID and token resolution."""
     creds = None
-    token_file = Path(settings.YOUTUBE_TOKEN_FILE)
+    resolved_channel_id = channel_id
+
+    if channel_id:
+        # If channel_id is an internal DB ID (non-UC prefix), resolve to youtube_channel_id
+        if not channel_id.startswith("UC"):
+            try:
+                from backend.models.database import SyncSessionLocal
+                from backend.models.models import Channel
+                with SyncSessionLocal() as session:
+                    ch = session.query(Channel).filter(
+                        (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)
+                    ).first()
+                    if ch and ch.youtube_channel_id:
+                        resolved_channel_id = ch.youtube_channel_id
+            except Exception:
+                pass
+
+    token_file = _resolve_token_file(resolved_channel_id)
 
     if token_file.exists():
         creds = Credentials.from_authorized_user_file(str(token_file), SCOPES)
@@ -29,29 +67,25 @@ def get_youtube_client():
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
+            with open(token_file, "w") as f:
+                f.write(creds.to_json())
         else:
-            if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
-                raise ValueError(
-                    "YouTube OAuth credentials not configured. "
-                    "Add YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET to .env"
-                )
-            # Build client secrets dict
-            client_config = {
-                "installed": {
-                    "client_id": settings.YOUTUBE_CLIENT_ID,
-                    "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-                    "redirect_uris": ["urn:ietf:wg:oauth:2.0:oob", "http://localhost"],
-                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                    "token_uri": "https://oauth2.googleapis.com/token",
-                }
-            }
-            flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
-            creds = flow.run_local_server(port=8080)
+            raise ValueError(f"YouTube authorization required for destination channel {channel_id or 'default'}. No valid credentials found.")
 
-        with open(token_file, "w") as f:
-            f.write(creds.to_json())
+    client = build("youtube", "v3", credentials=creds)
+    
+    if resolved_channel_id and resolved_channel_id.startswith("UC"):
+        try:
+            resp = client.channels().list(part="id", mine=True).execute()
+            if not resp.get("items"):
+                raise ValueError("Could not determine authenticated YouTube channel.")
+            auth_channel_id = resp["items"][0]["id"]
+            if auth_channel_id != resolved_channel_id:
+                raise ValueError(f"Credential mismatch: requested channel {resolved_channel_id} but authenticated as {auth_channel_id}")
+        except Exception as e:
+            raise ValueError(f"Channel identity verification failed: {e}")
 
-    return build("youtube", "v3", credentials=creds)
+    return client
 
 
 def upload_short(
@@ -65,6 +99,9 @@ def upload_short(
     category: str = "22",
     license_type: str = "youtube",
     idempotency_key: str = None,
+    channel_id: str = None,
+    progress_callback: callable = None,
+    clip_id: str = None,
 ) -> dict:
     """
     Upload a video as a YouTube Short.
@@ -72,9 +109,20 @@ def upload_short(
     """
     # Test Mode execution
     if getattr(settings, "PUBLISH_MODE", "prod") == "test":
-        return _mock_upload_short(title, description, idempotency_key)
+        return _mock_upload_short(
+            title=title,
+            description=description,
+            idempotency_key=idempotency_key,
+            progress_callback=progress_callback,
+            clip_id=clip_id,
+            tags=tags,
+            privacy=privacy,
+            made_for_kids=made_for_kids,
+            category=category,
+            license_type=license_type,
+        )
 
-    youtube = get_youtube_client()
+    youtube = get_youtube_client(channel_id=channel_id)
 
     # YouTube Shorts: add #Shorts to title/description
     if "#Shorts" not in title and "#shorts" not in title:
@@ -115,16 +163,22 @@ def upload_short(
 
     response = None
     while response is None:
-        _, response = request.next_chunk()
+        chunk_status, response = request.next_chunk()
+        if chunk_status and progress_callback:
+            try:
+                progress_callback(chunk_status.resumable_progress, chunk_status.total_size, chunk_status.progress())
+            except Exception:
+                pass
 
     video_id = response["id"]
 
     # Set thumbnail if provided
     if thumbnail_path and thumbnail_path.exists():
         try:
+            mime = "image/png" if str(thumbnail_path).lower().endswith(".png") else "image/jpeg"
             youtube.thumbnails().set(
                 videoId=video_id,
-                media_body=MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg"),
+                media_body=MediaFileUpload(str(thumbnail_path), mimetype=mime),
             ).execute()
         except Exception as e:
             print(f"[Publisher] Thumbnail upload failed: {e}")
@@ -132,29 +186,37 @@ def upload_short(
     # ── Insert tracking entry after successful upload ───────────────────────
     try:
         from backend.models.database import SyncSessionLocal
-        from backend.models.models import VideoTrackingQueue
+        from backend.models.models import VideoTrackingQueue, Clip
         import uuid
         from datetime import datetime, timedelta, timezone
 
-        extracted_clip_id = Path(video_path).parent.name
-        if not extracted_clip_id or extracted_clip_id in ("uploads", "outputs", "backend", "tmp", "") or len(extracted_clip_id) < 10:
-            extracted_clip_id = video_id
+        target_clip_id = clip_id
+        if not target_clip_id:
+            extracted = Path(video_path).parent.name
+            if extracted and extracted not in ("uploads", "outputs", "backend", "tmp", "") and len(extracted) >= 10:
+                target_clip_id = extracted
+            else:
+                target_clip_id = video_id
 
         with SyncSessionLocal() as session:
-            now = datetime.now(timezone.utc)
-            next_check = now + timedelta(hours=2)
-            queue_item = VideoTrackingQueue(
-                id=str(uuid.uuid4()),
-                clip_id=extracted_clip_id,
-                youtube_video_id=video_id,
-                uploaded_at=now,
-                next_check_at=next_check,
-                optimization_attempts=0,
-                status="active"
-            )
-            session.add(queue_item)
-            session.commit()
-            print(f"[Publisher] Successfully added {extracted_clip_id} to tracking queue (next check: {next_check.isoformat()})")
+            # Respect foreign key relationship with clips table
+            if session.query(Clip).filter_by(id=target_clip_id).first():
+                existing = session.query(VideoTrackingQueue).filter_by(youtube_video_id=video_id).first()
+                if not existing:
+                    now = datetime.now(timezone.utc)
+                    next_check = now + timedelta(hours=2)
+                    queue_item = VideoTrackingQueue(
+                        id=str(uuid.uuid4()),
+                        clip_id=target_clip_id,
+                        youtube_video_id=video_id,
+                        uploaded_at=now,
+                        next_check_at=next_check,
+                        optimization_attempts=0,
+                        status="active"
+                    )
+                    session.add(queue_item)
+                    session.commit()
+                    print(f"[Publisher] Successfully added {target_clip_id} to tracking queue (next check: {next_check.isoformat()})")
     except Exception as db_err:
         print(f"[Publisher] Failed to insert tracking entry: {db_err}")
 
@@ -164,50 +226,34 @@ def upload_short(
         "title": short_title,
     }
 
-def check_external_youtube_state(idempotency_key: str) -> str | None:
-    """
-    Checks if a video was already published with the given idempotency key.
-    Returns the external ID if found, else None.
-    """
-    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
-        mock_file = Path(settings.BASE_DIR) / "mock_external_state.json"
-        if not mock_file.exists():
-            return None
-        try:
-            with open(mock_file, "r") as f:
-                data = json.load(f)
-            return data.get(idempotency_key)
-        except Exception:
-            return None
 
-    # Prod mode: check via YouTube API
-    try:
-        youtube = get_youtube_client()
-        # Search the user's channel for the latest videos
-        request = youtube.search().list(part="id,snippet", forMine=True, type="video", maxResults=20, order="date")
-        response = request.execute()
-        
-        for item in response.get("items", []):
-            video_id = item["id"]["videoId"]
-            # To see the full description, we need to fetch the specific video snippet
-            vid_req = youtube.videos().list(part="snippet", id=video_id)
-            vid_resp = vid_req.execute()
-            if vid_resp.get("items"):
-                desc = vid_resp["items"][0]["snippet"]["description"]
-                if f"[idemp:{idempotency_key}]" in desc:
-                    return video_id
-        return None
-    except Exception as e:
-        print(f"[Publisher] Failed to check external state: {e}")
-        return None
-
-
-def _mock_upload_short(title: str, description: str, idempotency_key: str) -> dict:
+def _mock_upload_short(
+    title: str,
+    description: str,
+    idempotency_key: str,
+    progress_callback: callable = None,
+    clip_id: str = None,
+    tags: list[str] = None,
+    privacy: str = "public",
+    made_for_kids: bool = False,
+    category: str = "22",
+    license_type: str = "youtube",
+) -> dict:
     import uuid
     import time
     
     print("[Publisher] Running in TEST mode. Simulating upload...")
-    time.sleep(2) # simulate network delay
+    if progress_callback:
+        try:
+            progress_callback(500, 1000, 0.5)
+        except Exception:
+            pass
+    time.sleep(1) # simulate network delay
+    if progress_callback:
+        try:
+            progress_callback(1000, 1000, 1.0)
+        except Exception:
+            pass
     video_id = f"mock_{uuid.uuid4().hex[:8]}"
     
     if idempotency_key:
@@ -219,21 +265,140 @@ def _mock_upload_short(title: str, description: str, idempotency_key: str) -> di
                     data = json.load(f)
             except Exception:
                 pass
-        data[idempotency_key] = video_id
+        data[idempotency_key] = {
+            "video_id": video_id,
+            "title": title,
+            "description": description,
+            "tags": tags or [],
+            "privacy": privacy,
+            "made_for_kids": made_for_kids,
+            "category": category,
+            "license": license_type,
+        }
         with open(mock_file, "w") as f:
             json.dump(data, f)
+
+    # Insert tracking queue in mock test mode if clip exists
+    if clip_id:
+        try:
+            from backend.models.database import SyncSessionLocal
+            from backend.models.models import VideoTrackingQueue, Clip
+            from datetime import datetime, timedelta, timezone
+            with SyncSessionLocal() as session:
+                if session.query(Clip).filter_by(id=clip_id).first():
+                    existing = session.query(VideoTrackingQueue).filter_by(youtube_video_id=video_id).first()
+                    if not existing:
+                        now = datetime.now(timezone.utc)
+                        next_check = now + timedelta(hours=2)
+                        session.add(VideoTrackingQueue(
+                            id=str(uuid.uuid4()),
+                            clip_id=clip_id,
+                            youtube_video_id=video_id,
+                            uploaded_at=now,
+                            next_check_at=next_check,
+                            optimization_attempts=0,
+                            status="active"
+                        ))
+                        session.commit()
+        except Exception as e:
+            pass
             
     return {
         "id": video_id,
         "url": f"https://www.youtube.com/shorts/{video_id}",
         "title": f"{title} (Mock)",
+        "description": description,
+        "tags": tags or [],
+        "privacy": privacy,
+        "made_for_kids": made_for_kids,
+        "category": category,
+        "license": license_type,
     }
+
+
+def check_external_youtube_state(idempotency_key: str, channel_id: str = None) -> str | None:
+    """
+    Checks if a video was already published with the given idempotency key.
+    
+    Returns:
+        - video_id (str): if the video was found on YouTube
+        - None: if definitely not found (safe to retry)
+        - "MANUAL_REVIEW_REQUIRED": if search depth was exhausted
+          and the upload may exist beyond the search window
+    """
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        mock_file = Path(settings.BASE_DIR) / "mock_external_state.json"
+        if not mock_file.exists():
+            return None
+        try:
+            with open(mock_file, "r") as f:
+                data = json.load(f)
+            val = data.get(idempotency_key)
+            if isinstance(val, dict):
+                return val.get("video_id")
+            return val
+        except Exception:
+            return None
+
+    # Prod mode: check via YouTube API with pagination
+    MAX_PAGES = 3  # 50 results per page = 150 videos max
+    try:
+        youtube = get_youtube_client(channel_id=channel_id)
+        next_page_token = None
+        total_checked = 0
+        
+        for page in range(MAX_PAGES):
+            request_params = {
+                "part": "id,snippet",
+                "forMine": True,
+                "type": "video",
+                "maxResults": 50,
+                "order": "date",
+            }
+            if next_page_token:
+                request_params["pageToken"] = next_page_token
+                
+            request = youtube.search().list(**request_params)
+            response = request.execute()
+            
+            items = response.get("items", [])
+            if not items:
+                break
+                
+            for item in items:
+                video_id = item["id"]["videoId"]
+                vid_req = youtube.videos().list(part="snippet", id=video_id)
+                vid_resp = vid_req.execute()
+                if vid_resp.get("items"):
+                    desc = vid_resp["items"][0]["snippet"]["description"]
+                    if f"[idemp:{idempotency_key}]" in desc:
+                        return video_id
+                total_checked += 1
+            
+            next_page_token = response.get("nextPageToken")
+            if not next_page_token:
+                # No more pages — we've searched everything
+                return None
+        
+        # Exhausted MAX_PAGES but more results exist
+        # Cannot confidently say the upload doesn't exist
+        print(f"[Publisher] Reconciliation searched {total_checked} videos "
+              f"but more exist. Manual review required for key: {idempotency_key}")
+        return "MANUAL_REVIEW_REQUIRED"
+        
+    except Exception as e:
+        print(f"[Publisher] Failed to check external state: {e}")
+        return None
+
+
+
 
 def update_video_metadata(
     youtube_video_id: str,
     title: str,
     description: str,
     tags: list[str] | None = None,
+    channel_id: str = None,
 ) -> dict:
     """
     Update the title, description, and tags of an already-published YouTube video.
@@ -241,7 +406,24 @@ def update_video_metadata(
 
     Returns the updated video resource snippet.
     """
-    youtube = get_youtube_client()
+    # Enforce YouTube 500-char tag payload safety (limit to 450 chars)
+    raw_tags = (tags or []) + ["shorts", "viral", "trending"]
+    cleaned_tags = []
+    current_tag_len = 0
+    for tag in raw_tags:
+        if current_tag_len + len(tag) + 1 <= 450:
+            cleaned_tags.append(tag)
+            current_tag_len += len(tag) + 1
+
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        return {
+            "title": title[:100],
+            "description": description[:5000],
+            "tags": cleaned_tags,
+            "categoryId": "22",
+        }
+
+    youtube = get_youtube_client(channel_id=channel_id)
 
     # Fetch current snippet (categoryId is required in the update body)
     current = youtube.videos().list(
@@ -254,7 +436,7 @@ def update_video_metadata(
     snippet = current["items"][0]["snippet"]
     snippet["title"] = title[:100]
     snippet["description"] = description[:5000]
-    snippet["tags"] = (tags or []) + ["shorts", "viral", "trending"]
+    snippet["tags"] = cleaned_tags
 
     response = youtube.videos().update(
         part="snippet",
@@ -263,67 +445,648 @@ def update_video_metadata(
     return response.get("snippet", {})
 
 
-def get_channel_info() -> dict:
-    """Get authenticated user's channel info."""
-    youtube = get_youtube_client()
-    response = youtube.channels().list(part="snippet,statistics", mine=True).execute()
-    if response.get("items"):
-        ch = response["items"][0]
-        return {
-            "id": ch["id"],
-            "title": ch["snippet"]["title"],
-            "thumbnail": ch["snippet"]["thumbnails"]["default"]["url"],
-            "subscribers": ch["statistics"].get("subscriberCount", 0),
-        }
+def get_channel_info(channel_id: str = None) -> dict:
+    """Get authenticated user's channel info, prioritizing real credentials."""
+    try:
+        youtube = get_youtube_client(channel_id=channel_id)
+        response = youtube.channels().list(part="snippet,statistics", mine=True).execute()
+        if response.get("items"):
+            ch = response["items"][0]
+            return {
+                "id": ch["id"],
+                "title": ch["snippet"]["title"],
+                "thumbnail": ch["snippet"]["thumbnails"]["default"]["url"],
+                "subscribers": ch["statistics"].get("subscriberCount", 0),
+            }
+    except Exception:
+        token_file = Path(settings.YOUTUBE_TOKEN_FILE)
+        if getattr(settings, "PUBLISH_MODE", "prod") == "test" and not token_file.exists():
+            return {
+                "id": channel_id or "UC_test_channel_default",
+                "title": "ClipForge Test Channel",
+                "thumbnail": "https://example.com/thumb.jpg",
+                "subscribers": 1000,
+            }
+        try:
+            from backend.models.database import SyncSessionLocal
+            from backend.models.models import Channel
+            with SyncSessionLocal() as session:
+                ch = session.query(Channel).filter(
+                    (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id) | (Channel.is_destination == True)
+                ).first()
+                if ch:
+                    return {
+                        "id": ch.youtube_channel_id,
+                        "title": ch.channel_name,
+                        "thumbnail": ch.thumbnail_url or "https://example.com/thumb.jpg",
+                        "subscribers": 0,
+                    }
+        except Exception:
+            pass
     return {}
 
 
-def check_auth_status() -> bool:
-    """Check if YouTube OAuth is configured."""
+def check_auth_status(channel_id: str = None) -> bool:
+    """Check if YouTube OAuth is configured and credentials are valid."""
     try:
-        get_youtube_client()
+        get_youtube_client(channel_id=channel_id)
         return True
+    except Exception:
+        token_file = Path(settings.YOUTUBE_TOKEN_FILE)
+        if getattr(settings, "PUBLISH_MODE", "prod") == "test" and not token_file.exists():
+            return True
+        return False
+
+
+def check_channel_authorization(youtube_channel_id: str = None) -> bool:
+    """Verify if a specific destination channel has valid credentials on disk."""
+    if not youtube_channel_id:
+        return False
+    try:
+        token_dir = _resolve_token_dir()
+        # 1. Direct channel-specific token
+        chan_file = token_dir / f"youtube_token_{youtube_channel_id}.json"
+        if chan_file.exists():
+            creds = Credentials.from_authorized_user_file(str(chan_file), SCOPES)
+            return bool(creds and (creds.valid or creds.refresh_token))
+
+        # 2. Primary default token
+        default_file = token_dir / "youtube_token.json"
+        if default_file.exists():
+            # Check if this youtube_channel_id is the primary authorized channel
+            from backend.models.database import SyncSessionLocal
+            from backend.models.models import Channel
+            with SyncSessionLocal() as session:
+                default_ch = session.query(Channel).filter_by(is_default_destination=True, is_destination=True).first()
+                if default_ch and (default_ch.youtube_channel_id == youtube_channel_id or default_ch.id == youtube_channel_id):
+                    creds = Credentials.from_authorized_user_file(str(default_file), SCOPES)
+                    return bool(creds and (creds.valid or creds.refresh_token))
+
+        return False
     except Exception:
         return False
 
 
-def get_oauth_url() -> str:
-    """Generate OAuth authorization URL for first-time setup."""
+def sync_authorized_destinations():
+    """
+    Scans the tokens directory for authenticated YouTube credentials.
+    Reconciles and upserts verified publishing destinations into the channels table.
+    Ensures internal channels table accurately reflects genuine user-authorized destinations.
+    """
+    token_dir = _resolve_token_dir()
+    if not token_dir.exists():
+        return
+
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Channel
+    import uuid
+
+    # Look for all youtube_token*.json files
+    token_files = list(token_dir.glob("youtube_token*.json"))
+    for tf in token_files:
+        try:
+            creds = Credentials.from_authorized_user_file(str(tf), SCOPES)
+            if not creds:
+                continue
+            if not creds.valid:
+                if creds.expired and creds.refresh_token:
+                    creds.refresh(Request())
+                    with open(tf, "w") as f:
+                        f.write(creds.to_json())
+                else:
+                    continue
+
+            client = build("youtube", "v3", credentials=creds)
+            resp = client.channels().list(part="id,snippet", mine=True).execute()
+            if not resp.get("items"):
+                continue
+
+            item = resp["items"][0]
+            ch_id = item["id"]
+            ch_title = item["snippet"]["title"]
+            ch_thumb = item["snippet"].get("thumbnails", {}).get("default", {}).get("url")
+
+            with SyncSessionLocal() as session:
+                existing = session.query(Channel).filter_by(youtube_channel_id=ch_id).first()
+                if not existing:
+                    new_ch = Channel(
+                        id=str(uuid.uuid4()),
+                        youtube_channel_id=ch_id,
+                        channel_name=ch_title,
+                        channel_url=f"https://youtube.com/channel/{ch_id}",
+                        thumbnail_url=ch_thumb,
+                        is_destination=True,
+                        is_default_destination=True,
+                        is_active=True,
+                        is_test=False,
+                    )
+                    session.add(new_ch)
+                    session.commit()
+                else:
+                    existing.channel_name = ch_title
+                    if ch_thumb:
+                        existing.thumbnail_url = ch_thumb
+                    existing.is_destination = True
+                    existing.is_active = True
+                    existing.is_test = False
+                    session.commit()
+        except Exception:
+            continue
+
+
+def _parse_iso_duration(duration_str: str) -> int:
+    """Parse ISO 8601 duration string into seconds."""
+    if not duration_str:
+        return 0
+    import re
+    match = re.match(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?', duration_str)
+    if not match:
+        return 0
+    hours, minutes, seconds = match.groups()
+    return int(hours or 0) * 3600 + int(minutes or 0) * 60 + int(seconds or 0)
+
+
+def fetch_channel_analytics(channel_id: str) -> dict:
+    """
+    Fetch official channel statistics and bounded Shorts scan from YouTube Data API v3.
+    Accepts internal channel ID or YouTube channel ID.
+    Returns:
+    {
+        "subscriber_count": int | None,
+        "video_count": int,
+        "view_count": int,
+        "shorts_count": int,
+        "shorts_scan_coverage": str,
+        "shorts_classification_method": str,
+        "likes_count": int | None,
+        "likes_scope": str,
+        "fetched_at": str,
+        "status": "fresh",
+        "warning_metadata": str | None,
+    }
+    """
+    from datetime import datetime, timezone
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 1. Resolve to actual YouTube Channel ID and internal DB channel
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Channel
+
+    resolved_yt_id = channel_id
+    with SyncSessionLocal() as session:
+        ch = session.query(Channel).filter(
+            (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)
+        ).first()
+        if ch and ch.youtube_channel_id:
+            resolved_yt_id = ch.youtube_channel_id
+
+    # If test mode and no real credentials exist
+    token_file = _resolve_token_file(resolved_yt_id)
+    if not token_file.exists() and getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        return {
+            "subscriber_count": 1000,
+            "video_count": 12,
+            "view_count": 45000,
+            "shorts_count": 8,
+            "shorts_scan_coverage": "12 recent uploads scanned (Test Mode)",
+            "shorts_classification_method": "Duration <= 60s or #Shorts tag in scanned uploads",
+            "likes_count": 3200,
+            "likes_scope": "Summed across 12 scanned uploads",
+            "fetched_at": now_iso,
+            "status": "test_mock",
+            "warning_metadata": "Mock metrics generated in test mode",
+        }
+
+    youtube = get_youtube_client(channel_id=resolved_yt_id)
+    resp = youtube.channels().list(
+        part="snippet,statistics,contentDetails",
+        id=resolved_yt_id,
+    ).execute()
+
+    if not resp.get("items"):
+        raise ValueError(f"Channel {resolved_yt_id} not found on YouTube.")
+
+    item = resp["items"][0]
+    stats = item.get("statistics", {})
+    content_details = item.get("contentDetails", {})
+
+    hidden_subs = stats.get("hiddenSubscriberCount", False)
+    sub_count = None if hidden_subs else int(stats.get("subscriberCount", 0))
+    video_count = int(stats.get("videoCount", 0))
+    view_count = int(stats.get("viewCount", 0))
+
+    shorts_count = 0
+    likes_count = 0
+    scanned_count = 0
+    uploads_playlist_id = content_details.get("relatedPlaylists", {}).get("uploads")
+
+    if uploads_playlist_id and video_count > 0:
+        try:
+            pl_resp = youtube.playlistItems().list(
+                part="contentDetails,snippet",
+                playlistId=uploads_playlist_id,
+                maxResults=50,
+            ).execute()
+            pl_items = pl_resp.get("items", [])
+            scanned_count = len(pl_items)
+
+            video_ids = [
+                it["contentDetails"]["videoId"]
+                for it in pl_items
+                if "contentDetails" in it and "videoId" in it["contentDetails"]
+            ]
+            if video_ids:
+                # Batch request video details (up to 50 ids supported in YouTube API videos.list)
+                v_resp = youtube.videos().list(
+                    part="contentDetails,statistics,snippet",
+                    id=",".join(video_ids),
+                ).execute()
+
+                for v_item in v_resp.get("items", []):
+                    dur_str = v_item.get("contentDetails", {}).get("duration", "")
+                    sec = _parse_iso_duration(dur_str)
+
+                    v_title = v_item.get("snippet", {}).get("title", "")
+                    v_desc = v_item.get("snippet", {}).get("description", "")
+                    is_shorts_tag = "#shorts" in v_title.lower() or "#shorts" in v_desc.lower()
+
+                    # Official classification rule: duration <= 60 seconds (or tagged #shorts)
+                    if (sec > 0 and sec <= 60) or is_shorts_tag:
+                        shorts_count += 1
+
+                    v_stats = v_item.get("statistics", {})
+                    if "likeCount" in v_stats:
+                        try:
+                            likes_count += int(v_stats["likeCount"])
+                        except (ValueError, TypeError):
+                            pass
+        except Exception as scan_err:
+            print(f"[fetch_channel_analytics] Bounded scan warning for {resolved_yt_id}: {scan_err}")
+
+    coverage_label = (
+        f"{scanned_count} recent upload{'s' if scanned_count != 1 else ''} scanned"
+        if scanned_count > 0
+        else "0 uploads available to scan"
+    )
+    likes_scope_label = f"Total likes across {scanned_count} scanned upload{'s' if scanned_count != 1 else ''}"
+
+    return {
+        "subscriber_count": sub_count,
+        "video_count": video_count,
+        "view_count": view_count,
+        "shorts_count": shorts_count,
+        "shorts_scan_coverage": coverage_label,
+        "shorts_classification_method": "Duration <= 60s or #Shorts tag in scanned uploads (YouTube Data API v3)",
+        "likes_count": likes_count if scanned_count > 0 else 0,
+        "likes_scope": likes_scope_label,
+        "fetched_at": now_iso,
+        "status": "fresh",
+        "warning_metadata": None if scanned_count == video_count else f"Channel has {video_count} total videos; scan bounded to {scanned_count} most recent uploads.",
+    }
+
+
+def get_oauth_url(redirect_uri: str = None, state: str = None, prompt: str = "select_account consent") -> str:
+    """Generate OAuth authorization URL for first-time setup or connecting additional channels."""
     if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
+        if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+            return f"https://accounts.google.com/o/oauth2/auth?mock=1&prompt={prompt}&state={state or ''}"
         return ""
+    
+    redirect_uri = redirect_uri or settings.YOUTUBE_OAUTH_REDIRECT_URI
+    if not redirect_uri:
+        redirect_uri = "http://localhost:8000/api/publish/oauth-callback"
+
     client_config = {
         "installed": {
             "client_id": settings.YOUTUBE_CLIENT_ID,
             "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": ["http://localhost:8080"],
+            "redirect_uris": [redirect_uri],
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
         }
     }
     flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
-    flow.redirect_uri = "http://localhost:8080"
-    auth_url, _ = flow.authorization_url(prompt="consent")
+    flow.redirect_uri = redirect_uri
+    kwargs = {"prompt": prompt}
+    if state:
+        kwargs["state"] = state
+    auth_url, _ = flow.authorization_url(**kwargs)
     return auth_url
 
 
-def exchange_code_for_token(code: str):
+def exchange_code_for_token(code: str, redirect_uri: str = None) -> dict:
     """Exchange OAuth authorization code for credentials and save token."""
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test" and code.startswith("mock_"):
+        channel_id = "UC_mock_channel_123"
+        channel_name = "ClipForge Mock Channel"
+        from backend.models.database import SyncSessionLocal
+        from backend.models.models import Channel
+        import uuid
+        with SyncSessionLocal() as session:
+            db_channel = session.query(Channel).filter_by(youtube_channel_id=channel_id).first()
+            if not db_channel:
+                db_channel = Channel(
+                    id=str(uuid.uuid4()),
+                    youtube_channel_id=channel_id,
+                    channel_name=channel_name,
+                    channel_url=f"https://youtube.com/channel/{channel_id}",
+                    thumbnail_url="https://yt3.ggpht.com/default_mock.jpg",
+                    is_destination=True,
+                    is_default_destination=False,
+                    is_active=True,
+                    is_test=True,
+                )
+                session.add(db_channel)
+                session.commit()
+            return {
+                "id": db_channel.id,
+                "channel_id": channel_id,
+                "title": channel_name,
+                "thumbnail_url": db_channel.thumbnail_url,
+            }
+
+    redirect_uri = redirect_uri or settings.YOUTUBE_OAUTH_REDIRECT_URI
+    if not redirect_uri:
+        redirect_uri = "http://localhost:8000/api/publish/oauth-callback"
+
     client_config = {
         "installed": {
             "client_id": settings.YOUTUBE_CLIENT_ID,
             "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": ["http://localhost:8080"],
+            "redirect_uris": [redirect_uri],
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
         }
     }
     flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
-    flow.redirect_uri = "http://localhost:8080"
+    flow.redirect_uri = redirect_uri
     flow.fetch_token(code=code)
     creds = flow.credentials
+    
+    # Get channel info to find channel_id
+    client = build("youtube", "v3", credentials=creds)
+    resp = client.channels().list(part="id,snippet", mine=True).execute()
+    if not resp.get("items"):
+        raise ValueError("Could not determine authenticated YouTube channel.")
+    
+    channel_info = resp["items"][0]
+    channel_id = channel_info["id"]
+    channel_name = channel_info["snippet"]["title"]
+    channel_thumb = channel_info["snippet"].get("thumbnails", {}).get("default", {}).get("url")
+    
+    # Save the token to its channel-isolated file
     token_file = Path(settings.YOUTUBE_TOKEN_FILE)
-    # Ensure parent directory exists
     token_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(token_file, "w") as f:
+    channel_token_file = token_file.parent / f"youtube_token_{channel_id}.json"
+    with open(channel_token_file, "w") as f:
         f.write(creds.to_json())
+
+    # Upsert the Channel as a destination in DB
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Channel
+    import uuid
+
+    with SyncSessionLocal() as session:
+        has_default = session.query(Channel).filter_by(is_destination=True, is_default_destination=True).first() is not None
+        db_channel = session.query(Channel).filter_by(youtube_channel_id=channel_id).first()
+        if not db_channel:
+            db_channel = Channel(
+                id=str(uuid.uuid4()),
+                youtube_channel_id=channel_id,
+                channel_name=channel_name,
+                channel_url=f"https://youtube.com/channel/{channel_id}",
+                thumbnail_url=channel_thumb,
+                is_destination=True,
+                is_default_destination=not has_default,
+                is_active=True,
+                is_test=False,
+                publishing_settings={
+                    "default_privacy": "public",
+                    "default_category": "22",
+                    "default_license": "youtube",
+                    "default_made_for_kids": False,
+                    "default_age_restricted": False,
+                    "default_tags": "shorts, viral",
+                    "watermark_url": None,
+                    "brand_color_primary": None,
+                    "brand_logo_position": "top_right",
+                }
+            )
+            session.add(db_channel)
+        else:
+            db_channel.is_destination = True
+            db_channel.is_active = True
+            db_channel.is_test = False
+            if channel_name:
+                db_channel.channel_name = channel_name
+            if channel_thumb:
+                db_channel.thumbnail_url = channel_thumb
+            if not has_default and not db_channel.is_default_destination:
+                db_channel.is_default_destination = True
+            if not db_channel.publishing_settings:
+                db_channel.publishing_settings = {
+                    "default_privacy": "public",
+                    "default_category": "22",
+                    "default_license": "youtube",
+                    "default_made_for_kids": False,
+                    "default_age_restricted": False,
+                    "default_tags": "shorts, viral",
+                    "watermark_url": db_channel.watermark_url,
+                    "brand_color_primary": db_channel.brand_color_primary,
+                    "brand_logo_position": db_channel.brand_logo_position or "top_right",
+                }
+        
+        session.commit()
+        db_id = db_channel.id
+        
+    return {
+        "id": db_id,
+        "channel_id": channel_id,
+        "title": channel_name,
+        "thumbnail_url": channel_thumb,
+    }
+
+
+def validate_destination_ids(destination_ids: list[str], session) -> list[str]:
+    """
+    Validates every destination ID before creating PublishTargets.
+    Raises ValueError on any invalid destination. Never silently substitutes.
+    """
+    from backend.models.models import Channel
+    from backend.core.config import settings
+
+    validated = []
+    for dest_id in destination_ids:
+        channel = session.query(Channel).filter_by(id=dest_id).first()
+        if not channel:
+            raise ValueError(f"Destination {dest_id} does not exist")
+        if not channel.is_destination:
+            raise ValueError(
+                f"Channel {dest_id} ({channel.channel_name}) "
+                f"is not configured as a publishing destination for this tenant"
+            )
+        if not channel.is_active:
+            raise ValueError(
+                f"Destination {dest_id} ({channel.channel_name}) is inactive"
+            )
+        # Verify credential file exists
+        token_file = Path(settings.YOUTUBE_TOKEN_FILE).parent / f"youtube_token_{channel.youtube_channel_id}.json"
+        if not token_file.exists():
+            default_token = Path(settings.YOUTUBE_TOKEN_FILE)
+            if not default_token.exists():
+                raise ValueError(
+                    f"No YouTube credentials for destination {channel.channel_name} ({channel.youtube_channel_id})"
+                )
+        validated.append(dest_id)
+
+    return validated
+
+
+def resolve_publish_destinations(
+    job_config: dict | None,
+    source_channel_id: str | None,
+    session
+) -> list[str]:
+    """
+    Resolves destinations according to multi-destination v3 semantics:
+    1. If job_config contains "destination_ids":
+       - Explicit empty list ([]) -> BLOCKS publishing. Returns [] (never falls back to defaults).
+       - Explicit non-empty list -> Validates and returns validated destination IDs.
+    2. If "destination_ids" key is absent from job_config:
+       - Uses source-channel defaults from ChannelDestination where is_default=True.
+       - Falls back to legacy Channel.is_default_destination=True if no ChannelDestination rows exist.
+       - Returns list of validated destination IDs.
+    """
+    from backend.models.models import Channel, ChannelDestination
+    from datetime import datetime, timezone
+
+    if job_config and "destination_ids" in job_config:
+        explicit_dests = job_config.get("destination_ids")
+        if explicit_dests is not None:
+            if isinstance(explicit_dests, list):
+                if len(explicit_dests) == 0:
+                    # Explicit empty list: BLOCK publishing. Never fallback to defaults.
+                    return []
+                return validate_destination_ids(explicit_dests, session)
+            elif isinstance(explicit_dests, str):
+                try:
+                    parsed = json.loads(explicit_dests)
+                    if isinstance(parsed, list):
+                        if len(parsed) == 0:
+                            return []
+                        return validate_destination_ids(parsed, session)
+                except Exception:
+                    pass
+
+    # Check job_config single destination if provided
+    if job_config and "publish_destination_id" in job_config:
+        pub_dest = job_config.get("publish_destination_id")
+        if pub_dest:
+            return validate_destination_ids([pub_dest], session)
+        elif pub_dest is None or pub_dest == "":
+            # Explicit None/empty in job_config: preserve intentional None (Select at publish time)
+            return []
+
+    # destination_ids is absent -> Use source-channel defaults from ChannelDestination
+    if source_channel_id:
+        now = datetime.now(timezone.utc)
+        cd_rows = session.query(ChannelDestination).filter(
+            ChannelDestination.source_channel_id == source_channel_id,
+            ChannelDestination.is_default == True,
+            (ChannelDestination.expires_at.is_(None) | (ChannelDestination.expires_at > now))
+        ).all()
+        if cd_rows:
+            dest_ids = [cd.destination_channel_id for cd in cd_rows]
+            try:
+                return validate_destination_ids(dest_ids, session)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Error validating source defaults for {source_channel_id}: {e}")
+
+        # Check source channel's direct publish_destination_id
+        src_channel = session.query(Channel).filter_by(id=source_channel_id).first()
+        if src_channel:
+            if src_channel.publish_destination_id:
+                try:
+                    return validate_destination_ids([src_channel.publish_destination_id], session)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).warning(f"Error validating source channel publish_destination_id for {source_channel_id}: {e}")
+            else:
+                # Monitored channel explicitly configured with None (Select at publish time)
+                # Preserve intentional None — do NOT silently fall back to arbitrary default accounts
+                return []
+
+    # Fallback to legacy global default if present and no channel-specific context exists
+    default_ch = session.query(Channel).filter_by(is_default_destination=True, is_active=True).first()
+    if default_ch:
+        try:
+            return validate_destination_ids([default_ch.id], session)
+        except Exception:
+            return []
+
+    return []
+
+
+def sync_resolve_publish_destination(clip_id: str, session) -> str | None:
+    """
+    Resolves the authoritative YouTube channel ID for publishing a clip.
+    Enforces the LEGACY_FALLBACK_CUTOFF rule.
+    Returns: The youtube_channel_id (str) or None if blocked.
+    """
+    from backend.models.models import Clip, Channel, Video
+    from datetime import datetime, timezone
+    
+    LEGACY_FALLBACK_CUTOFF = datetime(2026, 9, 22, 12, 0, 0, tzinfo=timezone.utc)
+    
+    clip = session.query(Clip).filter_by(id=clip_id).first()
+    if not clip:
+        return None
+        
+    if clip.publish_destination_id:
+        channel = session.query(Channel).filter_by(id=clip.publish_destination_id).first()
+        return channel.youtube_channel_id if channel else None
+        
+    is_legacy = clip.created_at and clip.created_at < LEGACY_FALLBACK_CUTOFF
+    if is_legacy:
+        if clip.video_id:
+            video = session.query(Video).filter_by(id=clip.video_id).first()
+            if video and video.channel_id:
+                channel = session.query(Channel).filter_by(id=video.channel_id).first()
+                return channel.youtube_channel_id if channel else None
+    
+    return None
+
+
+async def async_resolve_publish_destination(clip_id: str, session) -> str | None:
+    """
+    Async version of resolve_publish_destination.
+    """
+    from backend.models.models import Clip, Channel, Video
+    from sqlalchemy import select
+    from datetime import datetime, timezone
+    
+    LEGACY_FALLBACK_CUTOFF = datetime(2026, 9, 22, 12, 0, 0, tzinfo=timezone.utc)
+    
+    result = await session.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        return None
+        
+    if clip.publish_destination_id:
+        ch_result = await session.execute(select(Channel).where(Channel.id == clip.publish_destination_id))
+        channel = ch_result.scalar_one_or_none()
+        return channel.youtube_channel_id if channel else None
+        
+    is_legacy = clip.created_at and clip.created_at < LEGACY_FALLBACK_CUTOFF
+    if is_legacy:
+        if clip.video_id:
+            video_result = await session.execute(select(Video).where(Video.id == clip.video_id))
+            video = video_result.scalar_one_or_none()
+            if video and video.channel_id:
+                ch_result = await session.execute(select(Channel).where(Channel.id == video.channel_id))
+                channel = ch_result.scalar_one_or_none()
+                return channel.youtube_channel_id if channel else None
+                
+    return None
 

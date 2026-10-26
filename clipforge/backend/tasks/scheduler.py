@@ -10,7 +10,7 @@ start 5 minutes later (the tracker handles the delay internally).
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -18,6 +18,7 @@ from sqlalchemy import select
 from backend.models.database import AsyncSessionLocal
 from backend.models.models import Clip
 from backend.services.publisher import upload_short
+from backend.models.artifact_sync import managed_download_sync
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 logger = logging.getLogger("clipforge.scheduler")
@@ -43,85 +44,119 @@ async def run_auto_publisher():
     logger.debug("[AutoPublisher] Running scheduled publish check…")
 
     try:
+        from backend.models.models import ABExperiment
+        
+        # 1. Claim a task atomically
         async with AsyncSessionLocal() as db:
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc)
             result = await db.execute(
                 select(Clip)
                 .where(Clip.publish_status == "queued")
                 .where(Clip.scheduled_at <= now)
+                .with_for_update(skip_locked=True)
+                .limit(1)
             )
-            clips = result.scalars().all()
-
-            if not clips:
+            clip = result.scalar_one_or_none()
+            if not clip:
                 logger.debug("[AutoPublisher] No clips ready to publish right now.")
                 return
-
+                
             logger.info(
-                "[AutoPublisher] %d clip(s) ready to publish.", len(clips)
+                "\n%s\n  [AutoPublisher] 🚀 Claiming: %s  (id=%s)\n%s",
+                "=" * 60, clip.title, clip.id, "=" * 60,
             )
-
-            for clip in clips:
-                logger.info(
-                    "\n%s\n  [AutoPublisher] 🚀 Publishing: %s  (id=%s)\n%s",
-                    "=" * 60, clip.title, clip.id, "=" * 60,
-                )
-
-                # ── Validate file ──────────────────────────────────────────
-                if not clip.output_path or not Path(clip.output_path).exists():
-                    logger.error(
-                        "[AutoPublisher] ❌  File not found for clip %s — marking failed.",
-                        clip.id,
-                    )
-                    clip.publish_status = "failed"
-                    continue
-
-                # ── Upload ─────────────────────────────────────────────────
-                try:
-                    publish_result = await asyncio.to_thread(
-                        upload_short,
-                        video_path=Path(clip.output_path),
-                        title=clip.title,
-                        description=clip.description or "",
-                        thumbnail_path=Path(clip.thumbnail_path) if clip.thumbnail_path else None,
-                        privacy="public",
-                    )
-
-                    clip.publish_status   = "published"
-                    clip.youtube_short_id = publish_result["id"]
-                    clip.published_at     = datetime.utcnow()
-
-                    logger.info("[AutoPublisher] ✅  Upload successful!")
-                    logger.info("[AutoPublisher]    YouTube ID : %s", publish_result["id"])
-                    logger.info("[AutoPublisher]    URL        : %s", publish_result["url"])
-
-                    # ── Schedule performance tracker (5-min delay inside) ──
-                    try:
-                        from backend.services.performance_tracker import start_tracking
-                        task_id = start_tracking(clip.id, publish_result["id"])
-                        logger.info(
-                            "[AutoPublisher] ⏱  Performance tracker scheduled "
-                            "(starts in 5 min).  task_id=%s",
-                            task_id,
-                        )
-                    except Exception as tracker_err:
-                        logger.warning(
-                            "[AutoPublisher] ⚠  Tracker not started for %s: %s",
-                            clip.id, tracker_err,
-                        )
-
-                except Exception as exc:
-                    logger.error(
-                        "[AutoPublisher] ❌  Publish failed for clip %s: %s",
-                        clip.id, exc,
-                    )
-                    clip.publish_status = "failed"
-
-            if clips:
+            clip.publish_status = "publishing"
+            await db.commit()
+            
+            # extract needed info for the upload while we have the object
+            clip_id = clip.id
+            clip_title = clip.title
+            clip_desc = clip.description or ""
+            clip_output_path = str(clip.output_path)
+            clip_thumb_path = str(clip.thumbnail_path) if clip.thumbnail_path else None
+            
+            # Resolve channel for credential routing
+            from backend.services.publisher import async_resolve_publish_destination
+            
+            youtube_channel_id = await async_resolve_publish_destination(clip.id, db)
+            
+            if not youtube_channel_id:
+                logger.error(f"[AutoPublisher] Clip {clip.id} is missing a publish_destination_id or legacy fallback is blocked.")
+                # Abort publish attempt for this clip
+                clip.publish_status = "failed"
+                clip.error_message = "Missing publish destination."
                 await db.commit()
-                logger.info("[AutoPublisher] DB updated for %d clip(s).", len(clips))
+                return
+            
+        # 2. Validate and Upload OUTSIDE the transaction
+        def _upload_wrapper():
+            with managed_download_sync(storage_key=clip_output_path) as vid_path:
+                if clip_thumb_path:
+                    with managed_download_sync(storage_key=clip_thumb_path) as th_path:
+                        return upload_short(
+                            video_path=Path(vid_path),
+                            title=clip_title,
+                            description=clip_desc,
+                            thumbnail_path=Path(th_path),
+                            privacy="public",
+                            channel_id=youtube_channel_id,
+                        )
+                else:
+                    return upload_short(
+                        video_path=Path(vid_path),
+                        title=clip_title,
+                        description=clip_desc,
+                        thumbnail_path=None,
+                        privacy="public",
+                        channel_id=youtube_channel_id,
+                    )
+
+        try:
+            publish_result = await asyncio.to_thread(_upload_wrapper)
+        except Exception as exc:
+            logger.error(f"[AutoPublisher] ❌ Publish failed for clip {clip_id}: {exc}")
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(select(Clip).where(Clip.id == clip_id))
+                c = result.scalar_one()
+                c.publish_status = "failed"
+                await db.commit()
+            return
+            
+        # 3. Mark success and activate experiment atomically
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(select(Clip).where(Clip.id == clip_id).with_for_update())
+            c = result.scalar_one()
+            
+            c.publish_status = "published"
+            c.youtube_short_id = publish_result["id"]
+            c.published_at = datetime.utcnow()
+            
+            logger.info(f"[AutoPublisher] ✅ Upload successful! YT ID: {publish_result['id']}")
+            
+            exp_result = await db.execute(
+                select(ABExperiment)
+                .where(ABExperiment.clip_id == clip_id)
+                .with_for_update()
+            )
+            exp = exp_result.scalar_one_or_none()
+            if exp and exp.status == "pending_publish":
+                exp.youtube_short_id = publish_result["id"]
+                exp.status = "running"
+                exp.started_at = datetime.utcnow()
+                logger.info(f"[AutoPublisher] 🧪 Activated A/B Experiment for clip {clip_id}")
+                
+            await db.commit()
+            
+        # 4. Schedule performance tracker
+        try:
+            from backend.services.performance_tracker import start_tracking
+            task_id = start_tracking(clip_id, publish_result["id"])
+            logger.info(f"[AutoPublisher] ⏱ Performance tracker scheduled (starts in 5 min). task_id={task_id}")
+        except Exception as tracker_err:
+            logger.warning(f"[AutoPublisher] ⚠ Tracker not started for {clip_id}: {tracker_err}")
 
     except Exception as exc:
-        logger.error("[AutoPublisher] Unexpected error in publish loop: %s", exc)
+        logger.error(f"[AutoPublisher] Unexpected error in publish loop: {exc}")
 
 
 async def run_tracker_job():

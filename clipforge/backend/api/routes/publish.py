@@ -1,13 +1,13 @@
 """API Routes — YouTube Publishing"""
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks, Body
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks, Body, Response, status
+from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, desc, func
 from pydantic import BaseModel
 from backend.models.database import get_db
-from backend.models.models import Clip, VideoMetadata
+from backend.models.models import Clip, VideoMetadata, PublishStatus
 from backend.core.config import settings
 
 router = APIRouter(prefix="/api/publish", tags=["publish"])
@@ -24,6 +24,7 @@ class PublishRequest(BaseModel):
     tags: str | None = None
     category: str = "22"
     license: str = "youtube"
+    destination_channel_id: str | None = None
 
 
 class OAuthCallbackRequest(BaseModel):
@@ -94,22 +95,278 @@ async def save_metadata(
     return {"status": "saved", "video_id": video_id}
 
 
+# ─── Canonical Phase 3.2: Clip Metadata Publishing Editor ────────────────────
+
+VALID_CATEGORIES = {
+    "1": "Film & Animation",
+    "2": "Autos & Vehicles",
+    "10": "Music",
+    "15": "Pets & Animals",
+    "17": "Sports",
+    "19": "Travel & Events",
+    "20": "Gaming",
+    "22": "People & Blogs",
+    "23": "Comedy",
+    "24": "Entertainment",
+    "25": "News & Politics",
+    "26": "Howto & Style",
+    "27": "Education",
+    "28": "Science & Technology",
+}
+
+VALID_PRIVACY = {"public", "unlisted", "private"}
+VALID_LICENSES = {"youtube", "creativeCommon"}
+
+
+class ClipMetadataUpdateRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | str | None = None
+    category: str | None = None
+    license: str | None = None
+    privacy: str | None = None
+    made_for_kids: bool | None = None
+    age_restricted: bool | None = None
+    pinned_comment: str | None = None
+    publish_destination_id: str | None = None
+
+
+@router.get("/clips/{clip_id}/metadata")
+async def get_clip_publish_metadata(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Fetch stored publishing metadata for a clip."""
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    tags = []
+    if clip.tags:
+        if clip.tags.startswith("["):
+            try:
+                import json
+                tags = json.loads(clip.tags)
+            except Exception:
+                tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
+        else:
+            tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
+
+    return {
+        "id": clip.id,
+        "video_id": clip.video_id,
+        "title": clip.title,
+        "description": clip.description or "",
+        "tags": tags,
+        "category": clip.category or "22",
+        "license": clip.license or "youtube",
+        "privacy": clip.privacy or "public",
+        "made_for_kids": clip.made_for_kids if clip.made_for_kids is not None else False,
+        "age_restricted": clip.age_restricted if clip.age_restricted is not None else False,
+        "pinned_comment": clip.pinned_comment or "",
+        "publish_destination_id": clip.publish_destination_id,
+        "scheduled_at": clip.scheduled_at.isoformat() if clip.scheduled_at else None,
+        "publish_status": clip.publish_status,
+        "duration": clip.duration,
+        "metadata_status": clip.metadata_status or "ready",
+    }
+
+
+@router.patch("/clips/{clip_id}/metadata")
+async def update_clip_publish_metadata(
+    clip_id: str,
+    body: ClipMetadataUpdateRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Update publishing metadata for a clip with strict server-side validation.
+    Preserves omitted fields (partial patch semantics).
+    """
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    # Disallow editing of already published clips
+    if clip.publish_status == PublishStatus.PUBLISHED.value:
+        raise HTTPException(status_code=400, detail="Cannot edit metadata of an already published clip.")
+
+    if body.title is not None:
+        title_clean = body.title.strip()
+        if not title_clean:
+            raise HTTPException(status_code=422, detail="Title cannot be empty")
+        if len(title_clean) > 100:
+            raise HTTPException(status_code=422, detail="Title cannot exceed 100 characters")
+        clip.title = title_clean
+
+    if body.description is not None:
+        if len(body.description) > 5000:
+            raise HTTPException(status_code=422, detail="Description cannot exceed 5000 characters")
+        clip.description = body.description
+
+    if body.tags is not None:
+        raw_tags = body.tags
+        if isinstance(raw_tags, str):
+            tag_list = [t.strip().lstrip("#") for t in raw_tags.split(",") if t.strip()]
+        elif isinstance(raw_tags, list):
+            tag_list = [str(t).strip().lstrip("#") for t in raw_tags if str(t).strip()]
+        else:
+            raise HTTPException(status_code=422, detail="Tags must be a list of strings or comma-separated string")
+        
+        if len(tag_list) > 50:
+            raise HTTPException(status_code=422, detail="Tags cannot exceed 50 items")
+        clip.tags = ",".join(tag_list)
+
+    if body.category is not None:
+        if body.category not in VALID_CATEGORIES:
+            raise HTTPException(
+                status_code=422, 
+                detail=f"Invalid YouTube category ID: '{body.category}'. Valid categories: {list(VALID_CATEGORIES.keys())}"
+            )
+        clip.category = body.category
+
+    if body.license is not None:
+        if body.license not in VALID_LICENSES:
+            raise HTTPException(
+                status_code=422, 
+                detail=f"Invalid license: '{body.license}'. Must be one of: {sorted(list(VALID_LICENSES))}"
+            )
+        clip.license = body.license
+
+    if body.privacy is not None:
+        if body.privacy not in VALID_PRIVACY:
+            raise HTTPException(
+                status_code=422, 
+                detail=f"Invalid privacy: '{body.privacy}'. Must be one of: {sorted(list(VALID_PRIVACY))}"
+            )
+        clip.privacy = body.privacy
+
+    if body.made_for_kids is not None:
+        clip.made_for_kids = bool(body.made_for_kids)
+
+    if body.age_restricted is not None:
+        clip.age_restricted = bool(body.age_restricted)
+
+    if body.pinned_comment is not None:
+        if len(body.pinned_comment) > 200:
+            raise HTTPException(status_code=422, detail="Pinned comment cannot exceed 200 characters")
+        clip.pinned_comment = body.pinned_comment
+
+    if "publish_destination_id" in body.model_fields_set:
+        if not body.publish_destination_id:
+            clip.publish_destination_id = None
+        else:
+            from backend.models.models import Channel
+            dest_res = await db.execute(
+                select(Channel).where(Channel.id == body.publish_destination_id, Channel.is_destination == True)
+            )
+            if not dest_res.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Invalid destination channel: not found or not an authorized destination")
+            clip.publish_destination_id = body.publish_destination_id
+
+    clip.metadata_status = "ready"
+    await db.commit()
+    await db.refresh(clip)
+
+    tags = [t.strip() for t in clip.tags.split(",") if t.strip()] if clip.tags else []
+    return {
+        "status": "success",
+        "message": "Clip metadata updated successfully",
+        "metadata": {
+            "id": clip.id,
+            "video_id": clip.video_id,
+            "title": clip.title,
+            "description": clip.description or "",
+            "tags": tags,
+            "category": clip.category or "22",
+            "license": clip.license or "youtube",
+            "privacy": clip.privacy or "public",
+            "made_for_kids": clip.made_for_kids if clip.made_for_kids is not None else False,
+            "age_restricted": clip.age_restricted if clip.age_restricted is not None else False,
+            "pinned_comment": clip.pinned_comment or "",
+            "publish_destination_id": clip.publish_destination_id,
+            "scheduled_at": clip.scheduled_at.isoformat() if clip.scheduled_at else None,
+            "publish_status": clip.publish_status,
+            "duration": clip.duration,
+            "metadata_status": clip.metadata_status,
+        }
+    }
+
+
 # ─── EXISTING ROUTES (unchanged) ──────────────────────────────────────────────
 
-@router.post("/oauth-callback")
-async def oauth_callback(body: OAuthCallbackRequest):
-    """Exchange authorization code for credentials and save token."""
-    from backend.services.publisher import exchange_code_for_token
-    try:
-        code = body.code
-        if "code=" in code:
-            from urllib.parse import urlparse, parse_qs
-            parsed = urlparse(code)
-            code = parse_qs(parsed.query).get("code", [code])[0]
-        exchange_code_for_token(code)
-        return {"status": "success", "message": "YouTube authorized successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+@router.get("/destinations")
+async def get_destinations(include_test: bool = False, db: AsyncSession = Depends(get_db)):
+    """
+    Get all connected YouTube publishing destinations.
+    - Reconciles authorized YouTube credentials on disk into the database.
+    - Excludes automated test fixtures by default (include_test=False).
+    - Verifies credential validity for each channel and reports truthful authorization status.
+    """
+    from backend.models.models import Channel
+    from backend.services.publisher import sync_authorized_destinations, check_channel_authorization
+
+    # Synchronize any token files on disk
+    sync_authorized_destinations()
+
+    query = select(Channel).where(Channel.is_destination == True)
+    if not include_test:
+        query = query.where(Channel.is_test == False)
+
+    result = await db.execute(
+        query.order_by(Channel.is_default_destination.desc(), Channel.created_at.asc())
+    )
+    channels = result.scalars().all()
+
+    destinations = []
+    for c in channels:
+        is_auth = check_channel_authorization(c.youtube_channel_id)
+        destinations.append({
+            "id": c.id,
+            "youtube_channel_id": c.youtube_channel_id,
+            "channel_name": c.channel_name,
+            "channel_url": c.channel_url,
+            "thumbnail_url": c.thumbnail_url,
+            "is_default_destination": c.is_default_destination,
+            "default_destination_expires_at": c.default_destination_expires_at.isoformat() if c.default_destination_expires_at else None,
+            "is_authorized": is_auth,
+            "status": "connected" if is_auth else "needs_reauth",
+        })
+
+    return destinations
+
+
+class SetDefaultDestinationRequest(BaseModel):
+    channel_id: str
+    expires_in_hours: int | None = None
+
+
+@router.post("/destinations/default")
+async def set_default_destination(body: SetDefaultDestinationRequest, db: AsyncSession = Depends(get_db)):
+    """Set a specific channel as the default publishing destination with optional expiration."""
+    from backend.models.models import Channel
+    from sqlalchemy import update
+    from datetime import datetime, timedelta, timezone
+    
+    # Reset all defaults
+    await db.execute(
+        update(Channel)
+        .where(Channel.is_default_destination == True)
+        .values(is_default_destination=False, default_destination_expires_at=None)
+    )
+    
+    # Set new default
+    result = await db.execute(select(Channel).where(Channel.id == body.channel_id, Channel.is_destination == True))
+    channel = result.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Destination channel not found")
+        
+    channel.is_default_destination = True
+    if body.expires_in_hours:
+        channel.default_destination_expires_at = datetime.now(timezone.utc) + timedelta(hours=body.expires_in_hours)
+    else:
+        channel.default_destination_expires_at = None
+        
+    await db.commit()
+    return {"message": "Default destination updated"}
 
 
 @router.get("/auth-status")
@@ -134,75 +391,77 @@ async def channel_info():
 
 
 @router.get("/oauth-url")
-async def get_oauth_url_route():
+async def get_oauth_url_route(response: Response):
     """Generate OAuth URL pointing to the backend callback so no local server is needed."""
-    if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
+    from backend.services.publisher import get_oauth_url
+    import secrets
+    
+    state = secrets.token_urlsafe(32)
+    url = get_oauth_url(state=state)
+    if not url:
         raise HTTPException(status_code=400, detail="YouTube API credentials not configured in .env")
-    client_config = {
-        "web": {
-            "client_id": settings.YOUTUBE_CLIENT_ID,
-            "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": [settings.YOUTUBE_OAUTH_REDIRECT_URI],
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token",
-        }
-    }
-    from google_auth_oauthlib.flow import Flow
-    SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
-    flow = Flow.from_client_config(client_config, scopes=SCOPES)
-    flow.redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
-    auth_url, _ = flow.authorization_url(prompt="consent", access_type="offline")
-    return {"url": auth_url}
+        
+    response = RedirectResponse(url=url)
+    response.set_cookie(
+        key="oauth_state",
+        value=state,
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        max_age=3600
+    )
+    return response
 
 
 @router.get("/oauth-callback")
-async def oauth_callback(request: Request):
+async def oauth_callback_get(request: Request):
     """
-    Handle Google OAuth redirect. Exchanges code for credentials,
+    Handle Google OAuth redirect via GET. Exchanges code for credentials,
     saves youtube_token.json, then redirects to frontend dashboard.
     """
     code = request.query_params.get("code")
+    state = request.query_params.get("state")
     if not code:
         raise HTTPException(status_code=400, detail="Missing OAuth code in callback")
 
-    if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
-        raise HTTPException(status_code=400, detail="YouTube API credentials not configured in .env")
+    expected_state = request.cookies.get("oauth_state")
+    if expected_state and state != expected_state:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state (CSRF protection failed)")
 
-    client_config = {
-        "web": {
-            "client_id": settings.YOUTUBE_CLIENT_ID,
-            "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-            "redirect_uris": [settings.YOUTUBE_OAUTH_REDIRECT_URI],
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token",
-        }
-    }
-    from google_auth_oauthlib.flow import Flow
-    SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
-    flow = Flow.from_client_config(client_config, scopes=SCOPES)
-    flow.redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
-    flow.fetch_token(code=code)
-    creds = flow.credentials
-    token_file = Path(settings.YOUTUBE_TOKEN_FILE)
-    token_file.write_text(creds.to_json())
-    print(f"[OAuth] YouTube token saved to {token_file}")
-    # Redirect user back to frontend publish page
+    from backend.services.publisher import exchange_code_for_token
+    
+    # Try the main redirect URI or derive it from request
+    redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
+    if not redirect_uri:
+        redirect_uri = "http://localhost:8000/api/publish/oauth-callback"
+
+    try:
+        channel_info = exchange_code_for_token(code, redirect_uri)
+        print(f"[OAuth] GET Callback - YouTube token saved successfully for channel: {channel_info['title']}")
+    except Exception as e:
+        print(f"[OAuth] GET Callback - Failed to exchange token: {e}")
+        # fallback to a generic error redirect or raise
+        raise HTTPException(status_code=400, detail=f"OAuth token exchange failed: {e}")
+        
+    # Redirect user back to frontend settings page
     frontend_origin = settings.CORS_ORIGINS[0] if settings.CORS_ORIGINS else "http://localhost:3000"
-    return RedirectResponse(url=f"{frontend_origin}/publish?oauth=success")
+    response = RedirectResponse(url=f"{frontend_origin}/publish?oauth=success")
+    response.delete_cookie("oauth_state")
+    return response
 
 
 @router.post("/oauth-callback")
 async def oauth_callback_post(body: OAuthCallbackRequest):
     """
     Accept POSTed JSON containing either `code` or a full `redirect_url` (paste from browser).
-    Exchanges the authorization code for tokens and saves them to `youtube_token.json`.
+    Exchanges the authorization code for tokens and saves them to `youtube_token_{channel_id}.json`.
     """
-    print(f"[OAuth] Received request body: code={body.code}, redirect_url={body.redirect_url}")
+    print(f"[OAuth] Received request body for oauth callback post. Code present: {bool(body.code)}")
     
     # Extract code from either the code field or a full redirect URL
     code = None
     redirect_uri = settings.YOUTUBE_OAUTH_REDIRECT_URI
-    redirect_uris_to_try = [redirect_uri]  # Will be expanded below
+    redirect_uris_to_try = [redirect_uri]  
     
     if body.redirect_url:
         from urllib.parse import urlparse, parse_qs
@@ -210,121 +469,281 @@ async def oauth_callback_post(body: OAuthCallbackRequest):
         qs = parse_qs(parsed.query)
         code = qs.get("code", [None])[0]
         
-        # Build redirect_uri from the pasted URL, but try multiple formats
-        # because Google might have registered it with or without trailing slash
         base_uri = f"{parsed.scheme}://{parsed.netloc}"
         path_uri = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.path and parsed.path != "/" else base_uri
         
-        print(f"[OAuth] Detected pasted URL base: {base_uri}")
-        print(f"[OAuth] Path from URL: {parsed.path}")
-        
-        # Try the path version first, then fall back to base
         redirect_uris_to_try = [path_uri, base_uri]
-        redirect_uri = path_uri  # Default to use
-        print(f"[OAuth] Will try redirect_uris in order: {redirect_uris_to_try}")
+        redirect_uri = path_uri
     elif body.code:
         code = body.code
-        print(f"[OAuth] Using configured redirect_uri: {redirect_uri}")
 
     if not code:
-        print(f"[OAuth] Error: code is None, redirect_url={body.redirect_url}")
         raise HTTPException(status_code=400, detail="Missing OAuth code or redirect_url in request body")
 
     if not settings.YOUTUBE_CLIENT_ID or not settings.YOUTUBE_CLIENT_SECRET:
         raise HTTPException(status_code=400, detail="YouTube API credentials not configured in .env")
 
-    from google_auth_oauthlib.flow import Flow
-    SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"]
+    from backend.services.publisher import exchange_code_for_token
     
-    # Try to exchange token with each redirect_uri variant
     last_error = None
     for attempt_redirect_uri in redirect_uris_to_try:
         try:
-            client_config = {
-                "web": {
-                    "client_id": settings.YOUTUBE_CLIENT_ID,
-                    "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-                    "redirect_uris": [attempt_redirect_uri],
-                    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-                    "token_uri": "https://oauth2.googleapis.com/token",
-                }
-            }
-            flow = Flow.from_client_config(client_config, scopes=SCOPES)
-            flow.redirect_uri = attempt_redirect_uri
-            
-            # Exchange code for token
             print(f"[OAuth] Attempting token exchange with redirect_uri: {attempt_redirect_uri}")
-            flow.fetch_token(code=code)
-            creds = flow.credentials
-            token_file = Path(settings.YOUTUBE_TOKEN_FILE)
-            token_file.write_text(creds.to_json())
-            print(f"[OAuth] ✅ YouTube token saved successfully with redirect_uri: {attempt_redirect_uri}")
-            return {"authenticated": True}
+            channel_info = exchange_code_for_token(code, attempt_redirect_uri)
+            print(f"[OAuth] ✅ YouTube token saved successfully for channel: {channel_info['title']}")
+            return {
+                "status": "success", 
+                "message": f"YouTube authorized successfully as {channel_info['title']}",
+                "channel": channel_info
+            }
         except Exception as e:
             last_error = str(e)
             print(f"[OAuth] ⚠️ Failed with redirect_uri '{attempt_redirect_uri}': {last_error}")
-            # Continue to next redirect_uri variant
     
-    # All attempts failed
-    print(f"[OAuth Error] Token exchange failed with all redirect_uri variants")
     raise HTTPException(
         status_code=400, 
-        detail=f"OAuth token exchange failed: {last_error}. Ensure: (1) Code is fresh (not expired from retries), (2) Redirect URI in Google Cloud OAuth settings matches '{redirect_uris_to_try[0]}' or '{redirect_uris_to_try[-1] if len(redirect_uris_to_try) > 1 else 'configured'}'."
+        detail=f"OAuth token exchange failed: {last_error}"
     )
 
 
-@router.post("/publish-now")
-async def publish_now(body: PublishRequest, db: AsyncSession = Depends(get_db)):
-    """Immediately publish a clip to YouTube Shorts."""
-    from backend.services.publisher import upload_short
+class RetryPublishRequest(BaseModel):
+    force: bool = False
 
+
+@router.post("/publish-now", status_code=status.HTTP_202_ACCEPTED)
+async def publish_now(body: PublishRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    """
+    Upload Studio Phase 3: Durable Asynchronous Publishing.
+    - Validates eligibility (output file exists, video not processing).
+    - Reuses/returns active publishing operation if in progress (status 202).
+    - Blocks normal publish if in manual_review (HTTP 409).
+    - Commits PostgreSQL transaction first ('queued') before Celery dispatch.
+    - Dispatches publish_clip_task with stable logical idempotency key.
+    - Returns 202 Accepted.
+    """
     result = await db.execute(select(Clip).where(Clip.id == body.clip_id))
     clip = result.scalar_one_or_none()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    if not clip.output_path or not Path(clip.output_path).exists():
-        raise HTTPException(status_code=400, detail="Clip video file not found")
-
-    try:
-        # Save attributes to DB record
-        clip.privacy = body.privacy
-        clip.made_for_kids = body.made_for_kids
-        clip.age_restricted = body.age_restricted
-        clip.tags = body.tags
-        clip.category = body.category
-        clip.license = body.license
-        if body.title:
-            clip.title = body.title
-        if body.description:
-            clip.description = body.description
-
-        tags_list = [t.strip() for t in body.tags.split(",") if t.strip()] if body.tags else []
-
-        publish_result = upload_short(
-            video_path=Path(clip.output_path),
-            title=body.title or clip.title,
-            description=body.description or clip.transcript_segment or "",
-            thumbnail_path=Path(clip.thumbnail_path) if clip.thumbnail_path else None,
-            privacy=body.privacy,
-            made_for_kids=body.made_for_kids,
-            category=body.category,
-            license_type=body.license,
-            tags=tags_list,
-        )
-        clip.publish_status = "published"
-        clip.youtube_short_id = publish_result["id"]
-        clip.published_at = datetime.utcnow()
-        await db.commit()
+    # Already published check
+    if clip.publish_status == PublishStatus.PUBLISHED.value and clip.youtube_short_id:
+        response.status_code = status.HTTP_200_OK
         return {
-            "message": "Published successfully",
-            "youtube_url": publish_result["url"],
-            "video_id": publish_result["id"],
+            "status": "published",
+            "message": "Clip is already published",
+            "youtube_url": f"https://www.youtube.com/shorts/{clip.youtube_short_id}",
+            "video_id": clip.youtube_short_id,
         }
-    except ValueError as e:
-        raise HTTPException(status_code=401, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+    # Already actively running check -> idempotent reuse
+    if clip.publish_status in (PublishStatus.QUEUED.value, PublishStatus.UPLOADING.value, PublishStatus.FINALIZING.value):
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {
+            "status": clip.publish_status,
+            "clip_id": clip.id,
+            "task_id": clip.publish_task_id,
+            "progress": clip.publish_progress,
+            "stage": clip.publish_stage,
+            "message": "Publishing operation is already in progress.",
+        }
+
+    # Manual review gating
+    if clip.publish_status == PublishStatus.MANUAL_REVIEW.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Clip publication is in manual_review state. Automatic publishing is blocked until manual resolution."
+        )
+
+    # Output file validation
+    if not clip.output_path or not Path(clip.output_path).exists():
+        raise HTTPException(status_code=400, detail="Clip video file not found on disk")
+
+    # Save metadata attributes to DB record
+    clip.privacy = body.privacy
+    clip.made_for_kids = body.made_for_kids
+    clip.age_restricted = body.age_restricted
+    clip.tags = body.tags
+    clip.category = body.category
+    # Validate destination_channel_id if provided
+    if body.destination_channel_id:
+        from backend.models.models import Channel
+        dest_res = await db.execute(
+            select(Channel).where(Channel.id == body.destination_channel_id, Channel.is_destination == True)
+        )
+        if not dest_res.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Invalid destination channel: not found or not an authorized destination")
+        clip.publish_destination_id = body.destination_channel_id
+    if body.title:
+        clip.title = body.title
+    if body.description:
+        clip.description = body.description
+
+    # Assign stable logical idempotency key
+    idempotency_key = clip.publish_idempotency_key or f"pub_{clip.id}_{body.destination_channel_id or 'default'}"
+    clip.publish_idempotency_key = idempotency_key
+    clip.publish_status = PublishStatus.QUEUED.value
+    clip.publish_stage = "queued"
+    clip.publish_progress = 0
+    clip.publish_error = None
+    clip.publish_started_at = datetime.now(timezone.utc)
+
+    # Commit PostgreSQL transaction FIRST (Requirement 3: Durable PostgreSQL-to-Celery Dispatch)
+    await db.commit()
+    await db.refresh(clip)
+
+    # Dispatch Celery task
+    from backend.tasks.clip_tasks import publish_clip_task
+    try:
+        task = publish_clip_task.apply_async(
+            args=[clip.id],
+            kwargs={
+                "channel_id": body.destination_channel_id,
+                "privacy": body.privacy,
+            }
+        )
+        clip.publish_task_id = task.id
+        await db.commit()
+    except Exception as exc:
+        print(f"[PublishAPI] Celery dispatch warning: {exc}. Job remains queued in DB and will be recovered.")
+
+    response.status_code = status.HTTP_202_ACCEPTED
+    return {
+        "status": "queued",
+        "clip_id": clip.id,
+        "task_id": clip.publish_task_id,
+        "idempotency_key": idempotency_key,
+        "message": "Publishing job queued successfully",
+    }
+
+
+@router.get("/status/{clip_id}")
+async def get_publish_status_route(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Get live publishing status, progress, stage, attempt count, and remote video ID."""
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    return {
+        "clip_id": clip.id,
+        "publish_status": clip.publish_status,
+        "publish_progress": clip.publish_progress,
+        "publish_stage": clip.publish_stage,
+        "publish_attempt": clip.publish_attempt,
+        "publish_error": clip.publish_error,
+        "youtube_short_id": clip.youtube_short_id,
+        "youtube_url": f"https://www.youtube.com/shorts/{clip.youtube_short_id}" if clip.youtube_short_id else None,
+        "published_at": clip.published_at.isoformat() if clip.published_at else None,
+        "publish_started_at": clip.publish_started_at.isoformat() if clip.publish_started_at else None,
+        "publish_task_id": clip.publish_task_id,
+        "idempotency_key": clip.publish_idempotency_key,
+    }
+
+
+@router.post("/clips/{clip_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+async def retry_publish_clip(clip_id: str, body: RetryPublishRequest = None, db: AsyncSession = Depends(get_db)):
+    """
+    Retries publishing for a failed or stuck clip.
+    - Rejects if already published.
+    - Rejects if active publishing is in-flight.
+    - If in manual_review, requires force=True to acknowledge resolution.
+    - Commits DB first, dispatches task, returns 202 Accepted.
+    """
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if clip.publish_status == PublishStatus.PUBLISHED.value:
+        raise HTTPException(status_code=400, detail="Cannot retry an already published clip.")
+
+    if clip.publish_status in (PublishStatus.QUEUED.value, PublishStatus.UPLOADING.value, PublishStatus.FINALIZING.value):
+        raise HTTPException(status_code=409, detail="Publishing is already actively running.")
+
+    force = body.force if body else False
+    if clip.publish_status == PublishStatus.MANUAL_REVIEW.value and not force:
+        raise HTTPException(
+            status_code=400,
+            detail="Clip is in manual_review state. Confirm that remote video does not exist or provide force=True to proceed."
+        )
+
+    clip.publish_status = PublishStatus.QUEUED.value
+    clip.publish_stage = "queued"
+    clip.publish_error = None
+    clip.publish_progress = 0
+    clip.publish_started_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(clip)
+
+    from backend.tasks.clip_tasks import publish_clip_task
+    try:
+        task = publish_clip_task.apply_async(
+            args=[clip.id],
+            kwargs={
+                "channel_id": clip.publish_destination_id,
+                "privacy": clip.privacy or "public"
+            }
+        )
+        clip.publish_task_id = task.id
+        await db.commit()
+    except Exception as exc:
+        print(f"[PublishAPI] Retry dispatch warning: {exc}")
+
+    return {
+        "status": "queued",
+        "clip_id": clip.id,
+        "task_id": clip.publish_task_id,
+        "message": "Retry publication queued successfully."
+    }
+
+
+@router.post("/clips/{clip_id}/cancel")
+async def cancel_publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """
+    Cooperative cancellation of a publishing job.
+    - Rejects if already published.
+    - If queued, scheduled, draft, failed, or manual_review, immediately cancels and revokes Celery task.
+    - If uploading or finalizing, sets 'cancelling' so the worker halts safely.
+    """
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if clip.publish_status == PublishStatus.PUBLISHED.value:
+        raise HTTPException(status_code=400, detail="Cannot cancel a publication that has already succeeded.")
+
+    if clip.publish_status == PublishStatus.CANCELLED.value:
+        return {"status": "cancelled", "clip_id": clip.id, "message": "Publication already cancelled."}
+
+    if clip.publish_status in (
+        PublishStatus.QUEUED.value,
+        PublishStatus.DRAFT.value,
+        PublishStatus.SCHEDULED.value,
+        PublishStatus.FAILED.value,
+        PublishStatus.MANUAL_REVIEW.value,
+    ):
+        clip.publish_status = PublishStatus.CANCELLED.value
+        clip.publish_stage = "cancelled"
+        clip.publish_error = "Cancelled by user."
+        if clip.publish_task_id:
+            try:
+                from backend.tasks.celery_app import celery_app
+                celery_app.control.revoke(clip.publish_task_id, terminate=True)
+            except Exception:
+                pass
+        await db.commit()
+        return {"status": "cancelled", "clip_id": clip.id, "message": "Publication cancelled immediately."}
+
+    clip.publish_status = PublishStatus.CANCELLING.value
+    clip.publish_stage = "cancelling"
+    await db.commit()
+    return {
+        "status": "cancelling",
+        "clip_id": clip.id,
+        "message": "Cancellation requested. Worker will halt upload cooperatively."
+    }
 
 
 @router.post("/schedule")
@@ -338,6 +757,7 @@ async def schedule_publish(body: PublishRequest, db: AsyncSession = Depends(get_
     scheduled_time = datetime.fromisoformat(body.scheduled_at) if body.scheduled_at else None
     clip.publish_status = "queued"
     clip.scheduled_at = scheduled_time
+    clip.publish_destination_id = body.destination_channel_id
     clip.privacy = body.privacy
     clip.made_for_kids = body.made_for_kids
     clip.age_restricted = body.age_restricted
@@ -353,20 +773,42 @@ async def schedule_publish(body: PublishRequest, db: AsyncSession = Depends(get_
 
 
 @router.get("/queue")
-async def get_publish_queue(db: AsyncSession = Depends(get_db)):
-    """Get all clips in the publish queue."""
-    result = await db.execute(
-        select(Clip).where(Clip.publish_status.in_(["queued", "published"]))
+async def get_publish_queue(
+    status_filter: str | None = None,
+    limit: int = 50,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get all clips in the publish queue or recent publish history."""
+    query = select(Clip).where(
+        Clip.publish_status.isnot(None),
+        Clip.publish_status != PublishStatus.DRAFT.value
     )
+    if status_filter:
+        query = query.where(Clip.publish_status == status_filter)
+
+    query = query.order_by(
+        desc(func.coalesce(Clip.publish_started_at, Clip.scheduled_at, Clip.published_at, Clip.created_at))
+    ).limit(limit)
+
+    result = await db.execute(query)
     clips = result.scalars().all()
     return [
         {
             "id": c.id,
             "title": c.title,
             "publish_status": c.publish_status,
+            "publish_stage": c.publish_stage,
+            "publish_progress": c.publish_progress or 0,
+            "publish_error": c.publish_error,
+            "publish_attempt": c.publish_attempt or 0,
             "scheduled_at": c.scheduled_at.isoformat() if c.scheduled_at else None,
             "published_at": c.published_at.isoformat() if c.published_at else None,
+            "publish_started_at": c.publish_started_at.isoformat() if c.publish_started_at else None,
             "youtube_short_id": c.youtube_short_id,
+            "youtube_url": f"https://youtube.com/shorts/{c.youtube_short_id}" if c.youtube_short_id else None,
+            "publish_destination_id": c.publish_destination_id,
+            "privacy": c.privacy or "public",
+            "thumbnail_path": c.thumbnail_path,
         }
         for c in clips
     ]

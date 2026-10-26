@@ -31,6 +31,8 @@ tmp/
 scratch/
 storage/
 data/
+tokens/
+youtube_token*.json
 *.mp4
 *.wav
 *.mp3
@@ -45,6 +47,9 @@ data/
 logs-*/
 out.log
 Gemini_Generated_Image_*.png
+storage_cleanup_journals/
+*.har
+eslint_output.json
 
 # IDE / OS
 .vscode/

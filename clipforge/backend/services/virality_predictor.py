@@ -178,8 +178,8 @@ class ViralityPredictor:
                         interventions.append("sfx_opportunity")
                         
                     risks.append(DropoffRisk(
-                        start_time=current_risk["start_time"],
-                        end_time=current_risk["end_time"],
+                        start_time=min(duration, current_risk["start_time"]),
+                        end_time=min(duration, current_risk["end_time"]),
                         severity=sev,
                         primary_reason=reason,
                         contributing_reasons=[],
@@ -197,8 +197,8 @@ class ViralityPredictor:
             if avg_audio < 20:
                 interventions.append("sfx_opportunity")
             risks.append(DropoffRisk(
-                start_time=current_risk["start_time"],
-                end_time=current_risk["end_time"],
+                start_time=min(duration, current_risk["start_time"]),
+                end_time=min(duration, current_risk["end_time"]),
                 severity=sev,
                 primary_reason=reason,
                 contributing_reasons=[],
@@ -213,3 +213,9 @@ class ViralityPredictor:
             points=points,
             risks=risks
         )
+
+    def analyze_clip(self, video_path: str | Path, clip_id: str = "") -> RetentionAnalysis:
+        path = Path(video_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Video file not found at: {path}")
+        return self.analyze_video(path, clip_id)

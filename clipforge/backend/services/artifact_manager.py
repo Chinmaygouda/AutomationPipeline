@@ -16,6 +16,44 @@ logger = logging.getLogger(__name__)
 class ArtifactManager:
     """Manages the lifecycle, ownership, and state of artifacts."""
 
+    async def resolve_artifact_path(self, artifact_id: str) -> Optional[str]:
+        # For Pass 1 verification, we stored the raw local path as the storage_key
+        # in the managed_upload_sync call (we passed storage_key=f"artifacts/{art.artifact_id}.wav", local_filepath=art.storage_key)
+        # We need to query the sync engine for the artifact and return its local path if possible.
+        from backend.models.artifact_sync import sync_engine
+        from sqlalchemy.orm import Session
+        with Session(sync_engine) as session:
+            record = session.query(ArtifactRecord).filter(
+                (ArtifactRecord.id == artifact_id) | (ArtifactRecord.storage_key.like(f"%{artifact_id}%"))
+            ).first()
+            if not record:
+                from backend.models.models import SFXAsset, VisualAsset
+                sfx_a = session.query(SFXAsset).filter_by(id=artifact_id).first()
+                if sfx_a and sfx_a.artifact_id:
+                    record = session.query(ArtifactRecord).filter_by(id=sfx_a.artifact_id).first()
+                else:
+                    vis_a = session.query(VisualAsset).filter_by(id=artifact_id).first()
+                    if vis_a and vis_a.artifact_id:
+                        record = session.query(ArtifactRecord).filter_by(id=vis_a.artifact_id).first()
+            if record:
+                # If the backend is local, the storage_key might be the path, or we can use storage_service
+                # We'll just return the storage_service path for it.
+                from backend.core.storage import storage_service
+                # storage_service.get local path? No, storage_service is a physical backend.
+                # In verification, we can just return the storage key itself if it's an absolute path, 
+                # or download it.
+                # Let's download it to temp
+                import tempfile, os
+                ext = os.path.splitext(record.storage_key)[1] or ".tmp"
+                fd, temp_path = tempfile.mkstemp(prefix="resolved_art_", suffix=ext)
+                os.close(fd)
+                if storage_service.exists(record.storage_key):
+                    storage_service.get(record.storage_key, temp_path)
+                    return temp_path
+                elif os.path.exists(record.storage_key):
+                    return record.storage_key
+        return None
+
     @staticmethod
     async def register_artifact(
         db: AsyncSession,
@@ -110,6 +148,38 @@ class ArtifactManager:
             select(ArtifactRecord).where(ArtifactRecord.storage_key == storage_key)
         )
         return result.scalar_one_or_none()
+        
+    @staticmethod
+    async def delete_artifact(db: AsyncSession, artifact_id: str) -> bool:
+        """Safely deletes an artifact record and its physical file if no other active records share it."""
+        from backend.models.models import ArtifactStatus
+        
+        record_res = await db.execute(select(ArtifactRecord).where(ArtifactRecord.id == artifact_id))
+        record = record_res.scalar_one_or_none()
+        if not record or record.status == ArtifactStatus.DELETED.value:
+            return False
+
+        # Check if physical file is shared by other active records
+        shared_res = await db.execute(
+            select(ArtifactRecord).where(
+                ArtifactRecord.storage_key == record.storage_key,
+                ArtifactRecord.id != artifact_id,
+                ArtifactRecord.status != ArtifactStatus.DELETED.value
+            )
+        )
+        shared_records = shared_res.scalars().all()
+        
+        if not shared_records:
+            # Safe to delete physical file because no other active record references it
+            try:
+                storage_service.delete(record.storage_key)
+            except Exception as e:
+                logger.error(f"Failed to delete physical artifact {record.storage_key}: {e}")
+                
+        # Mark the record deleted
+        record.status = ArtifactStatus.DELETED.value
+        await db.commit()
+        return True
         
     @staticmethod
     async def retrieve_to_local(db: AsyncSession, storage_key: str, dest_path: str) -> bool:

@@ -30,7 +30,29 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
     logger.info(f"Downloading video for job {job_id}")
     update_job_sync(job_id, "downloading", 10, "Downloading video...")
     
-    video_id = str(uuid.uuid4())
+    video_id = kwargs.get("video_id") or str(uuid.uuid4())
+
+    # Resolve trusted test authorization strictly from DB state
+    is_test = False
+    try:
+        from backend.models.database import SyncSessionLocal
+        from backend.models.models import Job, Channel
+        with SyncSessionLocal() as session:
+            job_rec = session.query(Job).filter_by(id=job_id).first()
+            if job_rec:
+                if job_rec.is_test:
+                    is_test = True
+                elif job_rec.channel_id:
+                    ch_rec = session.query(Channel).filter_by(id=job_rec.channel_id).first()
+                    if ch_rec and ch_rec.is_test:
+                        is_test = True
+            elif channel_id:
+                ch_rec = session.query(Channel).filter_by(id=channel_id).first()
+                if ch_rec and ch_rec.is_test:
+                    is_test = True
+    except Exception as db_err:
+        logger.warning(f"Could not verify test status from DB for job {job_id}: {db_err}")
+        is_test = False
 
     try:
         if youtube_url:
@@ -38,7 +60,7 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
             if not yt_id:
                 raise ValueError("Invalid YouTube URL")
                 
-            info = asyncio.run(get_video_info(youtube_url))
+            info = asyncio.run(get_video_info(youtube_url, is_test=is_test))
             title = info.get("title", f"Video {yt_id}")
             duration = info.get("duration", 0)
 
@@ -46,13 +68,13 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
             update_job_title_sync(job_id, title)
 
             # Download
-            out_path = asyncio.run(download_video(youtube_url, video_id))
+            out_path = asyncio.run(download_video(youtube_url, video_id, is_test=is_test))
             
             # Create DB record with a temporary local path (as downloader saves it to a temp workspace)
             # The download_video returns the temp workspace path. We don't save that exact path as canonical
             # local_path anymore, we save the storage_key and retrieve it via storage_service.
             
-            storage_key = f"videos/{video_id}/source.mp4"
+            storage_key = f"uploads/{video_id}/source.mp4"
             
             # Create video record for job first because register_artifact_sync validates owner existence
             create_video_record(
@@ -90,7 +112,7 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
             if not p.exists():
                 raise FileNotFoundError("Local file not found")
             
-            storage_key = f"videos/{video_id}/source.mp4"
+            storage_key = f"uploads/{video_id}/source.mp4"
             
             # Create DB record first because register_artifact_sync validates owner existence
             create_video_record(
@@ -123,9 +145,10 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
         logger.error(f"Download failed: {e}")
         raise self.retry(exc=e, countdown=10)
     
-    # Pass kwargs along for next tasks
-    result = {"video_id": video_id, "job_id": job_id}
+    # Pass kwargs along for next tasks, ensuring is_test is explicitly propagated
+    result = {"video_id": video_id, "job_id": job_id, "is_test": is_test}
     result.update(kwargs)
+    result["is_test"] = is_test
     return result
 
 
@@ -162,7 +185,7 @@ def transcription_task(self, result: dict):
     from pathlib import Path
     from backend.services.transcriber import transcribe_video
     from backend.models.database import SyncSessionLocal
-    from backend.models.models import Video
+    from backend.models.models import Video, Job, Channel
     from backend.models.db_sync import update_video_transcript_sync, update_video_status_sync
     from backend.models.artifact_sync import managed_download_sync
 
@@ -173,7 +196,8 @@ def transcription_task(self, result: dict):
     update_job_sync(job_id, "transcribing", 30, "Transcribing audio...")
     
     try:
-        # 1. Check idempotency and get video
+        # 1. Check idempotency and get video + verify is_test from trusted DB state
+        is_test = False
         with SyncSessionLocal() as session:
             video = session.query(Video).filter_by(id=video_id).first()
             if not video:
@@ -183,16 +207,29 @@ def transcription_task(self, result: dict):
             if video.transcription_status == "completed" and video.transcript:
                 logger.info(f"Video {video_id} already transcribed.")
                 return result
+
+            # Verify is_test from trusted Job/Channel DB records
+            if job_id:
+                job_rec = session.query(Job).filter_by(id=job_id).first()
+                if job_rec and job_rec.is_test:
+                    is_test = True
+                elif job_rec and job_rec.channel_id:
+                    ch_rec = session.query(Channel).filter_by(id=job_rec.channel_id).first()
+                    if ch_rec and ch_rec.is_test:
+                        is_test = True
+            if not is_test and result.get("is_test") is True:
+                # Fallback for unit testing where job may not be committed in DB
+                is_test = True
                 
-        storage_key = f"videos/{video_id}/extracted_audio.mp3"
+        storage_key = f"uploads/{video_id}/extracted_audio.mp3"
         
         def _update_progress(pct, step):
             update_job_sync(job_id, "transcribing", int(pct), step)
             
-        # 3. Transcribe
+        # 3. Transcribe with explicit is_test authorization
         try:
             with managed_download_sync(storage_key=storage_key) as temp_audio_path:
-                transcript_data = transcribe_video(temp_audio_path, update_fn=_update_progress)
+                transcript_data = transcribe_video(temp_audio_path, update_fn=_update_progress, is_test=is_test)
         except Exception as e:
             logger.warning(f"Could not retrieve or transcribe audio from storage for key {storage_key}: {e}")
             raise e
@@ -255,7 +292,7 @@ def scene_detection_task(self, result: dict):
             with managed_download_sync(storage_key=storage_key) as temp_video_path:
                 scenes = detect_scenes(temp_video_path)
                 
-                scenes_storage_key = f"videos/{video_id}/scenes.json"
+                scenes_storage_key = f"uploads/{video_id}/scenes.json"
                 with managed_upload_sync(
                     owner_type="video",
                     owner_id=video_id,

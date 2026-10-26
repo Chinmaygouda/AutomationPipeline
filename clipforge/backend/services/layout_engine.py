@@ -1,6 +1,6 @@
 import math
 from pathlib import Path
-from backend.models.layout import LayoutPlan, RegionModel, AudioPolicy, BackgroundPolicy, ScaleMode
+from backend.models.layout import LayoutPlan, RegionModel, AudioPolicy, BackgroundPolicy, ScaleMode, LayoutMode
 
 class LayoutEngine:
     @staticmethod
@@ -20,6 +20,7 @@ class LayoutEngine:
             crop_coords=crop_coords
         )
         return LayoutPlan(
+            mode=LayoutMode.CENTER_CROP,
             canvas_width=canvas_w,
             canvas_height=canvas_h,
             regions=[region],
@@ -31,17 +32,37 @@ class LayoutEngine:
     def create_blur_plan(source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
         """
         Creates a single-source vertical plan with a blurred backdrop.
+        If the source is already vertical, we scale it down slightly so the blur is visible.
+        If it's horizontal, it will fit exactly into the width, revealing blur on top/bottom.
         """
+        aspect_ratio = source_w / source_h
+        target_aspect = canvas_w / canvas_h
+        
+        # Calculate FIT dimensions exactly
+        if aspect_ratio > target_aspect:
+            # Video is wider than canvas (e.g. 16:9 on 9:16)
+            fit_w = canvas_w
+            fit_h = int(canvas_w / aspect_ratio)
+        else:
+            # Video is taller than canvas (e.g. 9:16 on 9:16)
+            # Scale down slightly to 80% to reveal the blur behind it
+            fit_h = int(canvas_h * 0.8)
+            fit_w = int(fit_h * aspect_ratio)
+            
+        fit_w = fit_w if fit_w % 2 == 0 else fit_w - 1
+        fit_h = fit_h if fit_h % 2 == 0 else fit_h - 1
+        
         region = RegionModel(
             source_index=0,
-            x=0,
-            y=0,
-            w=canvas_w,
-            h=canvas_h,
-            scale_mode=ScaleMode.CONTAIN,
+            x=(canvas_w - fit_w) // 2,
+            y=(canvas_h - fit_h) // 2,
+            w=fit_w,
+            h=fit_h,
+            scale_mode=ScaleMode.FIT,
             z_order=1
         )
         return LayoutPlan(
+            mode=LayoutMode.BLUR_BACKGROUND,
             canvas_width=canvas_w,
             canvas_height=canvas_h,
             regions=[region],
@@ -50,54 +71,103 @@ class LayoutEngine:
         )
 
     @staticmethod
-    def create_split_plan(
-        orientation: str = "top_bottom",
-        canvas_w: int = 1080,
-        canvas_h: int = 1920,
-        divider_thickness: int = 10
-    ) -> LayoutPlan:
-        """
-        Creates a two-source split layout (or same source split).
-        Default behavior uses AudioPolicy.PRIMARY_ONLY (so it doesn't double audio).
-        """
-        if orientation == "top_bottom":
-            region_h = (canvas_h - divider_thickness) // 2
-            region1 = RegionModel(
-                source_index=0,
-                x=0, y=0, w=canvas_w, h=region_h,
-                scale_mode=ScaleMode.CONTAIN,
-                z_order=1
-            )
-            region2 = RegionModel(
-                source_index=1,
-                x=0, y=region_h + divider_thickness, w=canvas_w, h=region_h,
-                scale_mode=ScaleMode.CONTAIN,
-                z_order=1
-            )
-        elif orientation == "left_right":
-            region_w = (canvas_w - divider_thickness) // 2
-            region1 = RegionModel(
-                source_index=0,
-                x=0, y=0, w=region_w, h=canvas_h,
-                scale_mode=ScaleMode.CONTAIN,
-                z_order=1
-            )
-            region2 = RegionModel(
-                source_index=1,
-                x=region_w + divider_thickness, y=0, w=region_w, h=canvas_h,
-                scale_mode=ScaleMode.CONTAIN,
-                z_order=1
-            )
-        else:
-            raise ValueError(f"Unsupported orientation: {orientation}")
-
+    def create_modern_plan(source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
+        h = int(canvas_w * (source_h / source_w))
+        region = RegionModel(
+            source_index=0,
+            x=0,
+            y=(canvas_h - h) // 2,
+            w=canvas_w,
+            h=h,
+            scale_mode=ScaleMode.FILL,
+            z_order=1
+        )
         return LayoutPlan(
+            mode=LayoutMode.MODERN_PADDING,
             canvas_width=canvas_w,
             canvas_height=canvas_h,
-            regions=[region1, region2],
-            background_policy=BackgroundPolicy.COLOR, # Divider color
+            regions=[region],
+            background_policy=BackgroundPolicy.GRADIENT,
             audio_policy=AudioPolicy.PRIMARY_ONLY
         )
+
+    @staticmethod
+    def create_multi_split_plan(source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
+        half_h = canvas_h // 2
+        r1 = RegionModel(
+            source_index=0, x=0, y=0, w=canvas_w, h=half_h,
+            scale_mode=ScaleMode.CROP, z_order=1
+        )
+        r2 = RegionModel(
+            source_index=1, x=0, y=half_h, w=canvas_w, h=half_h,
+            scale_mode=ScaleMode.CROP, z_order=1
+        )
+        return LayoutPlan(
+            mode=LayoutMode.MULTI_SPLIT,
+            canvas_width=canvas_w,
+            canvas_height=canvas_h,
+            regions=[r1, r2],
+            background_policy=BackgroundPolicy.NONE,
+            audio_policy=AudioPolicy.MIX
+        )
+
+    @staticmethod
+    def create_stacked_plan(source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
+        h = int(canvas_w * (source_h / source_w))
+        r1 = RegionModel(
+            source_index=0, x=0, y=(canvas_h // 2 - h) // 2, w=canvas_w, h=h,
+            scale_mode=ScaleMode.FILL, z_order=1
+        )
+        r2 = RegionModel(
+            source_index=1, x=0, y=canvas_h // 2 + (canvas_h // 2 - h) // 2, w=canvas_w, h=h,
+            scale_mode=ScaleMode.FILL, z_order=1
+        )
+        return LayoutPlan(
+            mode=LayoutMode.STACKED_16_9,
+            canvas_width=canvas_w,
+            canvas_height=canvas_h,
+            regions=[r1, r2],
+            background_policy=BackgroundPolicy.COLOR,
+            audio_policy=AudioPolicy.MIX
+        )
+
+    @staticmethod
+    def create_transform_plan(source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
+        region = RegionModel(
+            source_index=0, x=0, y=0, w=canvas_w, h=canvas_h,
+            scale_mode=ScaleMode.CROP, z_order=1,
+            hflip=True, rotation_angle=2.5, scale_factor=1.1
+        )
+        return LayoutPlan(
+            mode=LayoutMode.CREATIVE_TRANSFORM,
+            canvas_width=canvas_w,
+            canvas_height=canvas_h,
+            regions=[region],
+            background_policy=BackgroundPolicy.NONE,
+            audio_policy=AudioPolicy.PRIMARY_ONLY
+        )
+    @classmethod
+    def resolve_plan(cls, mode_str: str, source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
+        if not mode_str:
+            return cls.create_vertical_plan(source_w, source_h, canvas_w, canvas_h)
+            
+        try:
+            mode = LayoutMode(mode_str)
+        except ValueError:
+            mode = LayoutMode.CENTER_CROP
+
+        if mode == LayoutMode.BLUR_BACKGROUND:
+            return cls.create_blur_plan(source_w, source_h, canvas_w, canvas_h)
+        elif mode == LayoutMode.MODERN_PADDING:
+            return cls.create_modern_plan(source_w, source_h, canvas_w, canvas_h)
+        elif mode == LayoutMode.MULTI_SPLIT:
+            return cls.create_multi_split_plan(source_w, source_h, canvas_w, canvas_h)
+        elif mode == LayoutMode.STACKED_16_9:
+            return cls.create_stacked_plan(source_w, source_h, canvas_w, canvas_h)
+        elif mode == LayoutMode.CREATIVE_TRANSFORM:
+            return cls.create_transform_plan(source_w, source_h, canvas_w, canvas_h)
+        else:
+            return cls.create_vertical_plan(source_w, source_h, canvas_w, canvas_h)
 
     @staticmethod
     def build_render_graph(plan: LayoutPlan, inputs: list[Path]) -> str:
@@ -147,6 +217,9 @@ class LayoutEngine:
             filters.append(f"[{bg_in}]scale={plan.canvas_width}:{plan.canvas_height}:force_original_aspect_ratio=increase,crop={plan.canvas_width}:{plan.canvas_height},boxblur=luma_radius=30:luma_power=2[{bg_label}]")
         elif plan.background_policy == BackgroundPolicy.COLOR:
             filters.append(f"color=c=black:s={plan.canvas_width}x{plan.canvas_height}[{bg_label}]")
+        elif plan.background_policy == BackgroundPolicy.GRADIENT:
+            # Modern dark gray solid as a base for 'gradient' policy since FFmpeg geq is slow
+            filters.append(f"color=c=0x1a1a1a:s={plan.canvas_width}x{plan.canvas_height}[{bg_label}]")
         else: # NONE
             filters.append(f"color=c=black:s={plan.canvas_width}x{plan.canvas_height}[{bg_label}]")
             
@@ -180,10 +253,25 @@ class LayoutEngine:
                 zoom_expr = "1.0"
                 for z in r.zoom_interventions:
                     zoom_expr += f"+({z.zoom_factor}-1.0)*between(t,{z.start_time},{z.end_time})"
-                # Crop to center based on zoom factor
-                crop_filter = f"crop=iw/({zoom_expr}):ih/({zoom_expr}):(iw-iw/({zoom_expr}))/2:(ih-ih/({zoom_expr}))/2:exact=1"
+                # Crop to center based on zoom factor (expressions quoted to protect commas in between() from splitting filtergraph)
+                crop_filter = f"crop=w='iw/({zoom_expr})':h='ih/({zoom_expr})':x='(iw-out_w)/2':y='(ih-out_h)/2':exact=1"
                 filters.append(f"[{v_in}]{crop_filter}[zoomed_{i}]")
                 v_in = f"zoomed_{i}"
+
+            # 2.5 Creative Transformations
+            if getattr(r, 'scale_factor', 1.0) != 1.0:
+                sf = r.scale_factor
+                filters.append(f"[{v_in}]crop=iw/({sf}):ih/({sf}):(iw-iw/({sf}))/2:(ih-ih/({sf}))/2:exact=1[scaled_factor_{i}]")
+                v_in = f"scaled_factor_{i}"
+
+            if getattr(r, 'rotation_angle', 0.0) != 0.0:
+                angle_rad = r.rotation_angle * math.pi / 180.0
+                filters.append(f"[{v_in}]rotate={angle_rad}:c=black@0[rot_{i}]")
+                v_in = f"rot_{i}"
+
+            if getattr(r, 'hflip', False):
+                filters.append(f"[{v_in}]hflip[hflip_{i}]")
+                v_in = f"hflip_{i}"
 
             # 3. Scale
             if r.scale_mode == ScaleMode.CONTAIN:
@@ -192,10 +280,19 @@ class LayoutEngine:
                 filters.append(f"[{v_in}]scale={r.w}:{r.h}[scaled_{i}]")
             elif r.scale_mode == ScaleMode.CROP:
                 filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=increase,crop={r.w}:{r.h}[scaled_{i}]")
+            elif r.scale_mode == ScaleMode.FIT:
+                # Scale proportionally without adding any padding (relies on RegionModel x,y for placement)
+                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=decrease[scaled_{i}]")
             
-            # 4. Temporal Fades
+            # 4. Temporal Fades & PTS alignment for secondary overlays
             v_overlay = f"scaled_{i}"
             if getattr(r, 'start_time', None) is not None and getattr(r, 'end_time', None) is not None:
+                # Delay secondary overlay stream so frame 0 begins at start_time
+                if r.start_time > 0:
+                    v_shifted = f"shifted_{i}"
+                    filters.append(f"[{v_overlay}]setpts=PTS-STARTPTS+{r.start_time}/TB[{v_shifted}]")
+                    v_overlay = v_shifted
+
                 if getattr(r, 'fade_duration', 0) > 0:
                     v_faded = f"faded_{i}"
                     filters.append(f"[{v_overlay}]format=rgba,fade=t=in:st={r.start_time}:d={r.fade_duration}:alpha=1,fade=t=out:st={r.end_time-r.fade_duration}:d={r.fade_duration}:alpha=1[{v_faded}]")
@@ -203,8 +300,14 @@ class LayoutEngine:
             
             # 5. Overlay
             next_bg = f"overlayed_{i}"
-            # Use shortest=1 to prevent infinite rendering if background is infinite color
-            overlay_cmd = f"overlay=x={r.x}:y={r.y}:shortest=1"
+            # Only region 0 on infinite background uses shortest=1 to prevent endless rendering.
+            # Secondary regions (B-roll, cutaways, overlays) MUST use eof_action=pass so they never
+            # truncate the base clip duration when a short overlay ends.
+            if i == 0:
+                overlay_cmd = f"overlay=x={r.x}:y={r.y}:shortest=1"
+            else:
+                overlay_cmd = f"overlay=x={r.x}:y={r.y}:eof_action=pass:repeatlast=0"
+
             if getattr(r, 'start_time', None) is not None and getattr(r, 'end_time', None) is not None:
                 overlay_cmd += f":enable='between(t,{r.start_time},{r.end_time})'"
             filters.append(f"[{current_bg}][{v_overlay}]{overlay_cmd}[{next_bg}]")

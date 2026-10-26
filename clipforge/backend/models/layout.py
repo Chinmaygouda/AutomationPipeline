@@ -3,10 +3,21 @@ from typing import List, Optional, Tuple
 from pydantic import BaseModel, Field, model_validator
 
 
+
+class LayoutMode(str, Enum):
+    CENTER_CROP = "center_crop"
+    STATIC_WIDE = "static_wide"
+    BLUR_BACKGROUND = "blur_background"
+    MODERN_PADDING = "modern_padding"
+    MULTI_SPLIT = "multi_split"
+    STACKED_16_9 = "stacked_16_9"
+    CREATIVE_TRANSFORM = "creative_transform"
+
 class ScaleMode(str, Enum):
     CROP = "crop"
     CONTAIN = "contain"
     FILL = "fill"
+    FIT = "fit" # Scales proportionally without padding
 
 
 class AudioPolicy(str, Enum):
@@ -18,6 +29,7 @@ class AudioPolicy(str, Enum):
 class BackgroundPolicy(str, Enum):
     BLUR = "blur"
     COLOR = "color"
+    GRADIENT = "gradient"
     NONE = "none"
 
 
@@ -53,6 +65,11 @@ class RegionModel(BaseModel):
     end_time: Optional[float] = Field(default=None, description="End time in seconds")
     fade_duration: float = Field(default=0.0, ge=0.0, description="Fade in/out duration in seconds")
     
+    # Bounded visual transformations
+    hflip: bool = Field(default=False, description="Horizontal flip")
+    rotation_angle: float = Field(default=0.0, description="Rotation angle in degrees")
+    scale_factor: float = Field(default=1.0, ge=0.1, le=5.0, description="Static scale/zoom factor")
+    
     @model_validator(mode='after')
     def validate_crop_coords(self):
         crop_coords = self.crop_coords
@@ -77,6 +94,7 @@ class RegionModel(BaseModel):
 
 
 class LayoutPlan(BaseModel):
+    mode: LayoutMode = Field(default=LayoutMode.CENTER_CROP)
     canvas_width: int = Field(gt=0)
     canvas_height: int = Field(gt=0)
     regions: List[RegionModel] = Field(min_items=1)
@@ -113,4 +131,21 @@ class LayoutPlan(BaseModel):
                             raise ValueError(f"Region {i} overlaps with Region {j} at same z_order {region.z_order}")
             z_orders.add(region.z_order)
             
+        return self
+
+
+    @model_validator(mode='after')
+    def validate_effect_stack(self):
+        # Enforce single-effect render policy
+        if self.mode == LayoutMode.CENTER_CROP:
+            # Cannot combine center crop tracking with background blur (causes excessive compute and visual noise)
+            if self.background_policy == BackgroundPolicy.BLUR:
+                raise ValueError("Effect stacking forbidden: Cannot use BLUR background with CENTER_CROP mode.")
+            # Zoom interventions are forbidden in center crop for this validation run
+            for r in self.regions:
+                if len(r.zoom_interventions) > 0:
+                    raise ValueError("Effect stacking forbidden: Cannot use zoom interventions in CENTER_CROP mode.")
+        elif self.mode == LayoutMode.BLUR_BACKGROUND:
+            if self.background_policy != BackgroundPolicy.BLUR:
+                raise ValueError("BLUR_BACKGROUND mode requires BackgroundPolicy.BLUR")
         return self

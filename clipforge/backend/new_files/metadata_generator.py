@@ -29,8 +29,14 @@ HASHTAG RULES:
 
 TITLE RULES:
 - Length: under 60 characters.
-- Start with a strong curiosity/visual hook.
+- Start with a strong curiosity/visual hook (This is Variant A).
 - Include 1-2 relevant emojis.
+
+VARIANT B TITLE RULES:
+- Length: under 60 characters.
+- Start with a bold, high-energy hook (This is Variant B).
+- Must be distinctly different from Variant A.
+- Include 1 relevant emoji.
 
 DESCRIPTION RULES:
 - Length: 150-250 words.
@@ -46,6 +52,7 @@ PINNED COMMENT RULES:
 Provide the response in EXACTLY the following JSON format (no markdown, no other keys, no code fences):
 {{
   "title": "<hook title>",
+  "variant_b_title": "<bold high-energy hook>",
   "description": "<niche-specific description>",
   "tags": ["<tag1>", "<tag2>", "<tag3>", "<tag4>", "<tag5>"],
   "hashtags": ["<tag1>", "<tag2>", "<tag3>", "<tag4>", "<tag5>"],
@@ -188,6 +195,7 @@ def generate_metadata(video_id: str, transcript: str, segments: list | None = No
         print(f"[MetadataGenerator] LLM failed: {exc}")
         meta = {
             "title": f"Short video about {topic}",
+            "variant_b_title": f"Amazing short video about {topic}",
             "description": f"Check out this short video about {topic}. {cta_style}",
             "tags": [niche.lower(), topic.lower() if isinstance(topic, str) else ""],
             "hashtags": [f"#{niche.lower()}", f"#{topic.lower() if isinstance(topic, str) else ''}"],
@@ -196,6 +204,7 @@ def generate_metadata(video_id: str, transcript: str, segments: list | None = No
 
     result = {
         "title": meta.get("title", ""),
+        "variant_b_title": meta.get("variant_b_title", meta.get("title", "") + " (Alternate)"),
         "description": meta.get("description", ""),
         "tags": meta.get("tags", []),
         "hashtags": meta.get("hashtags", []),

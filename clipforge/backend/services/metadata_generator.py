@@ -29,13 +29,15 @@ TRANSCRIPT:
 Generate metadata in this EXACT JSON format (no markdown, no code blocks, just raw JSON):
 {{
   "title": "...",
+  "variant_b_title": "...",
   "description": "...",
   "tags": ["tag1", "tag2", "..."],
   "pinned_comment": "..."
 }}
 
 RULES:
-- title: Under 60 characters. Punchy, curiosity-driven, no clickbait. Include 1 relevant emoji.
+- title: (Variant A) Under 60 characters. Punchy, curiosity-driven, no clickbait. Include 1 relevant emoji.
+- variant_b_title: (Variant B) Under 60 characters. Bold, high-energy hook. Must be distinct from Variant A. Include 1 relevant emoji.
 - description: 200-300 words. Hook in first line. Tell the story. End with 5 hashtags on their own line. (e.g. #Shorts #viral #trending)
 - tags: Exactly 15 tags. Mix of broad (shorts, viral) and specific (topic keywords). No # prefix.
 - pinned_comment: Under 100 characters. Strong CTA (e.g. "Follow for more! 🔥 Comment your thoughts below 👇")
@@ -55,6 +57,9 @@ def _parse_metadata_response(raw: str) -> dict:
     data = json.loads(raw)
 
     title = str(data.get("title", "")).strip()[:60]
+    variant_b_title = str(data.get("variant_b_title", "")).strip()[:60]
+    if not variant_b_title:
+        variant_b_title = title  # Fallback if model misses it
     description = str(data.get("description", "")).strip()
     tags = data.get("tags", [])
     if isinstance(tags, list):
@@ -65,6 +70,7 @@ def _parse_metadata_response(raw: str) -> dict:
 
     return {
         "title": title,
+        "variant_b_title": variant_b_title,
         "description": description,
         "tags": tags,
         "pinned_comment": pinned_comment,
@@ -110,6 +116,7 @@ async def generate_metadata(
     print(f"[MetadataGen] All attempts failed ({last_err}). Using fallback metadata.")
     return {
         "title": clip_title[:60],
+        "variant_b_title": (clip_title + " (Alternate)")[:60],
         "description": f"{transcript[:200]}\n\n#Shorts #viral #trending #fyp #foryou",
         "tags": ["shorts", "viral", "trending", "fyp", "foryou",
                  "youtube", "youtubeshorts", "reels", "tiktok", "content"],

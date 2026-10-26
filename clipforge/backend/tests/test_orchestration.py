@@ -22,6 +22,21 @@ def test_orchestration_pipeline():
     os.environ["SCORING_MODE"] = "test"
     os.environ["PUBLISH_MODE"] = "test"
     
+    import json
+    # Pre-create Job record in DB to match production API behavior
+    with SyncSessionLocal() as session:
+        job = Job(
+            id=job_id,
+            status="pending",
+            progress=0,
+            current_step="Queued",
+            source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            source_title="Test Video",
+            config=json.dumps({"scoring_mode": "test", "publish_mode": "test"})
+        )
+        session.add(job)
+        session.commit()
+
     # Trigger the task
     print(f"Triggering job {job_id}")
     result = start_video_processing_task.delay(

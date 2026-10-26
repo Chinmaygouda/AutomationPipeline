@@ -31,7 +31,7 @@ graph TD
 * **Database**: SQLite (via `aiosqlite` for async application routing and `sqlite3` for synchronous background workers).
 * **Video/Audio Manipulation**: FFmpeg subprocesses, PySceneDetect (visual cut markers), OpenCV Haar Cascade (smart face detection for auto-cropping landscape videos).
 * **Speech-to-Text**: Whisper (Groq Cloud API with local Whisper fallback).
-* **LLM Engine**: Unified router querying OpenRouter (free models prioritized), Nvidia NIM, or local Ollama.
+* **LLM Engine**: Unified router querying OpenRouter (free models prioritized) and Nvidia NIM with automatic failover.
 
 ---
 
@@ -196,17 +196,12 @@ To minimize operational costs while maintaining processing capabilities, ClipFor
 (Priority: FREE models first, context size >4096, reasoning boosted)
               │
       ┌───────┴───────┐
-      ▼ (Success)     ▼ (Error / Timeout)
+      ▼ (Success)     ▼ (Error / Timeout / Cooldown)
   [Return Text]    [2. Fallback: Nvidia NIM]
                       │
               ┌───────┴───────┐
               ▼ (Success)     ▼ (Error / Timeout)
-          [Return Text]    [3. Fallback: Local Ollama]
-                              (Check if active with 2s ping)
-                              │
-                      ┌───────┴───────┐
-                      ▼ (Success)     ▼ (Failed)
-                  [Return Text]    [Raise RuntimeError]
+          [Return Text]    [Raise RuntimeError]
 ```
 
 ### Model Ranking Criteria:

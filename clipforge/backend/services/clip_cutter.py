@@ -1,10 +1,11 @@
-﻿"""
+"""
 Clip Cutter - FFmpeg-based video cutting and utility functions.
 """
 import asyncio
 import json
 import os
 import textwrap
+import sys
 from pathlib import Path
 from backend.core.config import settings
 
@@ -45,6 +46,7 @@ async def cut_clip(input_path: str, output_path: str, start: float, end: float) 
         "-i", str(input_path),
         "-t", str(duration),
         "-c", "copy",
+        "-f", "mp4",
         str(output_path)
     ])
     if code != 0:
@@ -52,12 +54,34 @@ async def cut_clip(input_path: str, output_path: str, start: float, end: float) 
     return output_path
 
 async def burn_hook_title(input_path: Path, output_path: Path, title: str) -> Path:
+    import shutil
+    input_path = Path(input_path)
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    font_path = "C\\\\:/Windows/Fonts/arialbd.ttf"
-    if not Path("C:/Windows/Fonts/arialbd.ttf").exists():
-        font_path = "C\\\\:/Windows/Fonts/arial.ttf"
+    
+    # User Baseline Request: Disable Hook title rendering
+    shutil.copy(str(input_path), str(output_path))
+    return output_path
+
+    # Old logic preserved below but skipped
+    possible_fonts = [
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    ]
+    font_path = ""
+    for f in possible_fonts:
+        if Path(f).exists():
+            font_path = f.replace(":", "\\\\:") if sys.platform == "win32" else f
+            break
+    
+    if not font_path:
+        font_path = "Arial" # Fallback hoping fontconfig works
+        
     text = textwrap.shorten(title, width=50, placeholder="...")
-    text = text.replace(":", "\\\\:")
+    text = text.replace(":", "\\:")
+    text = text.replace("'", "\u2019") # Use smart quote to avoid FFmpeg parser issues
     vf = f"drawtext=fontfile='{font_path}':text='{text}':fontcolor=white:fontsize=72:box=1:boxcolor=black@0.5:boxborderw=10:x=(w-text_w)/2:y=(h-text_h)/4"
     code, _, err = await run_ffmpeg([
         "-i", str(input_path),
@@ -66,6 +90,7 @@ async def burn_hook_title(input_path: Path, output_path: Path, title: str) -> Pa
         "-c:a", "copy",
         "-preset", "fast",
         "-crf", "18",
+        "-f", "mp4",
         str(output_path)
     ])
     if code != 0:
@@ -84,13 +109,15 @@ def _find_default_template() -> Path | None:
     return None
 
 async def extract_thumbnail(video_path: Path, output_path: Path, time: float = 1.0) -> Path:
+    video_path = Path(video_path)
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     code, _, err = await run_ffmpeg([
         "-ss", str(time),
         "-i", str(video_path),
         "-vframes", "1",
         "-q:v", "2",
-        "-strict", "unofficial",
+        "-f", "mjpeg",
         str(output_path)
     ])
     if code != 0:
@@ -98,6 +125,9 @@ async def extract_thumbnail(video_path: Path, output_path: Path, time: float = 1
     return output_path
 
 async def swap_clip_audio(video_path: Path, clean_audio_path: Path, output_path: Path) -> Path:
+    video_path = Path(video_path)
+    clean_audio_path = Path(clean_audio_path)
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     code, _, err = await run_ffmpeg([
         "-i", str(video_path),
@@ -107,6 +137,7 @@ async def swap_clip_audio(video_path: Path, clean_audio_path: Path, output_path:
         "-map", "0:v:0",
         "-map", "1:a:0",
         "-shortest",
+        "-f", "mp4",
         str(output_path)
     ])
     if code != 0:

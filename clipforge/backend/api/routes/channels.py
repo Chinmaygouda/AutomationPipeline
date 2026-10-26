@@ -1,42 +1,138 @@
-"""API Routes — Channel Automation"""
+"""API Routes — Channel Automation & Intelligent Decision Lifecycle"""
 import uuid
-from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
+import logging
+from datetime import datetime, timezone, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 from backend.models.database import get_db
-from backend.models.models import Channel
+from backend.models.models import Channel, Video, VideoDecision, VideoDecisionStatus, Job, JobStatus
 from backend.services.downloader import get_channel_videos
 from backend.core.config import settings
 from backend.models.db_sync import create_job_sync
+from backend.tasks.orchestration import resolve_video_decision_sync
+
+logger = logging.getLogger(__name__)
+KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
+
+
+def format_ist(dt: datetime | None) -> str | None:
+    """Format UTC datetime into human-readable Asia/Kolkata (IST) string."""
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(KOLKATA_TZ).strftime("%d %b %Y, %I:%M:%S %p IST")
+
+
+# ── Pydantic Schemas ─────────────────────────────────────────────────────────
+
+class ChannelProcessingProfile(BaseModel):
+    duration_mode: Literal["fixed", "adaptive"] = "adaptive"
+    target_duration: float | None = Field(default=None, description="Target clip duration in seconds (15.0 - 30.0s)")
+    min_clip_duration: float = Field(default=15.0, description="Minimum clip duration in seconds (>=15.0s)")
+    max_clip_duration: float = Field(default=30.0, description="Maximum clip duration in seconds (<=30.0s)")
+    clips_count: int = Field(default=3, ge=1, le=10, description="Number of clips to generate (1-10)")
+    video_layout: Literal[
+        "fill_blur",
+        "fit_black",
+        "split_screen",
+        "center_crop",
+        "blur_background",
+        "multi_split",
+        "stacked_16_9",
+        "creative_transform",
+        "static_wide",
+    ] = Field(default="fill_blur", description="Layout framing mode")
+    scoring_mode: Literal["ai", "heuristic", "fallback"] = Field(default="ai", description="Scoring method")
+    segmentation_strategy: Literal["scene", "transcript", "equal_splits", "hook_peak_fall"] = Field(default="scene", description="Segmentation method")
+    caption_burn_in: bool = Field(default=False, description="Zero caption burn-in enforced")
+
+    @model_validator(mode="after")
+    def validate_profile(self):
+        if self.caption_burn_in:
+            raise ValueError("Caption burn-in is strictly disabled under ClipForge freeze rules.")
+        if self.min_clip_duration < 15.0 or self.min_clip_duration > 30.0:
+            raise ValueError("min_clip_duration must be between 15.0 and 30.0 seconds.")
+        if self.max_clip_duration < 15.0 or self.max_clip_duration > 30.0:
+            raise ValueError("max_clip_duration must be between 15.0 and 30.0 seconds.")
+        if self.min_clip_duration > self.max_clip_duration:
+            raise ValueError(f"min_clip_duration ({self.min_clip_duration}) cannot exceed max_clip_duration ({self.max_clip_duration}).")
+        if self.duration_mode == "fixed":
+            if self.target_duration is None:
+                raise ValueError("target_duration is required when duration_mode is 'fixed'.")
+            if self.target_duration < 15.0 or self.target_duration > 30.0:
+                raise ValueError(f"target_duration ({self.target_duration}) must be between 15.0 and 30.0 seconds.")
+        return self
+
+
+DEFAULT_PROCESSING_PROFILE = ChannelProcessingProfile().model_dump()
 
 
 class AddChannelRequest(BaseModel):
     channel_url: str
     auto_clip: bool = True
     auto_publish: bool = False
+    publish_destination_id: str | None = None
+    processing_profile: ChannelProcessingProfile | dict | None = None
 
 
 class UpdateChannelRequest(BaseModel):
     auto_clip: bool | None = None
     auto_publish: bool | None = None
     is_active: bool | None = None
+    publish_destination_id: str | None = None
+    processing_profile: ChannelProcessingProfile | dict | None = None
 
+
+class CustomizeDecisionRequest(BaseModel):
+    lease_token: str | None = None
+    force: bool = False
+
+
+class SaveAndProcessRequest(BaseModel):
+    overrides: ChannelProcessingProfile | dict | None = None
+    lease_token: str | None = None
+    expected_status: str | None = None
+
+
+class ProcessVideoRequest(BaseModel):
+    video_id: str
+    video_url: str
+    video_title: str | None = None
+    overrides: ChannelProcessingProfile | dict | None = None
+
+
+class ProcessVideoItem(BaseModel):
+    video_id: str
+    video_url: str
+    video_title: str | None = None
+    overrides: ChannelProcessingProfile | dict | None = None
+
+
+class BatchProcessVideosRequest(BaseModel):
+    videos: list[ProcessVideoItem] = Field(..., min_length=1)
+    overrides: ChannelProcessingProfile | dict | None = None
+
+
+# ── Channel Management Endpoints ─────────────────────────────────────────────
 
 @router.post("/")
 async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db)):
-    """Add a YouTube channel for monitoring."""
-    # Fetch basic channel info via yt-dlp
+    """Add a YouTube channel for monitoring with persistent processing profile."""
     try:
         videos = await get_channel_videos(body.channel_url, max_results=1)
         channel_name = "Unknown Channel"
         channel_id = str(uuid.uuid4())[:8]
-        if videos:
-            channel_name = videos[0].get("channel", videos[0].get("uploader", "Unknown Channel"))
-            channel_id = videos[0].get("channel_id", channel_id)
+        if isinstance(videos, list) and videos:
+            vid = videos[0]
+            channel_name = vid.get("playlist_channel") or vid.get("playlist_uploader") or vid.get("channel") or vid.get("uploader") or "Unknown Channel"
+            channel_id = vid.get("playlist_channel_id") or vid.get("channel_id") or channel_id
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not fetch channel info: {e}")
 
@@ -47,6 +143,28 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Channel already being monitored")
 
+    if body.publish_destination_id:
+        dest_res = await db.execute(
+            select(Channel).where(Channel.id == body.publish_destination_id, Channel.is_destination == True)
+        )
+        if not dest_res.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Invalid publish destination: channel does not exist or is not registered as a destination")
+
+    # Validate and serialize processing profile
+    profile_data = None
+    if body.processing_profile:
+        if isinstance(body.processing_profile, dict):
+            try:
+                validated_profile = ChannelProcessingProfile(**body.processing_profile)
+                profile_data = validated_profile.model_dump()
+            except Exception as val_err:
+                raise HTTPException(status_code=422, detail=f"Invalid processing profile: {val_err}")
+        else:
+            profile_data = body.processing_profile.model_dump()
+    else:
+        # Default profile
+        profile_data = ChannelProcessingProfile().model_dump()
+
     channel = Channel(
         id=str(uuid.uuid4()),
         youtube_channel_id=channel_id,
@@ -54,15 +172,34 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         channel_url=body.channel_url,
         auto_clip=body.auto_clip,
         auto_publish=body.auto_publish,
+        publish_destination_id=body.publish_destination_id,
+        processing_profile=profile_data,
     )
     db.add(channel)
     await db.commit()
-    return {"message": "Channel added", "channel_name": channel_name, "id": channel.id}
+    return {
+        "message": "Channel added",
+        "channel_name": channel_name,
+        "id": channel.id,
+        "publish_destination_id": channel.publish_destination_id,
+        "processing_profile": channel.processing_profile,
+    }
 
 
 @router.get("/")
-async def list_channels(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Channel).order_by(desc(Channel.created_at)))
+async def list_channels(
+    include_destinations: bool = False,
+    include_test: bool = False,
+    db: AsyncSession = Depends(get_db)
+):
+    """List monitored source channels, separating them from publishing destinations and test fixtures."""
+    query = select(Channel)
+    if not include_destinations:
+        query = query.where(Channel.is_destination == False)
+    if not include_test:
+        query = query.where(Channel.is_test == False)
+
+    result = await db.execute(query.order_by(desc(Channel.created_at)))
     channels = result.scalars().all()
     return [
         {
@@ -74,7 +211,10 @@ async def list_channels(db: AsyncSession = Depends(get_db)):
             "is_active": c.is_active,
             "auto_clip": c.auto_clip,
             "auto_publish": c.auto_publish,
+            "publish_destination_id": c.publish_destination_id,
+            "processing_profile": c.processing_profile,
             "last_checked_at": c.last_checked_at.isoformat() if c.last_checked_at else None,
+            "last_checked_at_ist": format_ist(c.last_checked_at),
             "clips_generated": c.clips_generated,
             "created_at": c.created_at.isoformat() if c.created_at else None,
         }
@@ -94,8 +234,34 @@ async def update_channel(channel_id: str, body: UpdateChannelRequest, db: AsyncS
         channel.auto_publish = body.auto_publish
     if body.is_active is not None:
         channel.is_active = body.is_active
+    if body.publish_destination_id is not None:
+        if body.publish_destination_id == "":
+            channel.publish_destination_id = None
+        else:
+            dest_res = await db.execute(
+                select(Channel).where(Channel.id == body.publish_destination_id, Channel.is_destination == True)
+            )
+            if not dest_res.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Invalid publish destination: channel does not exist or is not registered as a destination")
+            channel.publish_destination_id = body.publish_destination_id
+
+    if body.processing_profile is not None:
+        if isinstance(body.processing_profile, dict):
+            try:
+                validated = ChannelProcessingProfile(**body.processing_profile)
+                channel.processing_profile = validated.model_dump()
+            except Exception as val_err:
+                raise HTTPException(status_code=422, detail=f"Invalid processing profile: {val_err}")
+        else:
+            channel.processing_profile = body.processing_profile.model_dump()
+
     await db.commit()
-    return {"message": "Channel updated"}
+    return {
+        "message": "Channel updated",
+        "processing_profile": channel.processing_profile,
+        "auto_clip": channel.auto_clip,
+        "auto_publish": channel.auto_publish,
+    }
 
 
 @router.delete("/{channel_id}")
@@ -111,38 +277,615 @@ async def delete_channel(channel_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.post("/{channel_id}/check-now")
 async def check_channel_now(channel_id: str, db: AsyncSession = Depends(get_db)):
-    """Manually trigger a channel check and immediately queue pipeline tasks for new videos."""
+    """Manually trigger an immediate channel check."""
     result = await db.execute(select(Channel).where(Channel.id == channel_id))
     channel = result.scalar_one_or_none()
     if not channel:
         raise HTTPException(status_code=404, detail="Channel not found")
 
     from backend.services.channel_monitor import check_channel_for_new_videos
-    from backend.tasks.orchestration import start_video_processing_task
+    from backend.tasks.orchestration import resolve_video_decision_countdown_task
 
-    new_ids = await check_channel_for_new_videos(channel, db)
+    new_vids = await check_channel_for_new_videos(channel, db)
+    created_decisions = []
 
-    dispatched_jobs = []
-    for yt_id in new_ids:
-        url = f"https://www.youtube.com/watch?v={yt_id}"
-        job_id = str(uuid.uuid4())
+    for vid in new_vids:
+        yt_id = vid["id"]
+        url = vid["url"]
+        now = datetime.now(timezone.utc)
+        deadline = now + timedelta(seconds=20)
+        decision_id = str(uuid.uuid4())
+        profile_snapshot = channel.processing_profile or {}
 
-        # Create a tracked Job row before dispatching using our centralized helper
-        create_job_sync(job_id, url)
-
-        start_video_processing_task.apply_async(
-            kwargs={
-                "youtube_url": url,
-                "job_id": job_id,
-                "auto_publish": channel.auto_publish,
-                "channel_id": channel.id,
-            },
-            task_id=job_id
+        status = (
+            VideoDecisionStatus.AWAITING_SETTINGS.value
+            if channel.auto_clip
+            else "manual_selection_required"
         )
-        dispatched_jobs.append({"url": url, "job_id": job_id})
+
+        decision = VideoDecision(
+            id=decision_id,
+            channel_id=channel.id,
+            youtube_id=yt_id,
+            video_title=vid["title"],
+            youtube_url=url,
+            video_thumbnail=vid.get("thumbnail_url"),
+            status=status,
+            decision_deadline=deadline,
+            channel_profile_snapshot=profile_snapshot,
+            overrides=profile_snapshot,
+            created_at=now
+        )
+        db.add(decision)
+        await db.commit()
+
+        if channel.auto_clip:
+            try:
+                resolve_video_decision_countdown_task.apply_async(
+                    args=[decision_id],
+                    countdown=20
+                )
+            except Exception as celery_err:
+                logger.error(f"Failed to dispatch countdown task: {celery_err}")
+
+        created_decisions.append({
+            "decision_id": decision_id,
+            "youtube_id": yt_id,
+            "title": vid["title"],
+            "status": status,
+            "deadline": deadline.isoformat(),
+        })
 
     return {
-        "new_videos_found": len(new_ids),
-        "video_ids": new_ids,
-        "jobs": dispatched_jobs,
+        "new_videos_found": len(new_vids),
+        "decisions": created_decisions,
     }
+
+
+# ── Paginated Video Discovery ────────────────────────────────────────────────
+
+@router.get("/{channel_id}/videos")
+async def get_channel_recent_videos(
+    channel_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=50),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Fetch paginated channel video history with processing and decision statuses.
+    Contract: items, page, page_size, has_more.
+    """
+    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    channel = result.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    try:
+        discovery = await get_channel_videos(
+            channel.channel_url,
+            page=page,
+            page_size=page_size,
+            return_page_meta=True
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to fetch channel videos: {e}")
+
+    items = discovery.get("items", [])
+    has_more = discovery.get("has_more", False)
+
+    # Collect YouTube IDs for bulk lookup
+    yt_ids = [vid.get("id") or vid.get("url", "").split("v=")[-1] for vid in items if vid]
+    yt_ids = [y for y in yt_ids if y]
+
+    # Query existing processed Videos
+    processed_query = await db.execute(
+        select(Video.youtube_id).where(Video.youtube_id.in_(yt_ids))
+    )
+    processed_ids = set(processed_query.scalars().all())
+
+    # Query active/historical VideoDecisions for this channel
+    decisions_query = await db.execute(
+        select(VideoDecision).where(
+            VideoDecision.channel_id == channel.id,
+            VideoDecision.youtube_id.in_(yt_ids)
+        )
+    )
+    decisions_map = {d.youtube_id: d for d in decisions_query.scalars().all()}
+
+    formatted_items = []
+    for vid in items:
+        yt_id = vid.get("id") or vid.get("url", "").split("v=")[-1]
+        if not yt_id:
+            continue
+
+        decision = decisions_map.get(yt_id)
+        is_processed = bool((yt_id in processed_ids) or (decision and decision.job_id is not None))
+
+        # Resolve thumbnail URL from discovery metadata or fallback to standard YouTube thumbnail
+        thumb_url = None
+        if vid.get("thumbnails"):
+            for t in vid.get("thumbnails", []):
+                if isinstance(t, dict) and t.get("url"):
+                    thumb_url = t.get("url")
+                    break
+        elif vid.get("thumbnail"):
+            thumb_url = vid.get("thumbnail")
+
+        if not thumb_url and yt_id and not yt_id.startswith("synth_") and not yt_id.startswith("vid_"):
+            thumb_url = f"https://i.ytimg.com/vi/{yt_id}/mqdefault.jpg"
+
+        formatted_items.append({
+            "id": yt_id,
+            "title": vid.get("title", "Untitled"),
+            "thumbnail": thumb_url,
+            "duration": vid.get("duration"),
+            "url": vid.get("url") or f"https://www.youtube.com/watch?v={yt_id}",
+            "is_processed": is_processed,
+            "published_at": vid.get("upload_date"),
+            "decision_id": decision.id if decision else None,
+            "decision_status": decision.status if decision else None,
+            "decision_deadline": decision.decision_deadline.isoformat() if decision and decision.decision_deadline else None,
+            "job_id": decision.job_id if decision else None,
+        })
+
+    return {
+        "channel_id": channel.id,
+        "channel_name": channel.channel_name,
+        "items": formatted_items,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more
+    }
+
+
+@router.post("/{channel_id}/process-video")
+async def process_channel_video(
+    channel_id: str,
+    body: ProcessVideoRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Manually submit a specific discovered YouTube video for processing.
+    Honors channel defaults or custom per-video overrides.
+    """
+    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    channel = result.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    # Validate overrides if supplied
+    effective_config = channel.processing_profile or {}
+    if body.overrides:
+        if isinstance(body.overrides, dict):
+            try:
+                validated = ChannelProcessingProfile(**body.overrides)
+                effective_config = validated.model_dump()
+            except Exception as val_err:
+                raise HTTPException(status_code=422, detail=f"Invalid overrides: {val_err}")
+        else:
+            effective_config = body.overrides.model_dump()
+
+    # Check for existing decision or create one
+    existing_dec = await db.execute(
+        select(VideoDecision).where(
+            VideoDecision.channel_id == channel.id,
+            VideoDecision.youtube_id == body.video_id
+        )
+    )
+    decision = existing_dec.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+
+    terminal_statuses = [
+        JobStatus.COMPLETED.value,
+        JobStatus.COMPLETED_WITH_FAILURES.value,
+        JobStatus.FAILED.value,
+        JobStatus.CANCELLED.value
+    ]
+
+    if not decision:
+        decision_id = str(uuid.uuid4())
+        decision = VideoDecision(
+            id=decision_id,
+            channel_id=channel.id,
+            youtube_id=body.video_id,
+            video_title=body.video_title or f"Video {body.video_id}",
+            youtube_url=body.video_url,
+            status=VideoDecisionStatus.AWAITING_SETTINGS.value,  # Awaiting settings allows resolve_video_decision_sync to create Job!
+            decision_deadline=now,
+            channel_profile_snapshot=channel.processing_profile or DEFAULT_PROCESSING_PROFILE,
+            overrides=effective_config,
+            created_at=now
+        )
+        db.add(decision)
+        await db.commit()
+    else:
+        decision_id = decision.id
+        # If already has a job, check if job is active
+        if decision.job_id:
+            job_check = await db.execute(select(Job).where(Job.id == decision.job_id))
+            existing_job = job_check.scalar_one_or_none()
+            if existing_job and existing_job.status not in terminal_statuses:
+                return {
+                    "message": "Video is already being processed",
+                    "job_id": decision.job_id,
+                    "decision_id": decision_id,
+                    "status": "already_processing",
+                    "effective_config": effective_config
+                }
+            # If job was terminal or missing, reset job_id and status to allow fresh re-processing
+            decision.job_id = None
+            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
+            decision.overrides = effective_config
+            await db.commit()
+        elif decision.status in (VideoDecisionStatus.RESOLVED_CUSTOM.value, VideoDecisionStatus.RESOLVED_DEFAULTS.value):
+            # Stranded decision without job_id: reset status so resolution creates job
+            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
+            decision.overrides = effective_config
+            await db.commit()
+
+    # Resolve and trigger processing job
+    res = resolve_video_decision_sync(
+        decision_id=decision_id,
+        action="custom" if body.overrides else "apply_defaults",
+        custom_overrides=effective_config
+    )
+    return {
+        "message": "Video queued for processing",
+        "job_id": res.get("job_id"),
+        "decision_id": decision_id,
+        "status": "queued",
+        "effective_config": effective_config
+    }
+
+
+@router.post("/{channel_id}/process-videos-batch")
+async def process_channel_videos_batch(
+    channel_id: str,
+    body: BatchProcessVideosRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Submit multiple discovered YouTube videos for sequential processing.
+    Validates items individually and reports exact per-item status.
+    """
+    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    channel = result.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    # Global batch overrides or channel defaults
+    batch_config = channel.processing_profile or {}
+    if body.overrides:
+        if isinstance(body.overrides, dict):
+            try:
+                validated = ChannelProcessingProfile(**body.overrides)
+                batch_config = validated.model_dump()
+            except Exception as val_err:
+                raise HTTPException(status_code=422, detail=f"Invalid batch overrides: {val_err}")
+        else:
+            batch_config = body.overrides.model_dump()
+
+    items_results = []
+    queued_count = 0
+    already_processing_count = 0
+    rejected_count = 0
+
+    terminal_statuses = [
+        JobStatus.COMPLETED.value,
+        JobStatus.COMPLETED_WITH_FAILURES.value,
+        JobStatus.FAILED.value,
+        JobStatus.CANCELLED.value
+    ]
+
+    for item in body.videos:
+        if not item.video_id or not item.video_url:
+            rejected_count += 1
+            items_results.append({
+                "video_id": item.video_id or "unknown",
+                "video_title": item.video_title or "Unknown",
+                "status": "rejected",
+                "error": "Missing video_id or video_url"
+            })
+            continue
+
+        item_config = dict(batch_config)
+        if item.overrides:
+            if isinstance(item.overrides, dict):
+                try:
+                    val = ChannelProcessingProfile(**item.overrides)
+                    item_config.update(val.model_dump())
+                except Exception as val_err:
+                    rejected_count += 1
+                    items_results.append({
+                        "video_id": item.video_id,
+                        "video_title": item.video_title or f"Video {item.video_id}",
+                        "status": "rejected",
+                        "error": f"Invalid item overrides: {val_err}"
+                    })
+                    continue
+            else:
+                item_config.update(item.overrides.model_dump())
+
+        # Check existing decision
+        existing_dec = await db.execute(
+            select(VideoDecision).where(
+                VideoDecision.channel_id == channel.id,
+                VideoDecision.youtube_id == item.video_id
+            )
+        )
+        decision = existing_dec.scalar_one_or_none()
+        now = datetime.now(timezone.utc)
+
+        if decision and decision.job_id:
+            job_check = await db.execute(select(Job).where(Job.id == decision.job_id))
+            existing_job = job_check.scalar_one_or_none()
+            if existing_job and existing_job.status not in terminal_statuses:
+                already_processing_count += 1
+                items_results.append({
+                    "video_id": item.video_id,
+                    "video_title": item.video_title or decision.video_title,
+                    "status": "already_processing",
+                    "job_id": decision.job_id,
+                    "decision_id": decision.id
+                })
+                continue
+            decision.job_id = None
+            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
+            decision.overrides = item_config
+            await db.commit()
+            decision_id = decision.id
+        elif decision:
+            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
+            decision.overrides = item_config
+            await db.commit()
+            decision_id = decision.id
+        else:
+            decision_id = str(uuid.uuid4())
+            decision = VideoDecision(
+                id=decision_id,
+                channel_id=channel.id,
+                youtube_id=item.video_id,
+                video_title=item.video_title or f"Video {item.video_id}",
+                youtube_url=item.video_url,
+                status=VideoDecisionStatus.AWAITING_SETTINGS.value,
+                decision_deadline=now,
+                channel_profile_snapshot=channel.processing_profile or DEFAULT_PROCESSING_PROFILE,
+                overrides=item_config,
+                created_at=now
+            )
+            db.add(decision)
+            await db.commit()
+
+        # Resolve and trigger processing job
+        res = resolve_video_decision_sync(
+            decision_id=decision_id,
+            action="custom" if item.overrides or body.overrides else "apply_defaults",
+            custom_overrides=item_config
+        )
+
+        job_id = res.get("job_id")
+        if job_id:
+            queued_count += 1
+            items_results.append({
+                "video_id": item.video_id,
+                "video_title": item.video_title or decision.video_title,
+                "status": "queued",
+                "job_id": job_id,
+                "decision_id": decision_id
+            })
+        else:
+            rejected_count += 1
+            items_results.append({
+                "video_id": item.video_id,
+                "video_title": item.video_title or decision.video_title,
+                "status": "failed",
+                "error": res.get("error", "Job dispatch failed"),
+                "decision_id": decision_id
+            })
+
+    return {
+        "total_requested": len(body.videos),
+        "queued_count": queued_count,
+        "already_processing_count": already_processing_count,
+        "rejected_count": rejected_count,
+        "items": items_results
+    }
+
+
+# ── Decision Lifecycle Endpoints ─────────────────────────────────────────────
+
+@router.get("/decisions/pending")
+async def list_pending_decisions(db: AsyncSession = Depends(get_db)):
+    """List all currently active decisions in countdown or customization."""
+    result = await db.execute(
+        select(VideoDecision, Channel.channel_name)
+        .join(Channel, VideoDecision.channel_id == Channel.id)
+        .where(VideoDecision.status.in_([
+            VideoDecisionStatus.AWAITING_SETTINGS.value,
+            VideoDecisionStatus.CUSTOMIZING.value,
+        ]))
+        .order_by(desc(VideoDecision.created_at))
+    )
+    rows = result.all()
+    now = datetime.now(timezone.utc)
+
+    items = []
+    for d, ch_name in rows:
+        remaining_seconds = 0
+        if d.status == VideoDecisionStatus.AWAITING_SETTINGS.value and d.decision_deadline:
+            deadline = d.decision_deadline if d.decision_deadline.tzinfo else d.decision_deadline.replace(tzinfo=timezone.utc)
+            remaining_seconds = max(0, int((deadline - now).total_seconds()))
+        elif d.status == VideoDecisionStatus.CUSTOMIZING.value and d.customization_lease_expires_at:
+            lease = d.customization_lease_expires_at if d.customization_lease_expires_at.tzinfo else d.customization_lease_expires_at.replace(tzinfo=timezone.utc)
+            remaining_seconds = max(0, int((lease - now).total_seconds()))
+
+        items.append({
+            "id": d.id,
+            "channel_id": d.channel_id,
+            "channel_name": ch_name,
+            "youtube_id": d.youtube_id,
+            "video_title": d.video_title,
+            "youtube_url": d.youtube_url,
+            "thumbnail_url": d.video_thumbnail,
+            "status": d.status,
+            "decision_deadline": d.decision_deadline.isoformat() if d.decision_deadline else None,
+            "remaining_seconds": remaining_seconds,
+            "channel_profile_snapshot": d.channel_profile_snapshot,
+            "overrides": {k: v for k, v in (d.overrides or {}).items() if k != "_lease_token"} if isinstance(d.overrides, dict) else d.overrides,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "created_at_ist": format_ist(d.created_at),
+        })
+
+    return items
+
+
+def _handle_decision_result(res: dict, decision_id: str):
+    """
+    Handle resolve_video_decision_sync result dictionary and convert error/conflict
+    signals into appropriate HTTP 404, 409, or 400 exceptions.
+    """
+    if res.get("status") == "not_found" or res.get("status_code") == 404:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=res.get("error", f"Decision {decision_id} not found")
+        )
+    if res.get("conflict"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": res.get("error", f"Conflict on decision {decision_id}"),
+                "conflict_type": res.get("conflict_type", "conflict"),
+                "status": res.get("status"),
+                "job_id": res.get("job_id"),
+                "lease_expires_at": res.get("lease_expires_at"),
+            }
+        )
+    if "error" in res:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=res["error"]
+        )
+    return res
+
+
+@router.post("/decisions/{decision_id}/apply-defaults")
+async def apply_defaults_decision(
+    decision_id: str,
+    body: CustomizeDecisionRequest | None = None,
+    channel_id: str | None = Query(default=None),
+):
+    """User manually resolves decision immediately using channel default profile."""
+    lease_token = body.lease_token if body else None
+    force = body.force if body else False
+    res = resolve_video_decision_sync(
+        decision_id=decision_id,
+        action="apply_defaults",
+        lease_token=lease_token,
+        force_customize=force,
+        channel_id=channel_id,
+    )
+    return _handle_decision_result(res, decision_id)
+
+
+@router.post("/decisions/{decision_id}/customize")
+async def customize_decision(
+    decision_id: str,
+    body: CustomizeDecisionRequest | None = None,
+    channel_id: str | None = Query(default=None),
+):
+    """User opens the customization modal, granting a 120s customization lease."""
+    lease_token = body.lease_token if body else None
+    force = body.force if body else False
+    res = resolve_video_decision_sync(
+        decision_id=decision_id,
+        action="customize",
+        lease_token=lease_token,
+        force_customize=force,
+        channel_id=channel_id,
+    )
+    return _handle_decision_result(res, decision_id)
+
+
+@router.post("/decisions/{decision_id}/save-and-process")
+async def save_and_process_decision(
+    decision_id: str,
+    body: SaveAndProcessRequest,
+    channel_id: str | None = Query(default=None),
+):
+    """User saves per-video custom overrides and immediately triggers pipeline processing."""
+    overrides_dict = {}
+    if body.overrides:
+        if isinstance(body.overrides, dict):
+            try:
+                validated = ChannelProcessingProfile(**body.overrides)
+                overrides_dict = validated.model_dump()
+            except Exception as val_err:
+                raise HTTPException(status_code=422, detail=f"Invalid overrides: {val_err}")
+        else:
+            overrides_dict = body.overrides.model_dump()
+
+    res = resolve_video_decision_sync(
+        decision_id=decision_id,
+        action="custom",
+        custom_overrides=overrides_dict,
+        expected_status=body.expected_status,
+        lease_token=body.lease_token,
+        channel_id=channel_id,
+    )
+    return _handle_decision_result(res, decision_id)
+
+
+@router.post("/decisions/{decision_id}/cancel")
+async def cancel_decision(
+    decision_id: str,
+    channel_id: str | None = Query(default=None),
+):
+    """User cancels video processing; decision permanently remains cancelled."""
+    res = resolve_video_decision_sync(
+        decision_id=decision_id,
+        action="cancel",
+        channel_id=channel_id,
+    )
+    return _handle_decision_result(res, decision_id)
+
+
+@router.get("/decisions/history")
+async def list_decision_history(
+    limit: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve full audit history of video decisions with IST and UTC timestamps."""
+    result = await db.execute(
+        select(VideoDecision, Channel.channel_name, Job.status, Job.pipeline_started_at, Job.completed_at)
+        .join(Channel, VideoDecision.channel_id == Channel.id)
+        .outerjoin(Job, VideoDecision.job_id == Job.id)
+        .order_by(desc(VideoDecision.created_at))
+        .limit(limit)
+    )
+    rows = result.all()
+
+    items = []
+    for dec, ch_name, job_status, started_at, completed_at in rows:
+        items.append({
+            "id": dec.id,
+            "channel_id": dec.channel_id,
+            "channel_name": ch_name,
+            "youtube_id": dec.youtube_id,
+            "video_title": dec.video_title,
+            "youtube_url": dec.youtube_url,
+            "thumbnail_url": dec.video_thumbnail,
+            "status": dec.status,
+            "resolved_at": dec.resolved_at.isoformat() if dec.resolved_at else None,
+            "resolved_at_ist": format_ist(dec.resolved_at),
+            "overrides": dec.overrides,
+            "job_id": dec.job_id,
+            "job_status": job_status,
+            "pipeline_started_at": started_at.isoformat() if started_at else None,
+            "pipeline_started_at_ist": format_ist(started_at),
+            "completed_at": completed_at.isoformat() if completed_at else None,
+            "completed_at_ist": format_ist(completed_at),
+            "created_at": dec.created_at.isoformat() if dec.created_at else None,
+            "created_at_ist": format_ist(dec.created_at),
+        })
+
+    return items
