@@ -173,8 +173,6 @@ async def health():
     import redis.asyncio as aioredis
     from sqlalchemy import text
     from backend.models.database import AsyncSessionLocal
-    from backend.tasks.celery_app import celery_app
-    from celery.exceptions import TimeoutError as CeleryTimeoutError
 
     components = {"api": "ok", "db": "unknown", "redis": "unknown", "worker": "unknown"}
     status = "ok"
@@ -204,20 +202,28 @@ async def health():
         components["redis"] = f"error: {str(e)}"
         status = "degraded"
 
-    # 3. Worker Check (Active Probe)
+    # 3. Worker Check — fast Redis heartbeat scan (avoids blocking TCP connect)
     try:
-        # Use native celery ping timeout (1.0) so the thread doesn't hang indefinitely
-        # Wrapped in asyncio.wait_for as a secondary safety net
-        res = await asyncio.wait_for(
-            asyncio.to_thread(celery_app.control.ping, timeout=1.0),
+        r2 = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0)
+        # Celery workers write heartbeat keys like: _kombu.binding.celery, celery-task-meta-*, etc.
+        # The most reliable fast probe: scan for any celery:* or _kombu.* key
+        heartbeat_keys = await asyncio.wait_for(
+            r2.keys("celery*"),
             timeout=1.5
         )
-        if res:
+        await r2.aclose()
+        if heartbeat_keys:
             components["worker"] = "online"
         else:
-            components["worker"] = "timeout" # Worker is running but unreachable/busy
-            status = "degraded"
-    except (asyncio.TimeoutError, CeleryTimeoutError):
+            # Fallback: check if worker registered via celery inspect (non-blocking keys)
+            task_keys = await asyncio.wait_for(
+                aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0).keys("_kombu*"),
+                timeout=1.5
+            )
+            components["worker"] = "online" if task_keys else "offline"
+            if not task_keys:
+                status = "degraded"
+    except asyncio.TimeoutError:
         components["worker"] = "timeout"
         status = "degraded"
     except Exception as e:

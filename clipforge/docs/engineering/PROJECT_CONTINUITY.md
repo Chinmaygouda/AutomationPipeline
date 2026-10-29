@@ -3,9 +3,9 @@
 **Document Type:** Canonical Project Memory & Continuity Standard  
 **Authority Level:** Supreme Architectural Guide for all AI Agents  
 **Repository Path:** `d:\automation video clips\clipforge` (Workspace: `d:\automation video clips`)  
-**Last Updated:** 2026-10-13  
+**Last Updated:** 2026-10-26
 **Current Baseline Git Commit:** `0ba85ff`  
-**Current Alembic Head:** `d4e5f6a7b8c9`  
+**Current Alembic Head:** `d4e5f6a7b8c9` (operational); `e6f7a8b9c0d1` (disk / pending deployment)
 
 ---
 
@@ -437,3 +437,419 @@ Every agent must respect these immutable invariants:
   - `backend/tests/test_phase_2_1_1a_sfx_production_isolation.py`, `test_phase_2_1_1b_sfx_get_cleanup.py`, `test_phase_2_1_clip_ai_enhancements.py`: 38/38 passed in 14.27s.
   - `npx tsc --noEmit` in `frontend/`: 0 errors.
   - `npm run build` in `frontend/`: 11/11 static pages prerendered successfully in 8.0s.
+
+### J. Autonomous Monitoring Workflow Execution & Verified Private Publishing (2026-10-26)
+- **Objective:** Fully execute end-to-end Channel Monitoring / Automation pipeline under the Autonomous Monitoring Execution Override: configure source channel `https://www.youtube.com/@NishantChahar11` to monitor, generate, and auto-publish clips privately to destination channel `ClipSee` (`UCH90024qrJHA4amGRxnTldw`), execute Batch A (3 newest) and Batch B (3 most-viewed), enforce strict 2-minute cadence and private visibility, and leave ongoing monitoring active.
+- **Root Causes Identified & Resolved:**
+  1. **PUBLISH_MODE Default:** In `backend/core/config.py`, default was `"test"`, executing mock publishing. Updated to `"prod"` to enable live YouTube Data API calls.
+  2. **Strict Private Visibility Invariant:** In `backend/services/publisher.py` (`upload_short`) and `backend/tasks/clip_tasks.py` (`publish_task`, `publish_clip_task`), hardcoded and strictly enforced `privacyStatus: "private"`. Live uploads never fall back to public or unlisted.
+  3. **Strict 2-Minute Cadence Invariant:** In `backend/services/publisher.py`, added database-backed cadence check right before starting YouTube upload. Calculates elapsed time since `max(Clip.published_at)` or `max(PublishRecord.updated_at)` for completed uploads and sleeps until 120 seconds have elapsed. Fixed `logger` import scope.
+  4. **Destination Channel Mapping:** Verified and persisted `Nishant Chahar` (`b4bb167b-429f-4c52-b78f-a52cc9f03980`) with `publish_destination_id: 518b3118-2367-4f84-898f-ff97a61df306` (`ClipSee` / `clipse`), `auto_clip: True`, `auto_publish: True`, and `is_active: True`. Ensured active record in `ChannelDestination`.
+- **Verified Results Delivered:**
+  - **Batch A (Latest 3 Source Videos):**
+    1. `UBHOWXL4Apg` -> Clip `ab96872a-e81f-482d-98eb-2024919e3bbb` -> YouTube ID: [`YpHobheDpk8`](https://www.youtube.com/shorts/YpHobheDpk8) (Private).
+    2. `Cm45rJ_ayA4` -> Clip `988b9d0d-1244-4e57-9771-f3d0b1d552d9` -> YouTube ID: [`kkXWbXZI_iM`](https://www.youtube.com/shorts/kkXWbXZI_iM) (Private).
+    3. `MjDUTSOsUMg` -> Clip `a0dfbe13-bb91-4a60-bb7a-dcbdf02c1466` -> YouTube ID: [`0OfOivc-tpU`](https://www.youtube.com/shorts/0OfOivc-tpU) (Private).
+  - **Batch B (Three Most-Viewed Source Videos):**
+    4. `-rPzGJH1acU` -> Clip `b1b8af97-d7b9-4873-baf0-e0013f2660a1` -> YouTube ID: [`39w4TLjreFU`](https://www.youtube.com/shorts/39w4TLjreFU) (Private).
+    5. `bBlahWRZ2Yw` -> Clip `f9bedd47-4eb4-411d-ab9d-6fff5205ce5a` -> YouTube ID: [`L3ihlJVo_3A`](https://www.youtube.com/shorts/L3ihlJVo_3A) (Private).
+    6. `m5hidzW-_i0` -> Clip `295a2da3-7a04-4a85-90d8-1e981d84b534` -> YouTube ID: [`FoNMm4F9qIM`](https://www.youtube.com/shorts/FoNMm4F9qIM) (Private).
+  - **YouTube Data API Live Verification:** All 6 IDs verified live on YouTube Data API (`privacyStatus: "private"`, channel `UCH90024qrJHA4amGRxnTldw`).
+  - **Ongoing Monitoring Active:** Auto-monitor and auto-publish confirmed active in DB and UI for future video processing. Browser verified with video recording and screenshot.
+
+### K. Monitoring Page Historical Video Selection & Interactive Preview Delivery (2026-10-26)
+- **Objective:** Enable users directly from the Channel Monitoring / Automation interface (`/automation`) to select and backfill historical source videos by recency, upload date, popularity (view counts), and requested quantity without using Upload Studio or manual Python scripts.
+- **Root Cause & Gap Analysis:**
+  1. **UI Absence:** The Automation page (`frontend/app/automation/page.tsx`) lacked interactive historical selection controls, recency/popularity modes, date cutoff pickers, and candidate preview modals.
+  2. **Metadata Gap:** `yt-dlp` discovery did not request approximate date metadata or persist numeric view counts in recent video API outputs.
+  3. **Backend Disconnection:** No dedicated endpoints existed to preview and filter historical candidates against database deduplication records before dispatching Celery monitoring jobs.
+- **Architectural Implementation Delivered:**
+  1. **Downloader Service & Metadata (`backend/services/downloader.py`):** Added `--extractor-args youtubetab:approximate_date` to `yt-dlp` flat-playlist extraction in `get_channel_videos` so `upload_date` and `timestamp` are parsed alongside `view_count`. Blended YouTube RSS feed published dates (`fetch_youtube_rss_dates_sync`) for exact ISO timestamps.
+  2. **Historical Preview Endpoint (`POST /api/channels/{channel_id}/historical-preview`):** Implemented in `backend/api/routes/channels.py:763`. Supports 4 selection modes: `latest` ($N$ videos, optional cutoff date), `most_viewed` ($N$ videos with verified view count sorting & deterministic tie-breakers), `uploaded_since` (earliest upload date & cap), and `new_only` (continuous monitoring only). Automatically checks database deduplication against `Video` and `VideoDecision` tables, resolves clip publication states, verifies destination channel, and returns summary metrics (`eligible_found`, `already_processed`, `will_queue`, `effective_privacy: private`).
+  3. **Historical Batch Execution Endpoint (`POST /api/channels/{channel_id}/historical-process`):** Implemented in `backend/api/routes/channels.py:1038`. Dispatches selected historical videos into the native monitoring pipeline (`resolve_video_decision_sync`). Deduplicates input IDs, enforces a bounded safety cap (maximum 20 videos per batch), creates durable `VideoDecision` records with status `awaiting_settings`, and guarantees the channel remains `is_active=True` so continuous Auto Monitor operations are preserved.
+  4. **Frontend API Client & UI Components (`frontend/lib/api.ts`, `frontend/app/automation/page.tsx`):**
+     - Added `getHistoricalPreview` and `processHistoricalBatch` with TypeScript interfaces.
+     - Added "⏳ Historical Batch" button to each channel card on `/automation`.
+     - Added "Historical Video Processing" overview with quick selection mode cards in the expanded channel panel.
+     - Added modal dialog with 4 selection modes, count input, inclusive date picker, limitation notices, summary metric cards, and candidate preview cards with thumbnails, duration badges, view counts, and processing/publication statuses.
+- **Verification Evidence:**
+  - **Backend Pytest Suite:** `py -3.12 -m pytest backend/tests/test_historical_video_selection.py -v`: **9/9 PASSED in 9.51s** (covers Latest N, Most Viewed N, Uploaded Since Date, New Only, Deduplication against existing Video/Decision, Duplicate IDs in batch, Safety limits, Missing view counts, and Zero accidental publication).
+  - **TypeScript:** `npx tsc --noEmit` passed with 0 errors.
+  - **Next.js Production Build:** `npm run build` passed (11/11 static pages generated in 3.2s).
+  - **Browser E2E Verification:** Subagent interacted with `/automation`, tested mode switching across all 4 options, previewed candidate videos with view count badges and summary cards, and verified zero unintended jobs or live uploads. Captured visual artifacts: `historical_preview_demo_1793024992572.webp`, `media_1793025007316.png`, `media_1793025027240.png`, `media_1793025051804.png`, `media_1793025168630.png`.
+
+### M. Publishing Privacy Deployment Gate and Final Risk Closure (2026-10-26)
+- **Objective:** Verify runtime deployment state across running Docker Compose containers; implement emergency corrective remediation for remote privacy mismatches; assess migration rollback safety (`server_default=None`); and execute regression verification across all publishing pathways (`CF-DEF-013`).
+- **Phase 1 Runtime Deployment Inspection Findings:**
+  1. **Volume Mounts & Backend API (`clipforge_backend`):** Mounted `./backend:/app/backend`. Runs `uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload`. File changes are detected dynamically; backend reloaded at 17:03 UTC. API routes and inline publishing loops run current code.
+  2. **Celery Background Worker (`clipforge_worker`):** Mounted `./backend:/app/backend`. Runs `celery worker --concurrency=4` (PIDs running continuously since 13:19 UTC). **Critical Deployment Gap Identified:** Celery worker processes do NOT auto-reload. They currently retain pre-hardening bytecode in memory. Background task publishing (`publish_clip_task` dispatched via Celery) will execute the old implementation until `docker compose restart worker beat` is executed.
+  3. **Celery Beat Scheduler (`clipforge_beat`):** Running continuously since 09:30 UTC; requires restart upon deployment.
+  4. **Operational Database (`clipforge_postgres`):** Alembic revision is `d4e5f6a7b8c9` (clean, unmigrated). `clips.privacy` column default in operational PostgreSQL remains `'public'::character varying`.
+- **Phase 2 Remote Privacy-Mismatch & Emergency Remediation:**
+  1. **Detection Alone Does Not Protect Public Access:** If YouTube's insert API returns `public`, simply setting `manual_review` in PostgreSQL leaves the video publicly accessible on YouTube.
+  2. **Emergency Remediation Implemented ([`backend/services/publisher.py`](file:///d:/automation%20video%20clips/clipforge/backend/services/publisher.py)):** When `upload_short` receives `confirmed_privacy == "public"` for an upload requested as `"private"`, it immediately invokes `youtube.videos().update(part="status", body={"id": video_id, "status": {"privacyStatus": "private"}})`.
+  3. **Honest State Transition & Preservation:**
+     - If remediation succeeds: remote video is clamped to private; returns `privacy_confirmed=False` and `remediation="auto_remediated_to_private"`. Callers transition the clip to `manual_review` with an `Operational Alert` and preserve the video ID. It is NEVER recorded as confirmed private.
+     - If remediation fails: returns `remediation="remediation_exception: ..."` and `privacy_confirmed=False`. Callers transition the clip to `manual_review` with `CRITICAL PRIVACY ALERT: ... VIDEO IS CURRENTLY PUBLIC ON YOUTUBE!`, preserving the video ID and error history for operator intervention.
+  4. **Non-Mutation of Existing Videos:** Existing videos inspected during tag reconciliation are never modified during audit reconciliation.
+- **Phase 3 Migration Rollback Safety Review:**
+  1. **File Inspected:** [`backend/alembic/versions/e6f7a8b9c0d1_update_clip_privacy_server_default.py`](file:///d:/automation%20video%20clips/clipforge/backend/alembic/versions/e6f7a8b9c0d1_update_clip_privacy_server_default.py).
+  2. **Risk Assessment:** Reverting `server_default` to `'public'` in `downgrade()` silently reintroduces the unsafe default that caused `CF-DEF-013`.
+  3. **Remediation Delivered:** Updated `downgrade()` to execute `op.alter_column('clips', 'privacy', server_default=None)`. Because `clips.privacy` is `nullable=False`, any query omitting `privacy` will raise an explicit NOT NULL constraint violation at the PostgreSQL level rather than silently defaulting to `'public'`.
+  4. **Disposable Schema Parity Verification:** Tested upgrade, downgrade, and NOT NULL fail-safe enforcement in an isolated temporary schema (`temp_privacy_audit_schema`). Operational database remains at `d4e5f6a7b8c9` pending planned deployment.
+- **Phase 4 Regression Verification:**
+  - **Targeted Hardening Suite:** [`backend/tests/test_publishing_privacy_hardening.py`](file:///d:/automation%20video%20clips/clipforge/backend/tests/test_publishing_privacy_hardening.py): **21/21 PASSED in 3.87s**.
+  - **Combined Publisher Regression Suite:** **80/80 PASSED** across 5 test suites (`test_publishing_privacy_hardening.py` [21], `test_pipeline_config_fixes.py` [18], `test_c06_metadata_editor.py` [17], `test_publishing_destination_repair.py` [6], `test_c05_publish_queue_actions.py` [18]).
+  - **Static Type-Check & Build:** `npx tsc --noEmit` passed (0 errors); `npm run build` passed (11/11 static routes generated).
+  - **Zero Live Mutations:** Zero live YouTube uploads, deletions, or status mutations occurred.
+- **Separate Statuses by Domain:**
+  1. **Privacy enforcement in source code:** **VERIFIED & ENFORCED IN CODE.** All active upload paths (`upload_short`, `publish_task`, `publish_clip_task`, `run_auto_publisher`, `publish_clip` route) enforce `privacyStatus="private"`. Non-private overrides are clamped to `"private"`.
+  2. **Code actually loaded by running services:** **DEPLOYMENT GAP IDENTIFIED — WORKER RESTART REQUIRED.** Celery worker child processes have been running since 13:19 UTC with pre-hardening bytecode. `docker compose restart worker beat` is required before live tasks are dispatched.
+  3. **Remote-response mismatch handling:** **VERIFIED IN CODE & UNIT TESTS (MOCKS).** Emergency remediation immediately clamps newly created public videos to private, transitions to `manual_review` with operational alerts, and preserves video IDs without falsely reporting confirmed private publishing.
+  4. **Database migration readiness and deployment status:** **SAFE ROLLBACK VERIFIED IN ISOLATED SCHEMA; OPERATIONAL DB AT `d4e5f6a7b8c9`.** Migration `e6f7a8b9c0d1` sets `server_default='private'`; downgrade drops server default (`None`), enforcing fail-safe NOT NULL behavior. Operational DB unmigrated pending deployment.
+  5. **The four legacy Shorts that are public on YouTube:** **PRESERVED INTACT WITHOUT MUTATION (CONFIRMED INTENTIONAL USER CHANGES).** YouTube Shorts `0OfOivc-tpU`, `39w4TLjreFU`, `L3ihlJVo_3A`, and `FoNMm4F9qIM` remain remotely public on channel `ClipSee`. As confirmed by the user, these 4 videos were successfully uploaded by the backend as private, and were subsequently and intentionally changed to public directly on YouTube by the user. They are NOT evidence of an upload failure. In strict adherence to safety rules, no live `videos().update` was executed against them.
+  6. **End-to-end live publication verification:** **UNTESTED PER MANDATORY SAFETY BOUNDARY.** Live YouTube uploads and mutations were prohibited during this acceptance audit. Distinguishing statement: Enforced request payloads, emergency remediation, and defensive mock response handling are verified by automated unit tests; actual remote privacy on future live uploads will depend on YouTube Data API honoring the requested payload during an authorized live batch.
+- **Action Plan for Production Gate:**
+  1. Run `docker compose restart worker beat` to load hardened bytecode into Celery worker and beat processes.
+  2. Apply migration `e6f7a8b9c0d1` to operational PostgreSQL database.
+  3. The 4 user-modified public Shorts remain untouched in their user-intended public state.
+
+### N. Emergency Privacy Remediation Payload Safety Audit & Read-Back Verification (2026-10-26)
+- **Objective:** Audit and correct the emergency privacy remediation request in `backend/services/publisher.py` against official YouTube Data API v3 semantics, ensuring partial updates preserve mutable status properties; enforce mandatory read-back verification after remediation; handle missing/ambiguous insert responses defensively; and maintain strict isolation of pre-existing video reconciliation.
+- **Phase 1 YouTube Data API Semantics Audit Findings:**
+  1. **Full Replacement Semantics (`PUT`):** In YouTube Data API v3, `videos().update` uses full replacement semantics for any part specified in the `part` parameter. Omitting mutable status properties (e.g., `license`, `embeddable`, `publicStatsViewable`, `publishAt`, `selfDeclaredMadeForKids`, `containsSyntheticMedia`) when specifying `part="status"` causes YouTube to reset or clear those fields.
+  2. **Read-Only Status Fields:** API response status blocks contain read-only fields (`uploadStatus`, `failureReason`, `rejectionReason`, `madeForKids`). Directly passing a raw status dictionary from a read query into `videos().update` triggers HTTP 400 Bad Request errors.
+- **Phase 2 Safe Remediation Payload & Read-Back Implementation:**
+  1. **Safe Status Update Helper ([`backend/services/publisher.py`](file:///d:/automation%20video%20clips/clipforge/backend/services/publisher.py)):**
+     - Implemented `_build_safe_status_update_body`: preserves existing mutable properties (`license`, `embeddable`, `publicStatsViewable`, `publishAt`, `selfDeclaredMadeForKids`, `containsSyntheticMedia`) and provides fallback values if missing. Strictly excludes read-only fields (`uploadStatus`, `failureReason`, `rejectionReason`, `madeForKids`).
+  2. **Missing / Ambiguous Insert Response Handling (Step A):**
+     - If `videos().insert` returns an incomplete or missing status block without `privacyStatus`, the system performs a read-only query `videos().list(part="status", id=video_id)`.
+     - If read-only inspection establishes `privacyStatus == "public"`, it triggers safe remediation. If remote status cannot be established or query fails, preserves the video ID and transitions the clip to `manual_review` with conservative diagnostics.
+  3. **Mandatory Read-Back Verification (Step B):**
+     - Do NOT claim corrective action succeeded merely because `videos.update` returned without an exception.
+     - Following `videos().update`, the system executes `videos().list(part="status", id=video_id)` to verify the resulting remote privacy.
+     - Confirmed `private` only when read-back confirms `privacyStatus == "private"`. If read-back reports `public` or fails, returns `privacy_confirmed=False` and flags `remediation_readback_still_public` or `remediation_readback_exception`. Callers place the clip in `manual_review` with a critical privacy alert and preserve the video ID.
+  4. **Strict Isolation of Reconciliation:**
+     - Tag reconciliation of pre-existing videos in `clip_tasks.py` Step 2 queries remote status for detection only and NEVER invokes `videos().update` or automated mutations.
+- **Phase 3 & 4 Verification Evidence:**
+  - **Targeted Privacy Hardening Suite:** [`backend/tests/test_publishing_privacy_hardening.py`](file:///d:/automation%20video%20clips/clipforge/backend/tests/test_publishing_privacy_hardening.py): **36/36 PASSED in 4.07s** (historical Phase 3/4 baseline; superseded in Section 20 by **48/48 passed**).
+  - **Combined Publisher Regression Suite:** **95/95 PASSED across 5 test suites in 13.18s** (historical baseline; superseded in Section 20 by **107/107 passed across 5 test suites**):
+    - `test_publishing_privacy_hardening.py`: 36/36 passed (superseded: 48/48).
+    - `test_pipeline_config_fixes.py`: 18/18 passed.
+    - `test_c06_metadata_editor.py`: 17/17 passed.
+    - `test_publishing_destination_repair.py`: 6/6 passed.
+    - `test_c05_publish_queue_actions.py`: 18/18 passed.
+  - **Static Type-Check & Build:** `npx tsc --noEmit` passed (0 errors); `npm run build` passed (11/11 static routes generated).
+  - **Safety Boundaries Honored:** Zero live YouTube uploads, deletions, or status mutations occurred.
+
+---
+
+## 19. Final Privacy Remediation Semantics Audit (2026-10-26)
+
+- **Feature Scope:** Complete audit and resolution of semantic risks in `_build_safe_status_update_body` ([`backend/services/publisher.py`](file:///d:/automation%20video%20clips/clipforge/backend/services/publisher.py)) prior to deploying publishing privacy hardening. Addressed Made for Kids COPPA declarations and scheduled publication (`publishAt`) handling, verified status payload properties against the official YouTube Data API v3 contract, and validated mocked remediation lifecycle.
+- **Status:** **Verified implemented in code; audited against YouTube Data API v3 contract; verified by 36/36 unit tests and 95/95 combined regression tests (superseded in Section 20 by 48/48 privacy unit tests and 107/107 combined regression tests); runtime deployment and operational migration explicitly pending**.
+- **Phase 1 — Made for Kids Handling (COPPA Compliance):**
+  1. **Strict Evaluation Separation:** `status.madeForKids` is a read-only platform determination (set by automated ML classifiers or human reviewers), whereas `status.selfDeclaredMadeForKids` is the uploader's legal certification under COPPA. The system **never** copies `status.madeForKids` into `status.selfDeclaredMadeForKids`.
+  2. **No Defaulting to False:** The system **never** defaults an unknown declaration to `False` merely to make an automated status update succeed.
+  3. **Reliable Preservation Only:** `selfDeclaredMadeForKids` is preserved only when its original, explicitly writable value is reliably known as a boolean in remote status or via an explicit caller-provided declaration.
+  4. **Safe Failure into Manual Review:** If the declaration cannot be safely preserved, automated remediation is withheld: raises `UnsafeStatusRemediationError`, sets operational remediation diagnostic (`remediation_withheld: Cannot safely determine selfDeclaredMadeForKids...`), preserves the created video ID, and transitions the clip to `manual_review` with a critical privacy alert.
+  5. **Verification Tests:** Unit tests prove returned `madeForKids=True` does NOT become `selfDeclaredMadeForKids=True`, and unknown declarations do NOT silently become `False`.
+- **Phase 2 — Scheduled Publication (`publishAt`) Handling:**
+  1. **Incompatibility with Private Enforcement:** In YouTube Data API v3, setting `publishAt` schedules an automatic transition from `private` to `public` when the timestamp arrives. This directly conflicts with ClipForge's strict private-only publishing requirement.
+  2. **No Forwarding of Future Schedules:** Future `publishAt` values are **never** carried into an automated privacy remediation.
+  3. **No Silent Schedule Dropping:** The system does **not** silently remove an existing schedule without explicit reviewed policy.
+  4. **Safe Failure into Manual Review:** If an existing `publishAt` is present, automated remediation is withheld: raises `UnsafeStatusRemediationError`, sets `remediation_withheld: Cannot safely remediate video ... publishAt='...'`, preserves video ID, and flags `manual_review`.
+  5. **Explicit Cancellation Path:** Authorized cancellation of a schedule is permitted only when `allow_cancel_scheduled_publish=True` is explicitly passed, cleanly omitting `publishAt` from the update payload.
+  6. **Verification Tests:** Tested scheduled video rejection, unknown scheduling state, normal upload without schedule, and explicit cancellation.
+- **Phase 3 — Status Payload Contract Reassessment:**
+  | Field / Property | Writable? | Reliably Obtained? | Semantically Correct to Preserve? | What Happens if Value is Missing? | Safe Automated Update Possible? |
+  |---|---|---|---|---|---|
+  | `privacyStatus` | Yes (`videos.update`) | Yes (target is `"private"`) | Yes (primary purpose of remediation) | N/A (explicitly set to `"private"`) | Yes |
+  | `selfDeclaredMadeForKids` | Yes (boolean) | Yes, if boolean in remote status or explicit caller fallback | Yes, preserves creator legal COPPA declaration. **Never copy `madeForKids`** | Fails closed: raises `UnsafeStatusRemediationError`, withholds update | Only if explicit declaration is known. If unknown, flags `manual_review` |
+  | `license` | Yes (`"youtube"` / `"creativeCommon"`) | Yes, from remote status or fallback | Yes, prevents license reset | Falls back to caller/system default (`"youtube"`) | Yes |
+  | `embeddable` | Yes (boolean) | Yes, from remote status | Yes, preserves embedding preference | Omitted (YouTube defaults to true) | Yes |
+  | `publicStatsViewable` | Yes (boolean) | Yes, from remote status | Yes, preserves metrics visibility | Omitted (YouTube defaults to true) | Yes |
+  | `containsSyntheticMedia` | Yes (boolean) | Yes, from remote status | Yes, preserves AI disclosure | Omitted if unspecified | Yes |
+  | `publishAt` | Yes (when private) | Yes, from remote status | **NO.** Incompatible with private-only enforcement (future public release) | If missing: safe. If present: cannot forward or silently drop | **NO if present.** Raises `UnsafeStatusRemediationError`, flags `manual_review` |
+  | `uploadStatus` | **NO (Read-only)** | Yes (returned by API) | **NO.** Writing triggers HTTP 400 | Strictly excluded from payload | Yes (by omitting) |
+  | `failureReason` | **NO (Read-only)** | Yes (returned by API) | **NO.** Read-only; writing triggers HTTP 400 | Strictly excluded from payload | Yes (by omitting) |
+  | `rejectionReason` | **NO (Read-only)** | Yes (returned by API) | **NO.** Read-only; writing triggers HTTP 400 | Strictly excluded from payload | Yes (by omitting) |
+  | `madeForKids` | **NO (Read-only)** | Yes (platform evaluation) | **NO.** Read-only. **Never copy to `selfDeclaredMadeForKids`** | Strictly excluded from payload | Yes (by omitting) |
+
+- **Phase 4 — Remediation Lifecycle Verification Evidence:**
+  - **Targeted Hardening Suite:** [`backend/tests/test_publishing_privacy_hardening.py`](file:///d:/automation%20video%20clips/clipforge/backend/tests/test_publishing_privacy_hardening.py): **36/36 PASSED in 4.07s** (historical Phase 4 baseline; superseded by Section 20: **48/48 passed in 5.21s**).
+  - **Combined Publisher Regression Suite:** **95/95 PASSED across 5 test suites in 13.18s** (historical baseline; superseded by Section 20: **107/107 passed across 5 test suites in 10.82s**):
+    - `test_publishing_privacy_hardening.py`: 36/36 passed (superseded: 48/48).
+    - `test_pipeline_config_fixes.py`: 18/18 passed.
+    - `test_c06_metadata_editor.py`: 17/17 passed.
+    - `test_publishing_destination_repair.py`: 6/6 passed.
+    - `test_c05_publish_queue_actions.py`: 18/18 passed.
+  - **Static Type-Check & Build:** `npx tsc --noEmit` passed (0 errors); `npm run build` passed (11/11 static routes generated).
+  - **Safety Boundaries Honored:** Zero live YouTube uploads, deletions, or status mutations occurred.
+
+- **Separate Statuses by Domain (Audit Completion Gate):**
+  1. **Private-by-default request construction:** **VERIFIED & ENFORCED IN CODE.** All active upload paths (`upload_short`, `publish_task`, `publish_clip_task`, `run_auto_publisher`, `publish_clip` route) enforce `privacyStatus="private"`. Non-private overrides are clamped to `"private"`.
+  2. **Safe status-payload construction:** **VERIFIED & AUDITED IN CODE & UNIT TESTS.** YouTube API full replacement semantics audited; mutable fields preserved; read-only fields stripped.
+  3. **Made for Kids declaration preservation:** **VERIFIED & AUDITED IN CODE & UNIT TESTS.** Never copies `madeForKids`; never defaults unknown declaration to `False`; safely withholds update and flags `manual_review` when unknown.
+  4. **Scheduled-publication handling:** **VERIFIED & AUDITED IN CODE & UNIT TESTS.** Presence of `publishAt` raises `UnsafeStatusRemediationError` and withholds automated update; explicit policy path tested.
+  5. **Remote read-back verification:** **VERIFIED & AUDITED IN CODE & UNIT TESTS.** Verified via read-only `videos().list(part="status")`. Success never claimed on update return alone.
+  6. **Runtime worker deployment:** **EXPLICITLY PENDING WORKER RESTART.** Celery background worker (`clipforge_worker`) requires `docker compose restart worker beat` before live task publishing.
+  7. **Operational database migration:** **EXPLICITLY PENDING OPERATIONAL UPGRADE.** Migration `e6f7a8b9c0d1` tested on disposable schema; pending `alembic upgrade head` on production PostgreSQL database.
+  8. **The four legacy Shorts that remain public:** **PRESERVED INTACT WITHOUT MUTATION.** YouTube Shorts `0OfOivc-tpU`, `39w4TLjreFU`, `L3ihlJVo_3A`, and `FoNMm4F9qIM` remain remotely public on channel `ClipSee`.
+
+---
+
+## 20. Final Writable Status Field Preservation Audit (2026-10-27)
+
+- **Feature Scope:** Close remaining preservation gaps in `backend/services/publisher.py` (`_build_safe_status_update_body` and proactive status inspection in `upload_short`) before deploying publishing privacy hardening. Verified official YouTube Data API v3 full replacement deletion semantics vs documented property deletion exemptions, eliminated silent fallbacks, established fail-safe withholding for unknown non-exempt writable properties, and verified complete mocked remediation lifecycle across 48 unit tests and 59 publisher regression tests (107 total).
+- **Status:** **Verified implemented in code; audited against official YouTube Data API v3 deletion contract; verified by 48/48 privacy unit tests and 107/107 total publisher tests; runtime worker deployment and operational database migration explicitly pending**.
+- **Phase 1 — Audit Missing `license` Values:**
+  - **Elimination of Assumed Fallback:** The previous implementation defaulted missing `license` to `"youtube"`. An unknown existing license must never be replaced with an assumed default, as this silently overwrites Creative Commons licenses (`"creativeCommon"`).
+  - **Fail-Safe Withholding:** If the prior license value cannot be reliably established from remote status or explicit caller fallback, `_build_safe_status_update_body` raises `UnsafeStatusRemediationError`, withholding automated `videos().update` to prevent destructive license mutation. The video ID is preserved, and the clip transitions to `manual_review` with an operational diagnostic.
+- **Phase 2 — Audit Missing `embeddable` and `publicStatsViewable` Values:**
+  - **YouTube API Deletion Semantics (`videos.update` Full Replacement):** YouTube Data API v3 specifies that updating a part without specifying a property that currently has a value causes that property to be cleared or reset to defaults. Omission is **not** preservation. Omitting `embeddable` or `publicStatsViewable` deletes existing custom restrictions (such as explicit `False`) and resets them to the platform default (`True`), violating creator privacy/distribution intent.
+  - **Fail-Safe Withholding for Unknown Non-Exempt Properties:** If `embeddable` or `publicStatsViewable` are absent and no explicit fallback is provided, `_build_safe_status_update_body` raises `UnsafeStatusRemediationError` and halts automated remediation into `manual_review`.
+  - **Preservation of Explicit `False` Values:** Tests verify that explicit `False` values for `embeddable` and `publicStatsViewable` are preserved in the update payload.
+  - **Proactive Status Querying (`upload_short`):** If the initial `videos().insert` response status block omits `license`, `embeddable`, or `publicStatsViewable`, `upload_short` proactively executes a read-only query `videos().list(part="status", id=video_id)` to retrieve these properties before building the remediation payload.
+- **Phase 3 — Revisit Omitted `selfDeclaredMadeForKids` and `containsSyntheticMedia`:**
+  - **Official Exemption from Deletion:** YouTube Data API v3 `videos.update` documentation explicitly notes: *"When updating a video, if you do not specify a value for a property that previously had a value, the property's existing value is deleted, with the following exceptions: status.selfDeclaredMadeForKids, status.containsSyntheticMedia, ..."*.
+  - **Safe Omission When Unknown:** Because the API exempts these fields from deletion, omitting them when unknown safely preserves their existing remote values without fabricating legal certifications (COPPA) or blocking emergency privacy remediation unnecessarily.
+  - **Strict Prohibition on Cross-Field Copying:** Platform-evaluated `status.madeForKids` is read-only and is **never** copied into uploader-certified `status.selfDeclaredMadeForKids`.
+- **Phase 4 — Conservative Scheduled Publication (`publishAt`) Handling:**
+  - Setting `publishAt` schedules a future transition to `public`, conflicting with ClipForge's private-only invariant.
+  - Detected `publishAt` blocks automatic remediation: raises `UnsafeStatusRemediationError` and transitions clip to `manual_review` unless `allow_cancel_scheduled_publish=True` is explicitly passed.
+- **Phase 5 — Complete Status Property Contract Specification:**
+
+| Status Property | Writable? | Reliably Obtained? | Semantically Correct to Preserve? | What Happens if Missing? | Safe Automated Update Possible? |
+|---|---|---|---|---|---|
+| `privacyStatus` | Yes | Yes (target is forced to `'private'`) | Yes (enforces ClipForge private-only invariant) | Set to `'private'` | **Yes** |
+| `license` | Yes | Yes (from `existing.get("license")` or fallback) | Yes (preserves YouTube Standard vs Creative Commons) | **FAIL SAFE:** If unknown, raise `UnsafeStatusRemediationError` -> `manual_review` (never silently assume `"youtube"` or omit) | **Gated** (Only if known license exists) |
+| `embeddable` | Yes | Yes (from `existing.get("embeddable")` or fallback) | Yes (preserves embedding permission, including `False`) | **FAIL SAFE:** If unknown, raise `UnsafeStatusRemediationError` -> `manual_review` (omission deletes existing `False`, resetting to default `True`) | **Gated** (Only if known boolean exists) |
+| `publicStatsViewable` | Yes | Yes (from `existing.get("publicStatsViewable")` or fallback) | Yes (preserves public metrics visibility, including `False`) | **FAIL SAFE:** If unknown, raise `UnsafeStatusRemediationError` -> `manual_review` (omission deletes existing `False`, resetting to default `True`) | **Gated** (Only if known boolean exists) |
+| `selfDeclaredMadeForKids` | Yes | Yes (from `existing` or `fallback_made_for_kids`) | **Only if creator declaration is known**; copying `madeForKids` violates COPPA | **EXEMPT FROM DELETION:** Safely omitted if unknown per official YouTube docs; preserves remote declaration | **Yes** (Omitted if unknown; never copy `madeForKids`) |
+| `containsSyntheticMedia` | Yes | Yes (from `existing` or `fallback_contains_synthetic_media`) | Yes (preserves AI/synthetic disclosure) | **EXEMPT FROM DELETION:** Safely omitted if unknown per official YouTube docs; preserves remote declaration | **Yes** (Omitted if unknown) |
+| `publishAt` | Yes | Yes (from `existing.get("publishAt")`) | **NO** for private remediation (schedules future public release); dropping silently violates schedule | **FAIL SAFE:** If present and not explicitly cancelled, raise `UnsafeStatusRemediationError` -> `manual_review` | **Gated** (Only when absent or explicitly cancelled) |
+| `madeForKids` | **NO (Read-only)** | Yes (returned by API) | **NO** (Submitting causes HTTP 400 Bad Request; copying to `selfDeclaredMadeForKids` falsifies legal certification) | Strictly excluded from update payload | **Yes (Stripped)** |
+| `uploadStatus` | **NO (Read-only)** | Yes (returned by API) | **NO** (Submitting causes HTTP 400 Bad Request) | Strictly excluded from update payload | **Yes (Stripped)** |
+| `failureReason` | **NO (Read-only)** | Yes (returned by API) | **NO** (Submitting causes HTTP 400 Bad Request) | Strictly excluded from update payload | **Yes (Stripped)** |
+| `rejectionReason` | **NO (Read-only)** | Yes (returned by API) | **NO** (Submitting causes HTTP 400 Bad Request) | Strictly excluded from update payload | **Yes (Stripped)** |
+
+- **Phase 6 — Verification Evidence:**
+  - **Targeted Privacy Hardening Suite:** [`backend/tests/test_publishing_privacy_hardening.py`](file:///d:/automation%20video%20clips/clipforge/backend/tests/test_publishing_privacy_hardening.py): **48/48 PASSED in 5.21s**.
+  - **Combined Publisher Regression Suite:** **107/107 PASSED across 5 test suites in 16.51s** (`test_publishing_privacy_hardening.py` [48], `test_pipeline_config_fixes.py` [18], `test_c06_metadata_editor.py` [17], `test_publishing_destination_repair.py` [6], `test_c05_publish_queue_actions.py` [18]).
+  - **Static Type-Check & Build:** `npx tsc --noEmit` passed (0 errors); `npm run build` passed (11/11 static routes generated).
+  - **Safety Boundaries Honored:** Zero live YouTube uploads, deletions, or status mutations occurred.
+
+- **Separate Statuses by Domain (Audit Completion Gate):**
+  1. **Private-by-default request construction:** **VERIFIED & ENFORCED IN CODE.** All active upload paths (`upload_short`, `publish_task`, `publish_clip_task`, `run_auto_publisher`, `publish_clip` route) enforce `privacyStatus="private"`. Non-private overrides are clamped to `"private"`.
+  2. **Safe status-payload construction:** **VERIFIED & AUDITED IN CODE & MOCKS.** Evaluated against the official YouTube Data API v3 contract. All read-only fields (`madeForKids`, `uploadStatus`, `failureReason`, `rejectionReason`) are stripped. All non-exempt mutable fields (`license`, `embeddable`, `publicStatsViewable`) are verified present or fail safe into `manual_review`. Exemption fields (`selfDeclaredMadeForKids`, `containsSyntheticMedia`) safely omitted when unknown.
+  3. **Made for Kids declaration preservation:** **VERIFIED & ENFORCED IN CODE.** Server-determined `madeForKids` is NEVER copied to `selfDeclaredMadeForKids`. Unknown declarations are omitted per API deletion exemption without fabricating declarations.
+  4. **Scheduled-publication handling:** **VERIFIED & ENFORCED IN CODE.** Future `publishAt` is NEVER carried forward into private remediation, and existing schedules are NEVER silently removed. If `publishAt` is detected, automated remediation is withheld and flagged `manual_review` unless `allow_cancel_scheduled_publish=True` is explicitly passed.
+  5. **Remote read-back verification:** **VERIFIED & AUDITED IN CODE & MOCKS.** A mandatory read-only `videos().list(part="status", id=video_id)` is executed following `videos().update`. Remote state is declared confirmed private ONLY when read-back confirms `privacyStatus == "private"`. If read-back fails or reports public, flags `remediation_readback_still_public` / `remediation_readback_exception`, transitions clip to `manual_review`, and preserves video ID.
+  6. **Runtime worker deployment:** **EXPLICITLY PENDING WORKER RESTART.** Celery background worker (`clipforge_worker`) requires `docker compose restart worker beat` before live task publishing.
+  8. **The four legacy Shorts that remain public:** **PRESERVED INTACT WITHOUT MUTATION (CONFIRMED INTENTIONAL USER CHANGES).** YouTube Shorts `0OfOivc-tpU`, `39w4TLjreFU`, `L3ihlJVo_3A`, and `FoNMm4F9qIM` remain remotely public on channel `ClipSee` as intentional user modifications; preserved intact.
+
+---
+
+## 21. Production Deployment Runbook Correction & Preflight Gate (2026-10-27)
+
+- **Feature Scope:** Prepared corrected, binary-safe production deployment runbook for `CF-DEF-013` prior to operational execution. Addressed binary-safe backup procedures, closed task-dispatch race windows across all three task producers, defined one-off container migration execution, established routine migration rollback (`server_default=None`, fail-closed) vs disaster recovery boundaries, and defined read-only post-deployment acceptance verification.
+- **Reference Runbook:** Authoritative operational instructions documented in [`docs/engineering/CF_DEF_013_DEPLOYMENT_RUNBOOK.md`](file:///d:/automation%20video%20clips/clipforge/docs/engineering/CF_DEF_013_DEPLOYMENT_RUNBOOK.md).
+- **Status:** **Preflight completed and verified read-only; zero live mutations executed; worker restart and operational migration explicitly pending user authorization**.
+- **Key Preflight Findings:**
+  1. **Binary-Safe Database Backup Procedure:** Replaced ambiguous PowerShell output redirection with container-internal `pg_dump -Fc -f /tmp/backup.dump`, table-of-contents validation via `pg_restore -l`, and safe extraction via `docker cp clipforge_postgres:...` to host path `data/backups/`.
+  2. **Task-Dispatch Race Closure:** Identified all 3 task producers (Producer 1: APScheduler in `backend` running `auto_publisher` every 60s; Producer 2: Celery Beat running `recover-stranded-publish-jobs` every 120s; Producer 3: FastAPI REST publish endpoints). Defined pre-maintenance zero-drain checks and exact producer pause sequence (`docker compose stop beat backend`).
+  3. **Isolated Migration Execution:** Documented one-off container execution `docker compose run --rm -w /app/backend backend alembic upgrade head` ensuring 100% environment parity with runtime container over internal Docker network (`postgres:5432`), avoiding host port forwarding or driver discrepancies.
+  4. **Rollback & Disaster Recovery Separation:** Explicitly separated routine rollback (`alembic downgrade d4e5f6a7b8c9` setting `server_default=None` to fail closed safely without restoring `'public'`) from disaster recovery (`pg_restore --clean`), preventing operational data loss of post-backup records.
+  5. **Operational Verification:** Verified live operational DB currently holds revision `d4e5f6a7b8c9` and `clips.privacy` column default `'public'::character varying`. Verified repository head is `e6f7a8b9c0d1`. Tested one-off container alembic execution successfully.
+
+---
+
+## 22. Incident Re-Classification & Confirmed User Intent Correction (`CF-DEF-013`, 2026-10-27)
+
+- **Feature Scope:** Re-classification of the `CF-DEF-013` investigation based on confirmed user clarification regarding the six previously published YouTube Shorts on channel `ClipSee`.
+- **Confirmed User Clarification (Source of Truth):**
+  1. **Original Uploads:** All six YouTube Shorts were successfully uploaded by the backend with `private` visibility.
+  2. **Subsequent Visibility Changes:** Four videos (`0OfOivc-tpU`, `39w4TLjreFU`, `L3ihlJVo_3A`, `FoNMm4F9qIM`) were subsequently and intentionally changed to `public` by the user directly in YouTube Studio.
+  3. **Local Database State:** ClipForge's local database remained set to `private` because downstream manual visibility changes on YouTube were not synced back to local PostgreSQL records.
+  4. **The Four Public Videos are NOT Upload Failures:** These four videos represent **intentional user changes**, not evidence of a failed private upload or upload default defect.
+  5. **Superseded Historical Assumption:** The prior forensic hypothesis attributing the public visibility to pre-`af5eed9` code defaults is explicitly **superseded** by confirmed user intent.
+  6. **Actual Software Issue:** A one-way privacy state synchronization gap: ClipForge did not reconcile remote privacy adjustments back into local database records.
+- **Defensive Publishing Hardening Justification:**
+  - Automated private-by-default request enforcement (`privacy: str = "private"`), payload clamping, and read-back verification remain critical architectural safeguards for automated pipelines, but they are justified by defensive publishing standards, not by misclassifying intentional user actions as upload defects.
+- **Reconciliation Safety & User Intent Preservation:**
+  - In `backend/tasks/clip_tasks.py` (Step 2 Safe Remote Upload Reconciliation):
+    - Tag reconciliation queries YouTube Data API `videos().list(part="status", id=remote_status)`.
+    - It updates `c.privacy = remote_privacy` to reflect observed remote state.
+    - If `remote_privacy != "private"`, it flags `manual_review` with diagnostic message: `"Reconciliation detected remote privacy '{remote_privacy}' (differs from private-by-default policy) for existing video {remote_status}. External visibility preserved; flagged for operator review."`
+    - **Crucial Invariant:** Tag reconciliation **NEVER** calls `videos().update` for pre-existing videos. It respects and preserves external user decisions on YouTube.
+- **Emergency Remediation Scope Review:**
+  - Emergency remediation (`_build_safe_status_update_body` and `videos().update`) in `backend/services/publisher.py` executes **strictly inside `upload_short` Step B** immediately following a new `videos().insert`.
+  - It applies only to newly created uploads within the active operation where `effective_privacy == "private"` was requested.
+  - It CANNOT execute during reconciliation of pre-existing videos and never overrides intentional user settings on existing videos.
+- **Data Model Limitation & Proposed Separation:**
+  - The current `Clip` model (`backend/models/models.py`) contains a single `privacy` column (`Clip.privacy`), which conflates desired local upload policy with observed remote YouTube visibility.
+  - Recommended backward-compatible design for a future phase: add `remote_privacy: Mapped[str | None]` and `remote_privacy_synced_at: Mapped[datetime | None]` to `Clip`. This will allow the UI to display a neutral status badge (*"Public on YouTube (Manually set by user)"*) while preserving the automated pipeline's private upload policy without raising spurious manual review alerts.
+- **Verification Evidence:**
+  - `backend/tests/test_publishing_privacy_hardening.py`: **48/48 PASSED in 3.88s**.
+  - Combined publisher regression suite: **107/107 PASSED across 5 suites in 16.51s**.
+  - Zero live YouTube mutation calls executed. Existing publications remain untouched.
+
+---
+
+## 23. Master A-to-Z Project-Wide Forensic Cross-Verification Audit (2026-10-27)
+
+- **Audit Authority & Status:** Comprehensive, evidence-driven final forensic cross-verification across all engineering domains (A through Z) on branch `version-4-gen`.
+- **Master Deliverables:**
+  - Master Cross-Verification Report: [`docs/engineering/audits/CLIPFORGE_FINAL_A_TO_Z_CROSS_VERIFICATION_REPORT.md`](file:///d:/automation%20video%20clips/clipforge/docs/engineering/audits/CLIPFORGE_FINAL_A_TO_Z_CROSS_VERIFICATION_REPORT.md).
+  - Consolidated Master File Inventory: [`docs/engineering/audits/CLIPFORGE_MASTER_FILE_AND_AUDIT_INVENTORY.md`](file:///d:/automation%20video%20clips/clipforge/docs/engineering/audits/CLIPFORGE_MASTER_FILE_AND_AUDIT_INVENTORY.md).
+- **Current Operational Baseline:**
+  1. **Runtime Services:** All 6 Docker services (`backend`, `worker`, `beat`, `postgres`, `redis`, `flower`) verified running and healthy. Frontend Next.js dev server running on port 3000.
+  2. **Database Status:** Operational PostgreSQL container (`clipforge_postgres`) active at revision `d4e5f6a7b8c9` (`clips.privacy` default `'public'::character varying`). Migration [`backend/alembic/versions/e6f7a8b9c0d1_update_clip_privacy_server_default.py`](file:///d:/automation%20video%20clips/clipforge/backend/alembic/versions/e6f7a8b9c0d1_update_clip_privacy_server_default.py) is verified, linear, and deployment-gated.
+  3. **Reconciled Test Ground Truth:**
+     - **Collected Backend Suite:** Exactly **449 unique pytest tests across 42 test files** in `backend/tests/` (collected only via `pytest --collect-only -q`).
+     - **Executed in Current Session:**
+       - Targeted privacy hardening suite (`test_publishing_privacy_hardening.py`): **48/48 passed (100%)** in 9.75s (4 deprecation warnings).
+       - Combined publisher regression suite: **107/107 passed (100%)** across 5 test suites (59 sub-suite + 48 privacy tests = 107 unique tests).
+       - Isolated frontend unit suite: **60/60 passed (100%) in 360ms** across 10 modules (`api_contract.test.mjs`, `automation_batch_selection.test.mjs`, `discovered_video_thumbnails.test.mjs`, `layout_modal_optimization.test.mjs`, `layout_preview_selector.test.mjs`, `layout_selector_standardization.test.mjs`, `process_video_modal.test.mjs`, `publish_visual_previews.test.mjs`, `routes.test.mjs`, `validation.test.mjs`).
+       - Static checks: Python compilation 0 errors (136 source files); TypeScript `npx tsc --noEmit` 0 errors; Next.js `npm run build` 100% success (11/11 static pages generated).
+     - **Historical Evidence (Recorded in Prior Audits):** 29 backend tests across 4 suites (historical selection [10], pagination [4], decision lifecycle [9], race guard [6]) recorded as passing in prior audit runs; omitted from re-execution in this session to protect operational PostgreSQL from synthetic data pollution.
+     - **Browser E2E / Precondition Suites:** 6 frontend integration modules require Playwright and synthetic media; historically recorded as 73 passed, 4 failed (`CF-DEF-015`). Unisolated execution safely aborted in this session to prevent live task queuing against the operational backend.
+  4. **`CF-DEF-013` Ground Truth:** Narrative reclassified to confirmed user intent: All 6 YouTube Shorts were uploaded as `private` by the backend; the 4 public Shorts were intentionally changed to `public` by the user in YouTube Studio; remote tag reconciliation queries status read-only and never mutates existing videos.
+  5. **Permanent Invariants:** Complete caption removal preserved (0 caption columns in DB, 0 caption filters in FFmpeg); Ollama permanently removed (0 references across code/config/Docker).
+  6. **Pending Deployment Action:** Awaiting authorized execution of [`CF_DEF_013_DEPLOYMENT_RUNBOOK.md`](file:///d:/automation%20video%20clips/clipforge/docs/engineering/CF_DEF_013_DEPLOYMENT_RUNBOOK.md) to apply database migration `e6f7a8b9c0d1` and restart `clipforge_worker` and `clipforge_beat`.
+
+---
+
+## 24. Post-Test Side-Effect Forensic Audit & Queue Triage (2026-10-27)
+
+- **Audit Trigger:** An aborted `npm test` (`node --test test/**/*.test.mjs`) execution at ~15:03–15:05 UTC was triaged to verify whether unisolated test requests targeting `/api/channels/ch_phase12_e2e/process-video` resulted in background job creation, queued tasks, or operational side effects.
+- **Forensic Verification & Evidence:**
+  1. **Celery Worker State:** Read-only inspection of `clipforge_worker` process memory via `celery -A backend.tasks.process_video.celery_app inspect active reserved scheduled` confirmed `OK - empty -` across all categories. Exactly **0 active, 0 reserved, and 0 scheduled tasks**.
+  2. **Redis Message Broker State:** Inspected queue lengths in `clipforge_redis` via `redis-cli llen celery` and `redis-cli llen test_celery_queue`. Output: Exactly **0 queued messages** in all queues across DB 0 and DB 1.
+  3. **FastAPI Route Circuit Breaker:** Inspected `clipforge_backend` logs. Exactly two requests reached `/api/channels/ch_phase12_e2e/process-video`. Both returned **HTTP 404 Not Found** because synthetic test channel `ch_phase12_e2e` does not exist in the operational database. FastAPI rejected both requests at the validation layer before any `Job` record was initialized or any Celery task was dispatched.
+  4. **PostgreSQL Database Integrity:** Read-only query for all records created or modified since `15:00:00 UTC`:
+     - `Job` records created/updated >= 15:00 UTC: Exactly **0**.
+     - `VideoDecision` records created >= 15:00 UTC: Exactly **0**.
+     - `Clip` records created/updated >= 15:00 UTC: Exactly **0**.
+     - `Video` and `Channel` records created >= 15:00 UTC: Exactly **0**.
+     - Total clips in `queued` or `publishing` status: Exactly **0**.
+  5. **Celery Worker Logs:** Only routine periodic maintenance tasks ran during the 30-minute window (`sweep_pending_decisions_task`, `stale_recovery_task`, `recover_stranded_publish_jobs` returning 0). Zero downloads, transcriptions, clipping, or publishing tasks ran.
+  6. **YouTube API Mutation Check:** Exactly **0 calls** made to YouTube Data API v3. Zero remote video or channel mutations occurred.
+- **Definitive Conclusion:** **Zero operational side effects occurred.** The operational database, Redis broker, Celery worker, and YouTube account remain 100% clean and unaffected. No operational cleanup, task revoking, or database purging is required.
+- **Test-Isolation Remediation:** Documented script segregation in [`frontend/package.json`](file:///d:/automation%20video%20clips/clipforge/frontend/package.json) to restrict default `npm test` strictly to Tier A isolated unit tests (60/60 passing), gating Tier C live E2E integration tests behind `RUN_LIVE_E2E=true` environment guards.
+
+---
+
+## 25. ClipForge Monitoring A–Z Forensic Audit, Diagnostics & Repairs (2026-10-27)
+
+- **Audit Trigger & Scope:** Comprehensive execution of the ClipForge Monitoring A–Z Audit and Repair Plan ([`tempppppppp/ClipForge_Monitoring_A_to_Z_Audit_and_Repair_Prompt.md`](file:///d:/automation%20video%20clips/clipforge/tempppppppp/ClipForge_Monitoring_A_to_Z_Audit_and_Repair_Prompt.md)), addressing 5 core problem areas across Monitored Channels, Discovered Videos, Decision Lifecycle, and Historical Processing.
+- **Root Cause Forensic Discoveries:**
+  1. **Most-Viewed Video Ordering (`SORT`):**
+     - Discovered videos endpoint had no `sort` query parameter; items were returned in raw flat-playlist fetch order.
+     - Added `sort` (`latest` | `most_viewed`) and `scan_depth` (10–250, default 50) to `get_channel_recent_videos` (`GET /api/channels/{channel_id}/videos`).
+     - Implemented numeric descending sorting with deterministic tie-breakers `(-has_views, -view_num, -upload_ts, vid_id)` and nulls last.
+     - Verified live: Nishant Chahar channel returned 325,000 > 278,000 > 232,000 > 197,000 > 189,000 on page 1, followed by 169,000 > 145,000 on page 2.
+  2. **Failed Video-Processing Identification & Provenance (`PROV`):**
+     - Traced all 7 user-reported failed records (`0OfOivc-tpU`, `kkXWbXZI_iM`, `YpHobheDpk8`, `L3ihlJVo_3A`, `FoNMm4F9qIM`, `39w4TLjreFU`, `m5hidzW-_i0`).
+     - Forensic discovery: Cases 1–6 occurred when destination channel `clipse` was monitored. The monitoring engine scanned the channel's published Shorts (`0OfOivc-tpU`, `kkXWbXZI_iM`, etc.) as intake videos. Because `list_decision_history` originally only read `VideoDecision.youtube_id`, it reported `0OfOivc-tpU` as the video ID rather than tracing through `clips.youtube_short_id` and foreign key `clips.video_id` to the authentic origin source video (`MjDUTSOsUMg` — "Software is DEAD! This GitHub Repo Can Build Anything in Few Hours").
+     - Case 7 (`m5hidzW-_i0` on channel `Nishant Chahar`) was an authentic full-length source video whose 27 generated clips failed due to duration 30.2s > 30.0s.
+     - Missing provenance cause: `GET /api/channels/decisions/history` omitted `Job.error_message`, `Job.source_title`, `Job.source_url`, and thumbnail.
+     - Masked badge bug: `get_channel_recent_videos` set `is_processed = bool(yt_id in processed_ids or (decision and decision.job_id is not None))`. Since `Video` rows are inserted before processing begins and `decision.job_id` exists for failed jobs, failed videos were mistakenly labeled `✓ Processed` and blocked from re-selection.
+     - Fixed: joined `Job` and `Video` models, and pre-fetched clip origins from `Clip` + parent `Video`. The endpoint now serializes `is_generated_short`, `generated_short_id`, `generated_short_url`, `generated_short_title`, `source_video_title`, `source_youtube_id`, `source_youtube_url`, `thumbnail_url`, `error_message`, `job_error`, and `current_step`. Fixed `is_processed` to only be true if clips were produced or job status is completed. Added `❌ Failed` badge with error tooltip on cards, and rendered both the originating source video link `🔗 MjDUTSOsUMg` and reprocessed Short link `🎬 0OfOivc-tpU` with red failure alert in Decision History table.
+  3. **Blank Subsequent Pages (`PAGE`):**
+     - Tested yt-dlp against `www.youtube.com/@NishantChahar11` in Docker. Without `/videos`, yt-dlp extracted the YouTube channel "Home" tab which only contains an ~8-item shelf. When yt-dlp started at offset 9, YouTube returned an empty playlist.
+     - Fixed: implemented `normalize_channel_url()` in `backend/services/downloader.py` to automatically append `/videos` for channel URLs targeting handles (`/@...`), `/channel/...`, `/c/...`, and `/user/...`, with graceful fallback if the channel lacks a videos tab. Verified page 1 (8 items), page 2 (8 items), page 3 (8 items) with `has_more=True`.
+  4. **Simplified Historical Video Controls (`UX`):**
+     - Replaced 4 confusing radio pills (Option A, B, C, D) with two clear primary actions:
+       - **⚡ Upload Recent Videos** (Primary Choice 1): N newest historical uploads, count (default 3), scan depth, collapsible date filter.
+       - **⏳ Upload Old Videos** (Primary Choice 2): earlier channel uploads, ranking preference (`🔥 Most-Viewed` vs `📅 Chronological`), count (default 5), scan depth, collapsible date filter.
+     - Added dedicated status callout keeping continuous 24/7 Auto Monitor visually and architecturally distinct from historical backfill.
+- **Verification Evidence:**
+  - Frontend unit tests: **66/66 PASSED in 207ms** across 11 modules (including 6 tests in `monitoring_audit_repairs.test.mjs`).
+  - Backend unit tests: `test_monitoring_backend_audit.py` passed 3/3 in 0.000s.
+  - Python byte-compilation: 0 errors across all modified backend modules.
+  - TypeScript type check (`npx tsc --noEmit`): **0 errors**.
+  - Operational safety: 0 live YouTube mutations executed, 0 live videos deleted/modified, 0 live batches dispatched, 0 migrations applied.
+
+---
+
+## 26. ClipForge Output Short Self-Ingestion Guard & Multi-Entry Point Intake Defense (`CF-DEF-022`, 2026-10-27)
+
+- **Feature Scope:** Complete resolution of the self-ingestion vulnerability where ClipForge-generated output Shorts published to destination channels (e.g. `ClipSee` / `UCH90024qrJHA4amGRxnTldw`) re-entered the intake pipeline as new source videos across channel monitoring, discovered video cards, historical backfill, direct URL ingestion, and failed job retries.
+- **Root Cause & Forensics:**
+  1. YouTube assigns a new, unique 11-character video ID to each uploaded Short (e.g. `0OfOivc-tpU` derived from long-form video `MjDUTSOsUMg`).
+  2. ClipForge stores these IDs in `Clip.youtube_short_id`.
+  3. All intake checks previously only verified `Video.youtube_id` and `VideoDecision.youtube_id`. Because `Video.youtube_id == "0OfOivc-tpU"` returned `None`, the monitoring scanner and intake routes treated ClipForge's own output Shorts as brand-new source videos.
+  4. When historical self-ingestion jobs failed (e.g. during psycopg2 dict adaptation `CF-DEF-005`), `is_processed` evaluated to `False`. The UI kept checkboxes and buttons enabled, allowing operators to accidentally re-trigger the failure.
+- **Architecture & Implemented Defenses:**
+  1. **Provenance Guard Service ([`backend/services/provenance.py`](file:///d:/automation%20video%20clips/clipforge/backend/services/provenance.py)):**
+     - Queries `Clip.youtube_short_id` and joins parent `Video` (`Clip.video_id == Video.id`) to resolve parent source ID and title.
+     - Provides async (`check_is_clipforge_short`), sync (`check_is_clipforge_short_sync`), and bulk (`get_clipforge_shorts_map`) resolution functions.
+  2. **Intake Entry Point 1 — 24/7 Channel Monitor ([`backend/services/channel_monitor.py`](file:///d:/automation%20video%20clips/clipforge/backend/services/channel_monitor.py#L48-L62)):**
+     - In `check_channel_for_new_videos()`, checks `await check_is_clipforge_short(db, yt_id)`. Skips discovered ClipForge Shorts to prevent creating `VideoDecision` entries and 20s auto-dispatch.
+  3. **Intake Entry Point 2 — Discovered Videos UI & Single Processing ([`backend/api/routes/channels.py`](file:///d:/automation%20video%20clips/clipforge/backend/api/routes/channels.py#L985-L1025)):**
+     - `get_channel_recent_videos()` bulk-evaluates items via `get_clipforge_shorts_map`. Marks items with `is_generated_short = True`, `is_processed = True`, and attaches `parent_source_id`, `parent_source_title`, `generated_short_title`.
+     - `process_channel_video()` checks `check_is_clipforge_short`. Rejects Shorts with `HTTPException(400, "Self-ingestion blocked: '{video_id}' is a ClipForge-generated output Short...")`.
+  4. **Intake Entry Point 3 — Historical Backfill Batch ([`backend/api/routes/channels.py`](file:///d:/automation%20video%20clips/clipforge/backend/api/routes/channels.py#L1250-L1350)):**
+     - `preview_historical_videos()` identifies Shorts, sets `publication_status = "clipforge_short"`, `is_generated_short = True`, and removes them from `eligible_items`.
+     - `process_historical_batch()` validates candidates and marks Shorts with `status = "rejected_clipforge_short"`, excluding them from job creation.
+  5. **Intake Entry Point 4 — Direct URL Ingestion ([`backend/api/routes/videos.py`](file:///d:/automation%20video%20clips/clipforge/backend/api/routes/videos.py#L60-L75)):**
+     - `process_youtube_url()` verifies `check_is_clipforge_short(db, yt_id)`. Rejects Shorts with `HTTPException(400, "Self-ingestion blocked: YouTube video '{yt_id}' is a ClipForge-generated output Short...")`.
+  6. **Intake Entry Point 5 — Failed Job Retry ([`backend/api/routes/jobs.py`](file:///d:/automation%20video%20clips/clipforge/backend/api/routes/jobs.py#L275-L300)):**
+     - `retry_failed_job()` extracts YouTube ID from `job.source_url` and checks `check_is_clipforge_short`. If true, raises `HTTPException(400, "Cannot retry job '{job_id}': source '{yt_id}' is a ClipForge-generated output Short...")`.
+     - Preserves retry for authentic source video jobs (e.g. `m5hidzW-_i0` / Kimi K3).
+  7. **Fail-Safe Orchestration Guard ([`backend/tasks/orchestration.py`](file:///d:/automation%20video%20clips/clipforge/backend/tasks/orchestration.py#L145-L165)):**
+     - In `resolve_video_decision_sync()`, verifies `check_is_clipforge_short_sync(db, decision.youtube_id)`. Automatically cancels decision if it targets a ClipForge Short.
+  8. **Frontend UI Contracts & Visual Defenses ([`frontend/app/automation/page.tsx`](file:///d:/automation%20video%20clips/clipforge/frontend/app/automation/page.tsx)):**
+     - Video cards render a prominent purple badge: `🎬 ClipForge Short`.
+     - Clickable link to parent origin: `Origin: 🔗 [parent_title]`.
+     - Checkbox is permanently disabled (`disabled={video.is_generated_short}`).
+     - Action buttons `⚡ Defaults` and `⚙️ Custom` are disabled with explanatory tooltips.
+     - Multi-select actions (`Select All Eligible`, `handleSelectVideo`) strictly filter out items where `is_generated_short = True`.
+     - Historical backfill candidate modal tags Shorts with `🎬 ClipForge Short (Excluded)` badge.
+- **Target Cases Verified (Live DB Ground Truth):**
+  - **Cases FAIL-EX-001 through FAIL-EX-006 (ClipSee Shorts):** `0OfOivc-tpU`, `kkXWbXZI_iM`, `YpHobheDpk8`, `L3ihlJVo_3A`, `FoNMm4F9qIM`, `39w4TLjreFU` traced through `Clip.youtube_short_id` to parents `MjDUTSOsUMg`, `Cm45rJ_ayA4`, `UBHOWXL4Apg`, `bBlahWRZ2Yw`, `m5hidzW-_i0`, `-rPzGJH1acU`. All 6 blocked from reprocessing, retry disabled, UI controls disabled.
+  - **Case FAIL-EX-007 (Nishant Chahar Authentic Source):** `m5hidzW-_i0` ("Kimi K3 Is INSANE! Can It Beat Claude?") evaluated as `is_short = False`. Legitimate retry strictly preserved.
+- **Verification Evidence:**
+  - Frontend unit tests: **68/68 PASSED in 330ms** across 11 modules (including 2 new self-ingestion contract tests).
+  - Backend unit tests: `test_monitoring_backend_audit.py` **5/5 PASSED in 428ms** (including 2 new self-ingestion provenance tests).
+  - Python byte-compilation: 0 errors across 6 modified modules.
+  - TypeScript type check (`npx tsc --noEmit`): **0 errors**.
+  - Live Docker API dry-run tests: all 5 intake vectors blocked with HTTP 400 + descriptive parent provenance; authentic source retry allowed.
+  - Real browser verification: confirmed UI cards on `http://localhost:3000/automation` display purple badge and disabled controls (artifacts `automation_clipse_channel_1793121747236.png`, `clipse_discovered_shorts_1793121768639.png`).
+  - Operational safety: 0 live YouTube mutations executed, 0 live videos deleted/modified, 0 live batches dispatched, 0 migrations applied.
+
+---
+
+## 27. Monitoring & Auto-Publishing Architectural Alignment & Destination Contract Hardening (`CF-DEF-023`, 2026-10-29)
+
+- **Feature Scope:** Fixed auto-publishing validation, enforced destination channel requirements, prevented silent publishing failure in worker (`clip_tasks.py`), and maintained end-to-end integration across frontend UI, backend API endpoints, and Celery worker tasks.
+- **Root Cause & Forensics:**
+  1. **Validation Gap in Channel API:** `POST /api/channels` and `PATCH /api/channels/{id}` permitted enabling `auto_publish = True` without a linked destination channel (`publish_destination_id = None`), creating orphan publishing pipelines.
+  2. **Worker Logic Inversion:** In `clip_tasks.py` worker (`publish_task`), the worker inspected `dest_channel.auto_publish`. Because destination channels (e.g., `ClipSee`) are output channels and never set `auto_publish = True` on themselves (only intake source channels have auto-publish configured), the worker silently skipped publishing every target and marked the status as `"completed"` without ever calling YouTube upload.
+  3. **Mock Shadowing Gotcha:** Internal `from backend.models.database import SyncSessionLocal` imports inside task functions bypassed module patches. Moving them to module-level imports ensured test mocks reliably intercept DB sessions, and dynamic delegation in `clip_tasks.py` ensured both module-level and database-level mock patches work seamlessly across test suites.
+- **Architecture & Implemented Defenses:**
+  1. **Backend Route Enforcing ([`backend/api/routes/channels.py`](file:///d:/automation%20video%20clips/clipforge/backend/api/routes/channels.py)):**
+     - `add_channel`: Enforces that `auto_publish=True` requires `publish_destination_id` (returns HTTP 422 if missing). Validates destination exists, is marked `is_destination=True`, and `is_active=True` (returns HTTP 400 otherwise).
+     - `update_channel`: Blocks enabling `auto_publish=True` without an active destination. When destination is cleared (`publish_destination_id=""` or `None`), auto-clears `channel.auto_publish = False`.
+  2. **Worker Logic Fix in `publish_task` ([`backend/tasks/clip_tasks.py`](file:///d:/automation%20video%20clips/clipforge/backend/tasks/clip_tasks.py)):**
+     - Corrected worker to inspect source channel and `job.config["auto_publish"]` instead of destination channel.
+     - When `auto_publish` is disabled for the job/channel, preserves clip in `"draft"` status and `PublishTarget` remains `"pending"` for manual publishing from the Studio.
+     - When `auto_publish` is enabled, verifies destination exists and active, then uploads to destination YouTube channel.
+  3. **Frontend UI Enforcing ([`frontend/app/automation/page.tsx`](file:///d:/automation%20video%20clips/clipforge/frontend/app/automation/page.tsx)):**
+     - `handleAdd`: Validates destination selection before submitting channel creation if auto-publish is toggled.
+     - `handleToggle`: Rejects toggling auto-publish on without a destination. Automatically disables auto-publish if the destination channel is unlinked.
+- **Verification Evidence:**
+  - Backend audit unit tests (`test_monitoring_backend_audit.py`): **7/7 PASSED in 0.54s**.
+  - Dispatch defense suite (`test_publish_task_dispatch_defense.py`): **5/5 PASSED in 5.62s**.
+  - Studio publishing suite (`test_upload_studio_phase3_publishing.py`): **15/15 PASSED in 2m29s**.
+  - Privacy hardening suite (`test_publishing_privacy_hardening.py`): **48/48 PASSED in 5.48s**.
+  - Historical video selection & pagination suites (`test_historical_video_selection.py`, `test_historical_pagination_multi_chunk.py`): **15/15 PASSED in 9.90s**.
+  - Frontend test suite (`frontend/test/monitoring_audit_repairs.test.mjs` & `npm test`): **69/69 PASSED in 209ms**.
+  - TypeScript compilation (`npx tsc --noEmit`): **0 errors**.
+  - Python byte-compilation (`python -m compileall backend`): **0 errors**.
+  - Operational safety: 0 live YouTube mutations executed, 0 live videos deleted/modified, 0 live batches dispatched, 0 migrations applied.
+
+
+

@@ -14,6 +14,11 @@ const APP_URL = process.env.APP_URL || 'http://localhost:3000/studio';
 const API_BASE = process.env.API_BASE || 'http://localhost:8000';
 
 test('ClipForge Upload Studio: Real Browser-Driven Upload E2E Gate', async (t) => {
+  if (process.env.RUN_LIVE_E2E !== 'true') {
+    t.skip('Skipped: RUN_LIVE_E2E=true environment flag is required to run live browser E2E tests against operational environment');
+    return;
+  }
+
   const tempDir = 'C:\\Users\\Chinmaygouda\\AppData\\Local\\Temp';
   const file1Path = path.join(tempDir, 'test_clip_alpha.mp4');
   const file2Path = path.join(tempDir, 'test_clip_beta.mp4');

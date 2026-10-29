@@ -174,15 +174,17 @@ def build_candidate_windows(
     return filtered
 
 
-async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[ClipCandidate]:
-    """Use dynamic LLM routing to intelligently score and select the best viral clips."""
+async def ai_score_candidates(
+    candidates: list[dict],
+    top_n: int = 5,
+    min_dur: int = 15,
+    max_dur: int = 60
+) -> list[ClipCandidate]:
+    """Use dynamic LLM routing to intelligently score and select the best viral clips.
+    Zero heuristic fallback: AI scoring is strictly required. Failure must raise an error.
+    """
     if not candidates:
         return []
-        
-    import os
-    if getattr(settings, "SCORING_MODE", "prod") == "test" or os.environ.get("SCORING_MODE") == "test":
-        print("[AI Scorer] Running in TEST mode. Bypassing LLM and returning deterministic fallback.")
-        return _heuristic_fallback(candidates, top_n)
 
     # Build prompt
     # Send at least 10 candidates to the model, but include more when the user asked for more clips
@@ -195,7 +197,7 @@ async def ai_score_candidates(candidates: list[dict], top_n: int = 5) -> list[Cl
     prompt = f"""You are an elite short-form video strategist and SEO copywriter. Analyze these video transcript segments and pick the {top_n} most viral-worthy clips for YouTube Shorts/TikTok.
 
 CRITICAL RULES FOR METADATA GENERATION:
-1. STRICT DURATION LIMIT: Only select segments that are between 15 and 40 seconds long. Do not select clips outside of this range.
+1. STRICT DURATION LIMIT: Only select segments that are between {min_dur} and {max_dur} seconds long. Do not select clips outside of this range.
 2. IGNORE SPONSORSHIPS: Strictly avoid sponsorships, brand intros, outros, or call-to-actions from the original video. Only select the core, high-value, highly engaging dialogue or action.
 3. SEARCH-DRIVEN SEO TITLES: Titles must be under 60 characters, starting with a strong emotional or curiosity hook, incorporating a primary search keyword naturally, and ending with 1 relevant emoji.
 4. CONTEXTUAL KEYWORD DESCRIPTIONS: Write a 3-4 sentence description that naturally integrates 2-3 searchable high-volume keywords from the transcript segment. Do not stuff keywords. Include a clear engagement call-to-action (CTA) inviting viewer feedback.
@@ -221,11 +223,15 @@ For each selected segment, respond with ONLY a JSON array (no markdown, no expla
 Select exactly {top_n} segments. Score from 1-10. Focus on emotional hooks, surprising facts, actionable advice, conflict, and humor."""
 
     # Route and generate via dynamic broker
-    raw_text = await route_and_generate(prompt)
+    try:
+        raw_text = await route_and_generate(prompt)
+    except Exception as e:
+        print(f"[AI Scorer] Provider routing failed: {e}")
+        raise RuntimeError(f"AI candidate scoring failed: {e}. Heuristic scoring fallback is strictly forbidden.")
 
-    if not raw_text or not isinstance(raw_text, str):
+    if not raw_text or not isinstance(raw_text, str) or not raw_text.strip():
         print(f"[AI Scorer] Received invalid/empty raw_text: {raw_text}")
-        raise RuntimeError("LLM response was empty or invalid.")
+        raise RuntimeError("AI scoring failed: Cloud AI provider returned empty or invalid response. Heuristic scoring fallback is strictly forbidden.")
 
     try:
         # Parse JSON from response (handling reasoning models like DeepSeek-R1 / Gemini)
@@ -235,7 +241,6 @@ Select exactly {top_n} segments. Score from 1-10. Focus on emotional hooks, surp
         clean_text = re.sub(r'\s*```\s*$', '', clean_text, flags=re.MULTILINE).strip()
 
         # Robustly find the FIRST valid JSON array in the text using json.JSONDecoder
-        # This avoids greedy-regex issues where [.*] over-captures nested brackets.
         rankings = None
         decoder = json.JSONDecoder()
         search_text = clean_text
@@ -253,58 +258,59 @@ Select exactly {top_n} segments. Score from 1-10. Focus on emotional hooks, surp
                 pass
             pos = bracket_pos + 1
 
-        if rankings is not None:
-            clips = []
-            for rank in rankings:
-                idx_val = rank.get("segment_index")
-                if idx_val is None:
-                    continue
-                # Accept both int and float (some models return 1.0)
-                try:
-                    idx = int(idx_val) - 1
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= idx < len(candidates):
-                    c = candidates[idx]
+        if not rankings:
+            raise ValueError(f"No JSON array found in model output: {clean_text[:200]}")
 
-                    # Prevent selection of highly overlapping clips (max 30% overlap ratio)
-                    is_overlapping = False
-                    for existing in clips:
-                        overlap_start = max(c["start"], existing.start)
-                        overlap_end = min(c["end"], existing.end)
-                        if overlap_start < overlap_end:
-                            overlap_duration = overlap_end - overlap_start
-                            min_duration = min(c["duration"], existing.duration)
-                            if (overlap_duration / min_duration) > 0.3:
-                                is_overlapping = True
-                                break
+        clips = []
+        for rank in rankings:
+            idx_val = rank.get("segment_index")
+            if idx_val is None:
+                continue
+            # Accept both int and float (some models return 1.0)
+            try:
+                idx = int(idx_val) - 1
+            except (TypeError, ValueError):
+                continue
+            if 0 <= idx < len(candidates):
+                c = candidates[idx]
 
-                    if not is_overlapping:
-                        clips.append(ClipCandidate(
-                            start=c["start"],
-                            end=c["end"],
-                            duration=c["duration"],
-                            text=c["text"],
-                            score=float(rank.get("viral_score", 5.0)),
-                            title=rank.get("title", "Untitled Clip"),
-                            reason=rank.get("reason", ""),
-                            description=rank.get("description", ""),
-                            hashtags=rank.get("hashtags", "#Shorts #viral"),
-                            pinned_comment=rank.get("pinned_comment", "")
-                        ))
-                        if len(clips) >= top_n:
+                # Prevent selection of highly overlapping clips (max 30% overlap ratio)
+                is_overlapping = False
+                for existing in clips:
+                    overlap_start = max(c["start"], existing.start)
+                    overlap_end = min(c["end"], existing.end)
+                    if overlap_start < overlap_end:
+                        overlap_duration = overlap_end - overlap_start
+                        min_duration = min(c["duration"], existing.duration)
+                        if (overlap_duration / min_duration) > 0.3:
+                            is_overlapping = True
                             break
 
-            if clips:
-                return clips
+                if not is_overlapping:
+                    clips.append(ClipCandidate(
+                        start=c["start"],
+                        end=c["end"],
+                        duration=c["duration"],
+                        text=c["text"],
+                        score=float(rank.get("viral_score", 5.0)),
+                        title=rank.get("title", "Untitled Clip"),
+                        reason=rank.get("reason", ""),
+                        description=rank.get("description", ""),
+                        hashtags=rank.get("hashtags", "#Shorts #viral"),
+                        pinned_comment=rank.get("pinned_comment", "")
+                    ))
+                    if len(clips) >= top_n:
+                        break
+
+        if not clips:
+            raise ValueError("No valid clip candidates could be formed from AI rankings.")
+
+        return clips
+
     except Exception as e:
         print(f"[AI Scorer] Failed to parse LLM response: {e}")
         print(f"[AI Scorer] Raw LLM output was:\n{raw_text[:2000] if raw_text else 'None'}")
-        if getattr(settings, "SCORING_MODE", "prod") == "prod":
-            # In production mode, we explicitly fail instead of silently falling back
-            raise RuntimeError(f"AI Scoring failed in PROD mode: {e}")
-
-    return _heuristic_fallback(candidates, top_n)
+        raise RuntimeError(f"AI Scoring failed: {e}. Heuristic scoring fallback is strictly forbidden.")
 
 
 def _heuristic_fallback(candidates: list[dict], top_n: int) -> list[ClipCandidate]:

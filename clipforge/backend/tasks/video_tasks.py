@@ -152,20 +152,132 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
     return result
 
 
-@celery_app.task(name="validate_media_task")
-def validate_media_task(result: dict):
+@celery_app.task(
+    bind=True,
+    name="validate_media_task",
+)
+def validate_media_task(self, result: dict):
     """
-    Validates media (e.g. checks audio levels, transcodes AV1 if needed).
-    Returns: The same result dict.
+    Validates downloaded/uploaded media with FFprobe preflight inspection (PREREQ-011).
+    Verifies:
+      - File exists and is non-empty.
+      - Valid container with readable video stream, positive dimensions (width, height > 0).
+      - Duration > 0.
+      - Checks audio stream presence if workflow requires audio.
+    Fails fast: raises RuntimeError if invalid, halting Celery pipeline before expensive downstream stages.
     """
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Video
+    from backend.models.artifact_sync import managed_download_sync
+
     video_id = result.get("video_id")
     job_id = result.get("job_id")
-    
-    logger.info(f"Validating media for video {video_id}")
-    update_job_sync(job_id, "validating", 20, "Validating media format...")
-    
-    # TODO: actual validation logic
-    
+    is_test = result.get("is_test", False)
+
+    logger.info(f"Validating media format for video {video_id} (job {job_id})")
+    update_job_sync(job_id, "validating", 20, "Validating media container and streams...")
+
+    storage_key = None
+    with SyncSessionLocal() as session:
+        video = session.query(Video).filter_by(id=video_id).first()
+        if not video:
+            raise ValueError(f"Video {video_id} not found in database")
+        storage_key = video.local_path
+
+    if not storage_key:
+        err = f"Video {video_id} has no storage_key / local_path"
+        update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+        raise RuntimeError(err)
+
+    try:
+        with managed_download_sync(storage_key=storage_key) as temp_video_path:
+            p = Path(temp_video_path)
+            if not p.exists() or p.stat().st_size == 0:
+                err = f"Media file {storage_key} is missing or 0 bytes"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+            cmd = [
+                ffprobe_bin, "-v", "error",
+                "-show_entries", "format=duration:stream=codec_type,width,height",
+                "-of", "json", str(p)
+            ]
+            probe_res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if probe_res.returncode != 0:
+                err = f"FFprobe failed to inspect media: {probe_res.stderr.strip() or 'Corrupt media container'}"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            try:
+                data = json.loads(probe_res.stdout)
+            except Exception as parse_err:
+                err = f"Failed to parse ffprobe json output: {parse_err}"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            format_info = data.get("format", {})
+            streams = data.get("streams", [])
+
+            if not streams:
+                err = "No media streams found in container"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            has_video = False
+            has_audio = False
+            width = None
+            height = None
+            for s in streams:
+                if s.get("codec_type") == "video":
+                    has_video = True
+                    width = s.get("width")
+                    height = s.get("height")
+                elif s.get("codec_type") == "audio":
+                    has_audio = True
+
+            if not has_video or not width or not height:
+                err = f"Invalid or missing video stream: video={has_video}, dimensions={width}x{height}"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            raw_duration = format_info.get("duration")
+            try:
+                dur_float = float(raw_duration) if raw_duration is not None else 0.0
+            except (ValueError, TypeError):
+                dur_float = 0.0
+
+            if dur_float <= 0.0:
+                err = f"Invalid media duration: {raw_duration}"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            # Check audio if required (clip_mode == "ai_highlights" or not equal_split without audio)
+            require_audio = result.get("require_audio", True)
+            if require_audio and not has_audio:
+                err = "No audio stream found in source media (audio required for transcription & speech analysis)"
+                update_job_sync(job_id, "failed", 0, "Validation error", error=err)
+                raise RuntimeError(err)
+
+            # Update video duration in DB if duration was 0 or unrecorded
+            with SyncSessionLocal() as session:
+                vid = session.query(Video).filter_by(id=video_id).first()
+                if vid and (not vid.duration or vid.duration <= 0.0):
+                    vid.duration = dur_float
+                    session.commit()
+
+            logger.info(f"Media validation passed for video {video_id}: {width}x{height}, {dur_float:.1f}s, audio={has_audio}")
+            update_job_sync(job_id, "validating", 25, "Media validated successfully")
+
+    except Exception as e:
+        logger.error(f"Media validation failed for video {video_id}: {e}")
+        update_job_sync(job_id, "failed", 0, "Validation failed", error=str(e))
+        raise e
+
     return result
 
 

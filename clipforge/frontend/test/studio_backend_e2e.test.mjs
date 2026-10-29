@@ -8,9 +8,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const workspaceRoot = path.resolve(__dirname, '../../');
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = process.env.API_BASE || 'http://localhost:8000';
 
 test('ClipForge Phase 1B: Live Backend API Driver End-to-End Verification', async (t) => {
+  if (process.env.RUN_LIVE_E2E !== 'true') {
+    t.skip('Skipped: RUN_LIVE_E2E=true environment flag is required to run live backend E2E tests against operational environment');
+    return;
+  }
+
   const tempDir = 'C:\\Users\\Chinmaygouda\\AppData\\Local\\Temp';
   const file1Path = path.join(tempDir, 'test_clip_alpha.mp4');
   const file2Path = path.join(tempDir, 'test_clip_beta.mp4');

@@ -135,6 +135,14 @@ def _seed_test_clip(
                 job = Job(id=job_id, video_id=video_id, status="completed")
                 session.add(job)
 
+        if not output_path:
+            from backend.core.config import settings
+            dummy_file = settings.OUTPUT_DIR / f"{clip_id}.mp4"
+            dummy_file.parent.mkdir(parents=True, exist_ok=True)
+            if not dummy_file.exists():
+                dummy_file.write_bytes(b"\x00" * 1024)
+            output_path = str(dummy_file)
+
         clip = Clip(
             id=clip_id,
             video_id=video_id,
@@ -144,6 +152,7 @@ def _seed_test_clip(
             transcript_segment=transcript,
             title="C10 Test Clip",
             output_path=output_path,
+            status="completed",
             score=90
         )
         session.add(clip)

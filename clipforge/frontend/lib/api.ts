@@ -483,6 +483,13 @@ export interface DecisionHistoryItem {
   channel_name: string;
   youtube_id: string;
   video_title: string;
+  is_generated_short?: boolean;
+  generated_short_id?: string | null;
+  generated_short_url?: string | null;
+  generated_short_title?: string | null;
+  source_video_title?: string;
+  source_youtube_id?: string;
+  source_youtube_url?: string;
   youtube_url: string;
   thumbnail_url?: string | null;
   status: string;
@@ -491,6 +498,9 @@ export interface DecisionHistoryItem {
   overrides?: Record<string, any> | null;
   job_id?: string | null;
   job_status?: string | null;
+  job_error?: string | null;
+  error_message?: string | null;
+  current_step?: string | null;
   pipeline_started_at?: string | null;
   pipeline_started_at_ist?: string | null;
   completed_at?: string | null;
@@ -509,15 +519,24 @@ export interface PaginatedVideosResponse {
     duration: number | null;
     url: string;
     is_processed: boolean;
+    is_generated_short?: boolean;
+    parent_source_id?: string | null;
+    parent_source_title?: string | null;
+    generated_short_title?: string | null;
     published_at: string | null;
+    view_count?: number | null;
     decision_id: string | null;
     decision_status: string | null;
     decision_deadline: string | null;
     job_id: string | null;
+    job_status?: string | null;
+    job_error?: string | null;
   }>;
   page: number;
   page_size: number;
   has_more: boolean;
+  sort?: string;
+  scan_scope?: number | null;
 }
 
 export const listChannels = () => request<any[]>('/api/channels/');
@@ -543,8 +562,14 @@ export const checkChannelNow = (id: string) =>
 export const getChannelRecentVideos = (id: string) =>
   request<{ channel_name: string; videos: any[] }>(`/api/channels/${id}/videos`);
 
-export const getChannelVideos = (channelId: string, page: number = 1, pageSize: number = 10) =>
-  request<PaginatedVideosResponse>(`/api/channels/${channelId}/videos?page=${page}&page_size=${pageSize}`);
+export const getChannelVideos = (
+  channelId: string, 
+  page: number = 1, 
+  pageSize: number = 8,
+  sort: string = 'latest',
+  scanDepth: number = 50
+) =>
+  request<PaginatedVideosResponse>(`/api/channels/${channelId}/videos?page=${page}&page_size=${pageSize}&sort=${sort}&scan_depth=${scanDepth}`);
 
 export const processChannelVideo = (
   channelId: string,
@@ -589,6 +614,96 @@ export const processChannelVideosBatch = (
       videos,
       overrides: overrides || null,
     }),
+  });
+
+export type HistoricalSelectionMode = 'latest' | 'most_viewed' | 'uploaded_since' | 'new_only';
+
+export interface HistoricalCandidateItem {
+  id: string;
+  title: string;
+  url: string;
+  thumbnail: string | null;
+  duration: number | null;
+  published_at: string | null;
+  view_count: number | null;
+  is_processed: boolean;
+  is_generated_short?: boolean;
+  parent_source_id?: string | null;
+  parent_source_title?: string | null;
+  processing_status: string;
+  publication_status: string;
+  selected_for_queue: boolean;
+  decision_id?: string | null;
+  job_id?: string | null;
+}
+
+export interface HistoricalPreviewResponse {
+  channel_id: string;
+  channel_name: string;
+  mode: HistoricalSelectionMode;
+  requested_count: number;
+  since_date: string | null;
+  total_discovered: number;
+  eligible_found: number;
+  already_processed: number;
+  will_queue: number;
+  destination_channel_name: string;
+  effective_privacy: string;
+  has_view_counts: boolean;
+  candidate_scope?: {
+    scanned_count: number;
+    search_depth_limit: number;
+    scope_type: 'exhaustive' | 'bounded';
+    description: string;
+  };
+  limitations: string[];
+  message?: string;
+  items: HistoricalCandidateItem[];
+}
+
+export interface HistoricalProcessResponse {
+  channel_id: string;
+  channel_name: string;
+  mode: HistoricalSelectionMode;
+  message?: string;
+  total_selected: number;
+  queued_count: number;
+  already_processing_count: number;
+  results: Array<{
+    video_id: string;
+    title: string;
+    status: 'queued' | 'already_processing' | 'failed';
+    job_id?: string;
+    decision_id?: string;
+    error?: string;
+  }>;
+}
+
+export const getHistoricalPreview = (
+  channelId: string,
+  params: {
+    mode: HistoricalSelectionMode;
+    count?: number;
+    since_date?: string | null;
+    max_search_depth?: number;
+  }
+) =>
+  request<HistoricalPreviewResponse>(`/api/channels/${channelId}/historical-preview`, {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+
+export const processHistoricalBatch = (
+  channelId: string,
+  params: {
+    mode: HistoricalSelectionMode;
+    video_ids: string[];
+    overrides?: ChannelProcessingProfile | null;
+  }
+) =>
+  request<HistoricalProcessResponse>(`/api/channels/${channelId}/historical-process`, {
+    method: 'POST',
+    body: JSON.stringify(params),
   });
 
 export const getPendingDecisions = () =>

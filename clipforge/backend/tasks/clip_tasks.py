@@ -1,8 +1,15 @@
+import os
 import logging
 from backend.tasks.celery_app import celery_app
-from backend.models.database import SyncSessionLocal
-from backend.models.db_sync import update_clip_status_sync
+import backend.models.database as _db_mod
+
+def SyncSessionLocal(*args, **kwargs):
+    return _db_mod.SyncSessionLocal(*args, **kwargs)
+from backend.models.db_sync import update_clip_status_sync, update_clip_publish_sync
+from pathlib import Path
+from backend.core.config import settings
 from backend.services.publisher import upload_short, check_external_youtube_state
+from backend.core.task_execution import check_and_claim_execution
 
 logger = logging.getLogger(__name__)
 
@@ -393,13 +400,25 @@ def output_validation_task(self, result: dict):
         if not storage_service.exists(final_storage_key):
             raise FileNotFoundError(f"Output file missing in storage: {final_storage_key}")
             
+        # Query expected clip duration for mode-specific contract validation
+        from backend.models.database import SyncSessionLocal
+        from backend.models.models import Clip
+        expected_dur = None
+        with SyncSessionLocal() as session:
+            c = session.query(Clip).filter_by(id=clip_id).first()
+            if c and c.duration:
+                expected_dur = float(c.duration)
+
         # We need to validate the file locally
         with managed_download_sync(storage_key=final_storage_key) as temp_path:
             validate_video_output(
                 video_path=temp_path,
+                expected_duration=expected_dur,
                 expected_width=1080,
                 expected_height=1920,
-                require_audio=True
+                require_audio=True,
+                max_duration=60.0,
+                duration_tolerance=1.5
             )
             
     except Exception as e:
@@ -415,7 +434,7 @@ def output_validation_task(self, result: dict):
     name="publish_clip",
     **DEFAULT_RETRY_KWARGS,
 )
-def publish_task(self, result: dict):
+def publish_task(self, *args, **kwargs):
     """
     Publishes the clip.
     Uses durable publishing idempotency using job_id + clip_id + publish_target + content_version.
@@ -424,19 +443,43 @@ def publish_task(self, result: dict):
     import json
     from pathlib import Path
     from sqlalchemy.exc import IntegrityError
-    from backend.models.database import SyncSessionLocal
-    from backend.models.models import Clip, PublishRecord
+    from backend.models.models import Clip, PublishRecord, PublishStatus
     from backend.models.db_sync import update_clip_publish_sync
     from backend.services.publisher import upload_short, check_external_youtube_state
     from backend.core.config import settings
     import tempfile
     from backend.models.artifact_sync import retrieve_to_local_sync
     
-    clip_id = result.get("clip_id")
-    job_id = result.get("job_id")
-    final_storage_key = result.get("final_storage_key")
+    pos_args = list(args)
+    if pos_args and hasattr(pos_args[0], "request"):
+        self = pos_args.pop(0)
 
-    if result.get("status") == "cancelled":
+    result = kwargs.get("result") or (pos_args[0] if pos_args else kwargs)
+    
+    if isinstance(result, str):
+        clip_id = result
+        job_id = None
+        final_storage_key = None
+        status = None
+    elif isinstance(result, dict):
+        clip_id = result.get("clip_id")
+        job_id = result.get("job_id")
+        final_storage_key = result.get("final_storage_key")
+        status = result.get("status")
+    else:
+        clip_id = None
+        job_id = None
+        final_storage_key = None
+        status = None
+
+    while isinstance(clip_id, dict):
+        clip_id = clip_id.get("clip_id")
+
+    if not clip_id or not isinstance(clip_id, str):
+        logger.error(f"[publish_task] Invalid clip_id received from upstream: {type(clip_id)} ({clip_id})")
+        return {"clip_id": str(clip_id) if clip_id else None, "status": "failed", "error": f"Invalid clip_id: expected string UUID, got {type(clip_id).__name__}"}
+
+    if status == "cancelled":
         logger.info(f"Skipping publish_task for clip {clip_id}: upstream step was cancelled.")
         return result
 
@@ -455,16 +498,18 @@ def publish_task(self, result: dict):
     content_version = "v1"
     idemp_key = f"{job_id}_{clip_id}_youtube_{content_version}"
     
-    from backend.core.task_execution import check_and_claim_execution
     from celery.exceptions import Ignore
     try:
+        worker_id_val = getattr(self.request, "hostname", "unknown")
+        if not isinstance(worker_id_val, str):
+            worker_id_val = "unknown"
         check_and_claim_execution(
-            task_id=self.request.id,
+            task_id=str(getattr(self.request, "id", "unknown")),
             job_id=job_id,
             clip_id=clip_id,
             operation="publish",
             idempotency_key=f"task_{idemp_key}",
-            worker_id=self.request.hostname or "unknown"
+            worker_id=worker_id_val
         )
     except Ignore:
         logger.info(f"Publish task {self.request.id} for {clip_id} ignored due to idempotency.")
@@ -510,28 +555,37 @@ def publish_task(self, result: dict):
                         targets = [new_target]
 
             if not targets:
-                is_test_mode = os.environ.get("PUBLISH_MODE") == "test" or getattr(settings, "PUBLISH_MODE", "prod") == "test"
-                if is_test_mode:
-                    logger.info(f"[Publish] In TEST mode with no targets configured for {clip_id}. Performing mock upload.")
-                    yt_res = upload_short(
-                        video_path=Path("/dev/null"),
-                        title=title,
-                        description=description,
-                        tags=tags,
-                        idempotency_key=idemp_key
-                    )
-                    yt_id = yt_res.get("id", f"mock_{clip_id[:8]}") if isinstance(yt_res, dict) else str(yt_res)
-                    update_clip_publish_sync(clip_id, "published", yt_id)
-                    update_clip_status_sync(clip_id, "completed")
-                    result["status"] = "published"
-                    result["youtube_id"] = yt_id
-                    return result
-                else:
-                    logger.info(f"[Publish] No destination targets configured for clip {clip_id}. Skipping upload.")
-                    update_clip_publish_sync(clip_id, "draft", None)
-                    update_clip_status_sync(clip_id, "completed")
-                    result["status"] = "skipped_no_destinations"
-                    return result
+                logger.info(f"[Publish] No destination targets configured for clip {clip_id}. Skipping upload.")
+                update_clip_publish_sync(clip_id, "draft", None)
+                update_clip_status_sync(clip_id, "completed")
+                result["status"] = "skipped_no_destinations"
+                return result
+
+            # Check if auto_publish is enabled for this pipeline job/source channel
+            is_auto_publish = False
+            if job_id:
+                job_rec = session.query(Job).filter_by(id=job_id).first()
+                if job_rec:
+                    if job_rec.config:
+                        try:
+                            cfg = json.loads(job_rec.config) if isinstance(job_rec.config, str) else job_rec.config
+                            if isinstance(cfg, dict):
+                                is_auto_publish = bool(cfg.get("auto_publish", False))
+                        except Exception:
+                            pass
+                    if not is_auto_publish and job_rec.channel_id:
+                        src_ch = session.query(Channel).filter_by(id=job_rec.channel_id).first()
+                        if src_ch and src_ch.auto_publish:
+                            is_auto_publish = True
+
+            # If auto-publish is disabled for this job/channel, preserve clip in draft status
+            if not is_auto_publish:
+                logger.info(f"[Publish] auto_publish is OFF for job {job_id} / clip {clip_id}. Leaving clip in draft for manual publishing.")
+                update_clip_publish_sync(clip_id, "draft", None)
+                update_clip_status_sync(clip_id, "completed")
+                result["status"] = "draft"
+                result["reason"] = "auto_publish_disabled"
+                return result
 
             target_ids = [t.id for t in targets]
 
@@ -600,32 +654,29 @@ def publish_task(self, result: dict):
                                 continue
 
                 dest_channel = session.query(Channel).filter_by(id=target.destination_id).first()
-                if not dest_channel or not dest_channel.is_active:
+                if not dest_channel or not dest_channel.is_active or not dest_channel.is_destination:
                     target.status = "failed"
-                    target.error_message = f"Destination channel {target.destination_id} not found or inactive"
+                    target.error_message = f"Destination channel {target.destination_id} not found, inactive, or not registered as destination"
                     session.commit()
                     continue
 
-                auto_publish = dest_channel.auto_publish
+                from backend.services.publisher import check_channel_authorization
+                if not check_channel_authorization(dest_channel.youtube_channel_id):
+                    target.status = "failed"
+                    target.error_message = f"Destination channel {dest_channel.youtube_channel_id} lacks valid OAuth credentials"
+                    session.commit()
+                    continue
+
                 dest_yt_channel_id = dest_channel.youtube_channel_id
-                target_privacy = target.privacy or "public"
+                target_privacy = "private"
                 target_kids = target.made_for_kids
                 idemp_key = f"{job_id}_{clip_id}_{target.destination_id}_v1"
-
-            if not auto_publish:
-                logger.info(f"[Publish] auto_publish is OFF for destination {dest_yt_channel_id}, marking target completed.")
-                with SyncSessionLocal() as session:
-                    tg = session.query(PublishTarget).filter_by(id=target_id).first()
-                    if tg:
-                        tg.status = "completed"
-                        session.commit()
-                continue
 
             # Execute upload OUTSIDE database transaction
             logger.info(f"[Publish] Uploading clip {clip_id} to destination {dest_yt_channel_id}...")
             with managed_download_sync(storage_key=final_storage_key) as temp_path:
                 try:
-                    yt_id = upload_short(
+                    yt_res = upload_short(
                         video_path=temp_path,
                         title=title,
                         description=description,
@@ -635,12 +686,46 @@ def publish_task(self, result: dict):
                         channel_id=dest_yt_channel_id,
                         idempotency_key=idemp_key
                     )
+                    yt_id = yt_res.get("id") if isinstance(yt_res, dict) else str(yt_res)
+                    confirmed_privacy = yt_res.get("privacy", "unconfirmed") if isinstance(yt_res, dict) else "unconfirmed"
+                    remediation = yt_res.get("remediation") if isinstance(yt_res, dict) else None
+                    is_confirmed_private = yt_res.get("privacy_confirmed") if (isinstance(yt_res, dict) and "privacy_confirmed" in yt_res) else (confirmed_privacy == "private" and not remediation)
+
+                    if remediation == "auto_remediated_to_private":
+                        err_msg = (
+                            f"Operational Alert: Video {yt_id} returned 'public' upon upload; "
+                            f"auto-remediated to 'private' via safe update and verified via read-back. Preserved for review."
+                        )
+                    elif remediation and any(k in remediation for k in ("exception", "failed", "still_public", "readback", "incomplete", "withheld")):
+                        err_msg = (
+                            f"CRITICAL PRIVACY ALERT: Video {yt_id} returned 'public' and remediation could not be confirmed ({remediation}). "
+                            f"VIDEO MAY BE PUBLIC ON YOUTUBE! Immediate operator review required."
+                        )
+                    elif not confirmed_privacy or confirmed_privacy == "unconfirmed":
+                        err_msg = f"Remote status incomplete: YouTube response for video {yt_id} omitted privacyStatus. Manual review required."
+                    else:
+                        err_msg = f"Remote privacy mismatch: requested 'private' but YouTube returned '{confirmed_privacy}' for video {yt_id}. Manual review required."
+
                     with SyncSessionLocal() as session:
                         tg = session.query(PublishTarget).filter_by(id=target_id).first()
                         if tg:
-                            tg.status = "completed"
+                            tg.status = "completed" if is_confirmed_private else "manual_review"
                             tg.youtube_video_id = yt_id
+                            tg.privacy = confirmed_privacy
                             tg.published_at = datetime.now(timezone.utc)
+                            if not is_confirmed_private:
+                                tg.error_message = err_msg
+                            session.commit()
+                        cl = session.query(Clip).filter_by(id=clip_id).first()
+                        if cl:
+                            cl.youtube_short_id = yt_id
+                            cl.privacy = confirmed_privacy
+                            if is_confirmed_private:
+                                cl.publish_status = PublishStatus.PUBLISHED.value
+                            else:
+                                cl.publish_status = PublishStatus.MANUAL_REVIEW.value
+                                cl.publish_stage = "manual_review"
+                                cl.publish_error = err_msg
                             session.commit()
                     last_yt_id = yt_id
                 except Exception as exc:
@@ -1062,7 +1147,7 @@ class PublishCancelledException(Exception):
 
 @celery_app.task(
     bind=True,
-    name="publish_clip",
+    name="publish_clip_task",
     max_retries=3,
     default_retry_delay=30,
 )
@@ -1080,7 +1165,6 @@ def publish_clip_task(self, *args, **kwargs):
     import json
     from pathlib import Path
     from datetime import datetime, timezone
-    from backend.models.database import SyncSessionLocal
     from backend.models.models import Clip, PublishStatus, PublishRecord
 
     # Support both direct/mock invocation publish_clip_task(mock_task, clip_id=...)
@@ -1090,9 +1174,21 @@ def publish_clip_task(self, *args, **kwargs):
     if pos_args and hasattr(pos_args[0], "request"):
         task_context = pos_args.pop(0)
 
-    clip_id = kwargs.get("clip_id") or (pos_args[0] if len(pos_args) > 0 else None)
-    channel_id = kwargs.get("channel_id") or (pos_args[1] if len(pos_args) > 1 else None)
-    privacy = kwargs.get("privacy", "public")
+    raw_clip_id = kwargs.get("clip_id") or (pos_args[0] if len(pos_args) > 0 else None)
+    if isinstance(raw_clip_id, dict):
+        clip_id = raw_clip_id.get("clip_id")
+        channel_id = kwargs.get("channel_id") or raw_clip_id.get("channel_id") or raw_clip_id.get("publish_destination_id") or (pos_args[1] if len(pos_args) > 1 else None)
+    else:
+        clip_id = raw_clip_id
+        channel_id = kwargs.get("channel_id") or (pos_args[1] if len(pos_args) > 1 else None)
+    privacy = kwargs.get("privacy", "private")
+
+    while isinstance(clip_id, dict):
+        clip_id = clip_id.get("clip_id")
+
+    if not clip_id or not isinstance(clip_id, str):
+        logger.error(f"[PublishTask] Invalid clip_id received: {type(clip_id)} ({clip_id})")
+        return {"clip_id": str(clip_id) if clip_id else None, "status": "failed", "error": f"Invalid clip_id: expected string UUID, got {type(clip_id).__name__}"}
 
     logger.info(f"[PublishTask] Starting publication task for clip {clip_id}")
 
@@ -1135,11 +1231,43 @@ def publish_clip_task(self, *args, **kwargs):
             session.commit()
             return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
 
-        # 1e. Stable logical idempotency key (independent of attempt count)
+        # 1e. Destination presence, role, activity, and OAuth authorization validation
+        dest_ref = channel_id or clip.publish_destination_id
+        if not dest_ref:
+            clip.publish_status = PublishStatus.FAILED.value
+            clip.publish_stage = "failed"
+            clip.publish_error = "Cannot publish clip: No destination channel specified."
+            session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
+
+        from backend.models.models import Channel
+        dest_channel = session.query(Channel).filter(
+            (Channel.id == dest_ref) | (Channel.youtube_channel_id == dest_ref)
+        ).first()
+        if not dest_channel or not dest_channel.is_active or not dest_channel.is_destination:
+            clip.publish_status = PublishStatus.FAILED.value
+            clip.publish_stage = "failed"
+            clip.publish_error = f"Cannot publish clip: Destination {dest_ref} not found, inactive, or not registered as destination."
+            session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
+
+        from backend.services.publisher import check_channel_authorization
+        if not check_channel_authorization(dest_channel.youtube_channel_id):
+            clip.publish_status = PublishStatus.FAILED.value
+            clip.publish_stage = "failed"
+            clip.publish_error = f"Cannot publish clip: Destination {dest_channel.youtube_channel_id} lacks valid OAuth credentials."
+            session.commit()
+            return {"clip_id": clip_id, "status": "failed", "error": clip.publish_error}
+
+        channel_id = dest_channel.youtube_channel_id
+        if clip.publish_destination_id != dest_channel.id:
+            clip.publish_destination_id = dest_channel.id
+
+        # 1f. Stable logical idempotency key (independent of attempt count)
         if clip.publish_idempotency_key:
             idempotency_key = clip.publish_idempotency_key
         else:
-            idempotency_key = f"pub_{clip.id}_{channel_id or 'default'}"
+            idempotency_key = f"pub_{clip.id}_{channel_id}"
             clip.publish_idempotency_key = idempotency_key
 
         # 1f. Attempt number increments independently
@@ -1188,20 +1316,45 @@ def publish_clip_task(self, *args, **kwargs):
         return {"clip_id": clip_id, "status": "manual_review", "error": "Remote reconciliation inconclusive"}
 
     elif remote_status and isinstance(remote_status, str):
+        # Truthfully determine remote privacy to prevent treating local records as proof of remote state
+        remote_privacy = None
+        is_test_mode = os.environ.get("PUBLISH_MODE") == "test" or getattr(settings, "PUBLISH_MODE", "prod") == "test"
+        if not is_test_mode:
+            try:
+                from backend.services.publisher import get_youtube_client
+                yt = get_youtube_client(channel_id=channel_id)
+                chk = yt.videos().list(part="status", id=remote_status).execute()
+                if chk.get("items"):
+                    remote_privacy = chk["items"][0].get("status", {}).get("privacyStatus")
+            except Exception as e:
+                logger.warning(f"[PublishTask] Could not fetch remote privacy for {remote_status}: {e}")
+        else:
+            remote_privacy = "private"
+
         with SyncSessionLocal() as session:
             c = session.query(Clip).filter_by(id=clip_id).first()
             if c:
                 c.youtube_short_id = remote_status
-                c.publish_status = PublishStatus.PUBLISHED.value
-                c.publish_stage = "published"
-                c.publish_progress = 100
-                c.published_at = datetime.now(timezone.utc)
-                c.publish_completed_at = datetime.now(timezone.utc)
-                c.publish_error = None
+                c.privacy = remote_privacy if remote_privacy else "unconfirmed"
+                if remote_privacy == "private":
+                    c.publish_status = PublishStatus.PUBLISHED.value
+                    c.publish_stage = "published"
+                    c.publish_progress = 100
+                    c.published_at = datetime.now(timezone.utc)
+                    c.publish_completed_at = datetime.now(timezone.utc)
+                    c.publish_error = None
+                else:
+                    c.publish_status = PublishStatus.MANUAL_REVIEW.value
+                    c.publish_stage = "manual_review"
+                    if not remote_privacy:
+                        c.publish_error = f"Reconciliation could not confirm remote privacy status for video {remote_status}. Manual review required."
+                    else:
+                        c.publish_error = f"Reconciliation detected remote privacy '{remote_privacy}' (differs from private-by-default policy) for existing video {remote_status}. External visibility preserved; flagged for operator review."
+
             pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
             if pr:
                 pr.external_id = remote_status
-                pr.status = "completed"
+                pr.status = "completed" if remote_privacy == "private" else "manual_review"
 
             # Phase 5 auto-optimizer tracking queue entry
             from backend.models.models import VideoTrackingQueue
@@ -1221,7 +1374,8 @@ def publish_clip_task(self, *args, **kwargs):
                 ))
 
             session.commit()
-        return {"clip_id": clip_id, "status": "published", "youtube_id": remote_status}
+        ret_status = "published" if remote_privacy == "private" else "manual_review"
+        return {"clip_id": clip_id, "status": ret_status, "youtube_id": remote_status, "privacy": remote_privacy or "unconfirmed"}
 
     # Step 3: Cooperative cancellation check before starting upload
     with SyncSessionLocal() as session:
@@ -1262,10 +1416,10 @@ def publish_clip_task(self, *args, **kwargs):
             desc = c.description or c.transcript_segment or ""
             thumb_path = Path(c.thumbnail_path) if c.thumbnail_path and Path(c.thumbnail_path).exists() else None
             tags = json.loads(c.tags) if c.tags and c.tags.startswith("[") else ([t.strip() for t in c.tags.split(",") if t.strip()] if c.tags else [])
-            priv = privacy or c.privacy or "public"
-            kids = c.made_for_kids or False
+            priv = "private"
+            kids = c.made_for_kids if isinstance(c.made_for_kids, bool) else None
             cat = c.category or "22"
-            lic = c.license or "youtube"
+            lic = c.license if c.license in ("youtube", "creativeCommon") else None
 
         upload_res = upload_short(
             video_path=video_path,
@@ -1284,8 +1438,11 @@ def publish_clip_task(self, *args, **kwargs):
         )
 
         remote_video_id = upload_res["id"]
+        confirmed_privacy = upload_res.get("privacy", "unconfirmed")
+        is_confirmed_private = (confirmed_privacy == "private")
 
         # Step 5: Finalize and Persist Remote Video ID Immediately
+        err_detail = None
         with SyncSessionLocal() as session:
             c = session.query(Clip).filter_by(id=clip_id).first()
             if c:
@@ -1295,17 +1452,43 @@ def publish_clip_task(self, *args, **kwargs):
                 session.commit()
 
                 c.youtube_short_id = remote_video_id
+                c.privacy = confirmed_privacy
                 c.published_at = datetime.now(timezone.utc)
                 c.publish_completed_at = datetime.now(timezone.utc)
-                c.publish_status = PublishStatus.PUBLISHED.value
-                c.publish_stage = "published"
-                c.publish_progress = 100
-                c.publish_error = None
+
+                remediation = upload_res.get("remediation") if isinstance(upload_res, dict) else None
+                is_confirmed_private = upload_res.get("privacy_confirmed") if (isinstance(upload_res, dict) and "privacy_confirmed" in upload_res) else (confirmed_privacy == "private" and not remediation)
+
+                if is_confirmed_private:
+                    c.publish_status = PublishStatus.PUBLISHED.value
+                    c.publish_stage = "published"
+                    c.publish_progress = 100
+                    c.publish_error = None
+                else:
+                    c.publish_status = PublishStatus.MANUAL_REVIEW.value
+                    c.publish_stage = "manual_review"
+                    c.publish_progress = 100
+                    if remediation == "auto_remediated_to_private":
+                        err_detail = (
+                            f"Operational Alert: Newly created video {remote_video_id} returned 'public' upon upload; "
+                            f"auto-remediated to 'private' via safe update and verified via read-back. Preserved for operational review."
+                        )
+                    elif remediation and any(k in remediation for k in ("exception", "failed", "still_public", "readback", "incomplete", "withheld")):
+                        err_detail = (
+                            f"CRITICAL PRIVACY ALERT: Newly created video {remote_video_id} returned 'public' and "
+                            f"emergency remediation could not be confirmed ({remediation}). VIDEO MAY BE PUBLIC ON YOUTUBE! "
+                            f"Immediate manual operator action required."
+                        )
+                    elif not confirmed_privacy or confirmed_privacy == "unconfirmed":
+                        err_detail = f"Remote status incomplete: YouTube response for video {remote_video_id} omitted privacyStatus. Manual review required."
+                    else:
+                        err_detail = f"Remote privacy mismatch: requested 'private' but YouTube returned '{confirmed_privacy}' for video {remote_video_id}. Manual review required."
+                    c.publish_error = err_detail
 
             pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
             if pr:
                 pr.external_id = remote_video_id
-                pr.status = "completed"
+                pr.status = "completed" if is_confirmed_private else "manual_review"
 
             # Phase 5 auto-optimizer tracking queue entry
             from backend.models.models import VideoTrackingQueue
@@ -1326,11 +1509,14 @@ def publish_clip_task(self, *args, **kwargs):
 
             session.commit()
 
+        status_result = "published" if is_confirmed_private else "manual_review"
         return {
             "clip_id": clip_id,
-            "status": "published",
+            "status": status_result,
             "youtube_id": remote_video_id,
-            "url": upload_res.get("url")
+            "privacy": confirmed_privacy,
+            "url": upload_res.get("url"),
+            "error": err_detail
         }
 
     except PublishCancelledException:
@@ -1404,7 +1590,7 @@ def recover_stranded_publish_jobs_task(stale_threshold_seconds: int = 120):
             logger.info(f"[PublishRecovery] Recovering stranded publish job for clip {clip.id}")
             task = publish_clip_task.apply_async(
                 args=[clip.id],
-                kwargs={"channel_id": clip.publish_destination_id, "privacy": clip.privacy or "public"}
+                kwargs={"channel_id": clip.publish_destination_id, "privacy": "private"}
             )
             clip.publish_task_id = task.id
             clip.publish_started_at = datetime.now(timezone.utc)

@@ -1,5 +1,6 @@
 import json
 from typing import List, Optional
+from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -135,6 +136,23 @@ async def trigger_dubbing(clip_id: str, request: DubbingRequest, db: AsyncSessio
 
     if request.is_voice_clone and not request.authorization_granted:
         raise HTTPException(status_code=403, detail="Voice clone requested but authorization not granted")
+
+    # PREREQ-009: Preflight check clip completion and rendered base file presence
+    if clip.status != "completed" or not clip.output_path:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Clip {clip.id} is not render-complete (status: '{clip.status}'). Dubbing requires a completed base clip."
+        )
+
+    out_p = Path(clip.output_path)
+    if not out_p.is_absolute():
+        from backend.core.config import settings
+        out_p = settings.OUTPUT_DIR / clip.output_path
+    if not out_p.exists() or out_p.stat().st_size == 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Rendered base video file for clip {clip.id} does not exist or is empty on disk: {clip.output_path}."
+        )
 
     # Resolve job_id if not explicitly provided
     if not request.job_id:

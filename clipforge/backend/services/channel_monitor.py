@@ -32,11 +32,22 @@ async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> li
         if not yt_id:
             continue
 
+        # Guard: Check if video is a ClipForge-generated Short (prevent self-ingestion)
+        from backend.services.provenance import check_is_clipforge_short
+        is_short, cf_clip, parent_v = await check_is_clipforge_short(db, yt_id)
+        if is_short:
+            parent_title = parent_v.title if parent_v else "Unknown Source"
+            logger.info(
+                f"[Monitor] Skipping ClipForge-generated Short {yt_id} on channel {channel.channel_name} "
+                f"(origin: '{parent_title}') to prevent self-ingestion."
+            )
+            continue
+
         # Check if already processed in Video table
         existing_video = await db.execute(
-            select(Video.id).where(Video.youtube_id == yt_id)
+            select(Video.id).where(Video.youtube_id == yt_id).limit(1)
         )
-        if existing_video.scalar_one_or_none():
+        if existing_video.scalars().first():
             continue
 
         # Check if decision record already exists for this channel + youtube video
@@ -44,9 +55,9 @@ async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> li
             select(VideoDecision.id).where(
                 VideoDecision.channel_id == channel.id,
                 VideoDecision.youtube_id == yt_id
-            )
+            ).limit(1)
         )
-        if existing_decision.scalar_one_or_none():
+        if existing_decision.scalars().first():
             continue
 
         title = vid.get("title") or "Untitled"
@@ -90,11 +101,14 @@ async def run_channel_monitor(db: AsyncSession):
     from backend.tasks.orchestration import resolve_video_decision_countdown_task
 
     result = await db.execute(
-        select(Channel).where(Channel.is_active == True)
+        select(Channel).where(
+            Channel.is_active == True,
+            (Channel.is_destination == False) | (Channel.is_destination == None)
+        )
     )
     channels = result.scalars().all()
 
-    logger.info(f"[Monitor] Checking {len(channels)} active channels...")
+    logger.info(f"[Monitor] Checking {len(channels)} active source channels (destinations excluded)...")
 
     for channel in channels:
         new_vids = await check_channel_for_new_videos(channel, db)

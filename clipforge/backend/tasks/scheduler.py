@@ -74,6 +74,7 @@ async def run_auto_publisher():
             clip_desc = clip.description or ""
             clip_output_path = str(clip.output_path)
             clip_thumb_path = str(clip.thumbnail_path) if clip.thumbnail_path else None
+            clip_privacy = "private"
             
             # Resolve channel for credential routing
             from backend.services.publisher import async_resolve_publish_destination
@@ -98,7 +99,7 @@ async def run_auto_publisher():
                             title=clip_title,
                             description=clip_desc,
                             thumbnail_path=Path(th_path),
-                            privacy="public",
+                            privacy=clip_privacy,
                             channel_id=youtube_channel_id,
                         )
                 else:
@@ -107,7 +108,7 @@ async def run_auto_publisher():
                         title=clip_title,
                         description=clip_desc,
                         thumbnail_path=None,
-                        privacy="public",
+                        privacy=clip_privacy,
                         channel_id=youtube_channel_id,
                     )
 
@@ -119,6 +120,7 @@ async def run_auto_publisher():
                 result = await db.execute(select(Clip).where(Clip.id == clip_id))
                 c = result.scalar_one()
                 c.publish_status = "failed"
+                c.error_message = f"Publish failed: {exc}"
                 await db.commit()
             return
             
@@ -127,11 +129,30 @@ async def run_auto_publisher():
             result = await db.execute(select(Clip).where(Clip.id == clip_id).with_for_update())
             c = result.scalar_one()
             
-            c.publish_status = "published"
+            confirmed_privacy = publish_result.get("privacy", "unconfirmed")
             c.youtube_short_id = publish_result["id"]
+            c.privacy = confirmed_privacy
             c.published_at = datetime.utcnow()
-            
-            logger.info(f"[AutoPublisher] ✅ Upload successful! YT ID: {publish_result['id']}")
+            remediation = publish_result.get("remediation")
+            is_confirmed_private = publish_result.get("privacy_confirmed") if "privacy_confirmed" in publish_result else (confirmed_privacy == "private" and not remediation)
+            if is_confirmed_private:
+                c.publish_status = "published"
+                logger.info(f"[AutoPublisher] ✅ Upload successful! YT ID: {publish_result['id']}")
+            else:
+                c.publish_status = "manual_review"
+                if remediation == "auto_remediated_to_private":
+                    c.publish_error = (
+                        f"Operational Alert: Video {publish_result['id']} returned 'public' upon upload; "
+                        f"auto-remediated to 'private' via safe update and verified via read-back. Preserved for review."
+                    )
+                elif remediation and any(k in remediation for k in ("exception", "failed", "still_public", "readback", "incomplete", "withheld")):
+                    c.publish_error = (
+                        f"CRITICAL PRIVACY ALERT: Video {publish_result['id']} returned 'public' and remediation could not be confirmed ({remediation}). "
+                        f"VIDEO MAY BE PUBLIC ON YOUTUBE! Immediate operator review required."
+                    )
+                else:
+                    c.publish_error = f"Remote privacy mismatch or unconfirmed: '{confirmed_privacy}'"
+                logger.warning(f"[AutoPublisher] ⚠️ Upload completed but required review: {c.publish_error}")
             
             exp_result = await db.execute(
                 select(ABExperiment)

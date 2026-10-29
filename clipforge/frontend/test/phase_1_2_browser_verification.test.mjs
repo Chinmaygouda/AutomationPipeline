@@ -9,16 +9,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ARTIFACT_DIR = path.resolve(__dirname, '../../audit_artifacts/phase_1_2_verification');
 
-const AUTOMATION_URL = 'http://localhost:3000/automation';
-const DASHBOARD_URL = 'http://localhost:3000/';
+const AUTOMATION_URL = process.env.AUTOMATION_URL || 'http://localhost:3000/automation';
+const DASHBOARD_URL = process.env.DASHBOARD_URL || 'http://localhost:3000/';
+const API_BASE = process.env.API_BASE || 'http://localhost:8000';
 
 test('Phase 1.2 Real Browser End-to-End Verification: Start Processing -> Celery -> Dashboard -> History', async (t) => {
+  if (process.env.RUN_LIVE_E2E !== 'true') {
+    t.skip('Skipped: RUN_LIVE_E2E=true environment flag is required to run live backend E2E tests against operational environment');
+    return;
+  }
+
   if (!fs.existsSync(ARTIFACT_DIR)) {
     fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   }
 
   // 1. Seed fresh test channel and decision via backend API / direct seed
-  const setupResp = await fetch('http://localhost:8000/api/channels/ch_phase12_e2e/process-video', {
+  const setupResp = await fetch(`${API_BASE}/api/channels/ch_phase12_e2e/process-video`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -86,7 +92,7 @@ test('Phase 1.2 Real Browser End-to-End Verification: Start Processing -> Celery
       let completed = false;
 
       while (Date.now() - startMs < maxWaitMs) {
-        const resp = await fetch(`http://localhost:8000/api/jobs/${testJobId}`);
+        const resp = await fetch(`${API_BASE}/api/jobs/${testJobId}`);
         if (resp.ok) {
           const job = await resp.json();
           if (job.status === 'completed' || job.status === 'completed_with_failures') {

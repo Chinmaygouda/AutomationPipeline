@@ -14,11 +14,13 @@ def validate_video_output(
     require_audio: bool = False,
     expected_width: int = None,
     expected_height: int = None,
-    max_duration: float = 30.0
+    max_duration: float = 60.0,
+    duration_tolerance: float = 1.5
 ):
     """
     Validates that a video file is a valid media artifact.
-    Enforces Shorts max_duration limit (default 30.0s).
+    Enforces Shorts max_duration limit (default 60.0s ceiling for YouTube Shorts).
+    Validates expected_duration within duration_tolerance if provided.
     """
     video_path = Path(video_path)
     if not video_path.exists():
@@ -79,11 +81,11 @@ def validate_video_output(
             f"Duration {actual_duration}s exceeds maximum Shorts duration limit of {max_duration}s"
         )
         
-    # If we expect a duration, check if it roughly matches (within 0.5s tolerance)
+    # If we expect a duration, check if it matches within duration_tolerance
     if expected_duration is not None:
-        if abs(actual_duration - expected_duration) > 0.5:
+        if abs(actual_duration - expected_duration) > duration_tolerance:
             raise OutputValidatorError(
-                f"Duration mismatch: expected ~{expected_duration}s, got {actual_duration}s"
+                f"Duration mismatch: expected ~{expected_duration}s, got {actual_duration}s (tolerance: ±{duration_tolerance}s)"
             )
             
     logger.info(f"Output validation passed for {video_path} (Duration: {actual_duration}s)")

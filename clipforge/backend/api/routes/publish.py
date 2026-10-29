@@ -17,7 +17,7 @@ class PublishRequest(BaseModel):
     clip_id: str
     title: str | None = None
     description: str | None = None
-    privacy: str = "public"
+    privacy: str = "private"
     scheduled_at: str | None = None
     made_for_kids: bool = False
     age_restricted: bool = False
@@ -565,22 +565,44 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
     clip.age_restricted = body.age_restricted
     clip.tags = body.tags
     clip.category = body.category
-    # Validate destination_channel_id if provided
-    if body.destination_channel_id:
-        from backend.models.models import Channel
-        dest_res = await db.execute(
-            select(Channel).where(Channel.id == body.destination_channel_id, Channel.is_destination == True)
+    # Determine and strictly validate effective destination channel
+    effective_dest_id = body.destination_channel_id or clip.publish_destination_id
+    if not effective_dest_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Publish destination channel is required. Please select an authorized destination."
         )
-        if not dest_res.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Invalid destination channel: not found or not an authorized destination")
-        clip.publish_destination_id = body.destination_channel_id
+
+    from backend.models.models import Channel
+    dest_res = await db.execute(
+        select(Channel).where(
+            (Channel.id == effective_dest_id) | (Channel.youtube_channel_id == effective_dest_id),
+            Channel.is_destination == True,
+            Channel.is_active == True,
+        )
+    )
+    dest_ch = dest_res.scalar_one_or_none()
+    if not dest_ch:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid destination channel: not found, inactive, or not an authorized destination."
+        )
+
+    from backend.services.publisher import check_channel_authorization
+    if not check_channel_authorization(dest_ch.youtube_channel_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Destination channel is not authorized or OAuth credentials are invalid."
+        )
+
+    clip.publish_destination_id = dest_ch.id
     if body.title:
         clip.title = body.title
     if body.description:
         clip.description = body.description
 
     # Assign stable logical idempotency key
-    idempotency_key = clip.publish_idempotency_key or f"pub_{clip.id}_{body.destination_channel_id or 'default'}"
+    idempotency_key = clip.publish_idempotency_key or f"pub_{clip.id}_{dest_ch.id}"
     clip.publish_idempotency_key = idempotency_key
     clip.publish_status = PublishStatus.QUEUED.value
     clip.publish_stage = "queued"
@@ -598,7 +620,7 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
         task = publish_clip_task.apply_async(
             args=[clip.id],
             kwargs={
-                "channel_id": body.destination_channel_id,
+                "channel_id": dest_ch.id,
                 "privacy": body.privacy,
             }
         )
@@ -682,7 +704,7 @@ async def retry_publish_clip(clip_id: str, body: RetryPublishRequest = None, db:
             args=[clip.id],
             kwargs={
                 "channel_id": clip.publish_destination_id,
-                "privacy": clip.privacy or "public"
+                "privacy": "private"
             }
         )
         clip.publish_task_id = task.id
@@ -754,10 +776,84 @@ async def schedule_publish(body: PublishRequest, db: AsyncSession = Depends(get_
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    scheduled_time = datetime.fromisoformat(body.scheduled_at) if body.scheduled_at else None
+    # Determine and strictly validate effective destination channel
+    effective_dest_id = body.destination_channel_id or clip.publish_destination_id
+    if not effective_dest_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Publish destination channel is required. Please select an authorized destination."
+        )
+
+    from backend.models.models import Channel
+    dest_res = await db.execute(
+        select(Channel).where(
+            (Channel.id == effective_dest_id) | (Channel.youtube_channel_id == effective_dest_id),
+            Channel.is_destination == True,
+            Channel.is_active == True,
+        )
+    )
+    dest_ch = dest_res.scalar_one_or_none()
+    if not dest_ch:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid destination channel: not found, inactive, or not an authorized destination."
+        )
+
+    from backend.services.publisher import check_channel_authorization
+    if not check_channel_authorization(dest_ch.youtube_channel_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Destination channel is not authorized or OAuth credentials are invalid."
+        )
+
+    # Validate non-null, valid, future scheduled_at (PREREQ-005)
+    if not body.scheduled_at or not str(body.scheduled_at).strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="scheduled_at is required for scheduling a clip."
+        )
+
+    try:
+        scheduled_time = datetime.fromisoformat(body.scheduled_at.strip())
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid scheduled_at ISO-8601 datetime format: '{body.scheduled_at}'."
+        )
+
+    # Normalize timezone to UTC
+    if scheduled_time.tzinfo is None:
+        scheduled_time = scheduled_time.replace(tzinfo=timezone.utc)
+    else:
+        scheduled_time = scheduled_time.astimezone(timezone.utc)
+
+    now_utc = datetime.now(timezone.utc)
+    if scheduled_time <= now_utc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"scheduled_at must be in the future (requested: {scheduled_time.isoformat()}, current UTC: {now_utc.isoformat()})."
+        )
+
+    # Verify rendered output artifact exists before queueing (PREREQ-005)
+    if clip.status != "completed" or not clip.output_path:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Clip {clip.id} rendering is not complete (status: '{clip.status}'). Only completed clips with rendered output can be scheduled."
+        )
+
+    out_p = Path(clip.output_path)
+    if not out_p.is_absolute():
+        from backend.core.config import settings
+        out_p = settings.OUTPUT_DIR / clip.output_path
+    if not out_p.exists() or out_p.stat().st_size == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Rendered video artifact does not exist or is empty on disk: {clip.output_path}."
+        )
+
     clip.publish_status = "queued"
     clip.scheduled_at = scheduled_time
-    clip.publish_destination_id = body.destination_channel_id
+    clip.publish_destination_id = dest_ch.id
     clip.privacy = body.privacy
     clip.made_for_kids = body.made_for_kids
     clip.age_restricted = body.age_restricted

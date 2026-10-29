@@ -75,7 +75,19 @@ def generate_dubbing_variant_task(self, request_dict: dict):
             clip = session.query(Clip).filter(Clip.id == request.clip_id).first()
             if not clip:
                 raise ValueError(f"Clip {request.clip_id} not found")
-                
+
+            # PREREQ-009: Preflight check clip completion and rendered base file presence before TTS
+            if clip.status != "completed" or not clip.output_path:
+                raise ValueError(f"Clip {request.clip_id} is not render-complete (status: '{clip.status}'). Cannot dub incomplete clip.")
+
+            from pathlib import Path
+            from backend.core.config import settings
+            out_p = Path(clip.output_path)
+            if not out_p.is_absolute():
+                out_p = settings.OUTPUT_DIR / clip.output_path
+            if not out_p.exists() or out_p.stat().st_size == 0:
+                raise ValueError(f"Rendered base video file for clip {request.clip_id} does not exist or is empty on disk: {clip.output_path}.")
+
             # Use Clip.transcript_segment as canonical transcript, with fallback
             transcript = (clip.transcript_segment or "").strip() or clip.title or "Video clip without speech"
                 

@@ -16,6 +16,23 @@ _last_fetch_time: float = 0.0
 CACHE_TTL = 3600  # 1 hour
 
 
+def is_ai_provider_configured() -> bool:
+    """Check if at least one cloud AI provider is configured with non-empty credentials."""
+    has_openrouter = bool(settings.OPENROUTER_API_KEY and settings.OPENROUTER_API_KEY.strip())
+    has_nvidia = bool(settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip())
+    return has_openrouter or has_nvidia
+
+
+def get_configured_providers() -> List[str]:
+    """Return list of configured AI provider names."""
+    providers = []
+    if settings.OPENROUTER_API_KEY and settings.OPENROUTER_API_KEY.strip():
+        providers.append("OpenRouter")
+    if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():
+        providers.append("Nvidia NIM")
+    return providers
+
+
 async def fetch_openrouter_models() -> List[Dict[str, Any]]:
     """Fetch active models list from OpenRouter."""
     global _cached_models, _last_fetch_time
@@ -283,7 +300,10 @@ async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
                 except httpx.HTTPStatusError as e:
                     print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
                     errors.append(f"OpenRouter/{model_id}: {e}")
-                    if e.response.status_code == 402:
+                    if e.response.status_code == 401:
+                        print(f"[LLM Router] Detected 401 Unauthorized for OpenRouter key. Halting OpenRouter attempts.")
+                        break  # Will break model attempts and move to next provider
+                    elif e.response.status_code == 402:
                         print(f"[LLM Router] Detected 402 Payment Required for {model_id}.")
                         set_openrouter_cooldown()
                         openrouter_out_of_credits = True
@@ -301,6 +321,8 @@ async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
                     print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
                     errors.append(f"OpenRouter/{model_id}: {e}")
                     break
+            if errors and "401 Unauthorized" in str(errors[-1]):
+                break # Stop iterating remaining OpenRouter models, jump to Nvidia NIM
 
     # ── 2. Nvidia NIM ─────────────────────────────────────────────────────────
     if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():

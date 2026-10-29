@@ -165,15 +165,17 @@ def candidate_generation_task(self, chord_results):
                         f"(video_dur={video_dur}s, target_dur={eff_target_duration}s)"
                     )
                 else:
-                    # Strict Shorts duration enforcement for AI Highlights (L4/L6: max 30.0s)
-                    min_dur = max(15, min(int(min_dur), 30))
-                    max_dur = min(30, max(int(max_dur), min_dur))
+                    # Duration bounds for AI Highlights mode (Shorts max 60.0s)
+                    target_limit = target_duration or raw_max or max_dur or 60.0
+                    target_limit = min(60.0, max(15.0, float(target_limit)))
+                    eff_min = max(15, min(int(min_dur), int(target_limit)))
+                    eff_max = min(60, max(int(target_limit), eff_min))
 
                     candidates = build_candidate_windows(
                         segments,
                         video_path=temp_video_path,
-                        min_dur=min_dur,
-                        max_dur=max_dur,
+                        min_dur=eff_min,
+                        max_dur=eff_max,
                         scenes=scenes
                     )
                 
@@ -258,34 +260,9 @@ def scoring_task(self, result: dict):
                 logger.info(f"Bypassing AI scoring for equal_splits segmentation with {len(candidates)} candidates.")
                 scored_clips_dicts = candidates
                 score_version = "equal_splits_v1"
-            elif (
-                raw_scoring_mode in ("fallback", "heuristic")
-                or (job and job.config and "test" in str(job.config).lower())
-                or os.environ.get("SCORING_MODE") == "test"
-                or getattr(settings, "SCORING_MODE", "prod") == "test"
-            ):
-                logger.info(f"Scoring via fallback/heuristic (mode={raw_scoring_mode}).")
-                from backend.services.clip_scorer import _heuristic_fallback
-                scored_clips = _heuristic_fallback(candidates, top_n=clips_count)
-                scored_clips_dicts = [
-                    {
-                        "start": clip.start,
-                        "end": clip.end,
-                        "duration": clip.duration,
-                        "text": clip.text,
-                        "score": clip.score,
-                        "title": clip.title,
-                        "reason": clip.reason,
-                        "description": getattr(clip, "description", ""),
-                        "hashtags": getattr(clip, "hashtags", ""),
-                        "pinned_comment": getattr(clip, "pinned_comment", "")
-                    }
-                    for clip in scored_clips
-                ]
-                score_version = "test_v1"
             else:
-                logger.info(f"Scoring with clips_count={clips_count} for job {job_id}")
-                # Call the async ai_score_candidates
+                logger.info(f"AI scoring required with clips_count={clips_count} for job {job_id}")
+                # Call the async ai_score_candidates (strictly requires AI provider)
                 scored_clips = asyncio.run(ai_score_candidates(candidates, top_n=clips_count))
                 
                 # Convert scored_clips back to dicts for JSON serialization

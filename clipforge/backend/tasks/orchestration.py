@@ -322,6 +322,26 @@ def resolve_video_decision_sync(
                 "status": decision.status,
             }
 
+        # Fail-safe guard: Check if video is a ClipForge-generated Short (prevent self-ingestion)
+        from backend.services.provenance import check_is_clipforge_short_sync
+        is_short, cf_clip, parent_v = check_is_clipforge_short_sync(session, decision.youtube_id)
+        if is_short:
+            parent_title = parent_v.title if parent_v else "Original Source Video"
+            logger.warning(
+                f"[Decision Resolution] Aborting resolution for decision {decision_id}: "
+                f"'{decision.youtube_id}' is a ClipForge-generated output Short (from source '{parent_title}'). "
+                "Self-ingestion is blocked."
+            )
+            decision.status = VideoDecisionStatus.CANCELLED.value
+            decision.resolved_at = now
+            session.commit()
+            return {
+                "decision_id": decision.id,
+                "status": "cancelled",
+                "reason": "clipforge_generated_short_blocked",
+                "parent_source_title": parent_title
+            }
+
         # Handle user entering customization modal
         if action == "customize":
             if (

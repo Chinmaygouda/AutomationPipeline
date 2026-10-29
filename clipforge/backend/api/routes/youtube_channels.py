@@ -552,6 +552,17 @@ async def disconnect_channel(
         ch.is_default_destination = False
         ch.default_destination_expires_at = None
 
+    # Ensure every dependent source profile can no longer auto-publish using the disconnected destination
+    dep_result = await db.execute(
+        select(Channel).where(
+            Channel.is_destination == False,
+            (Channel.publish_destination_id == ch.id) | (Channel.publish_destination_id == ch.youtube_channel_id),
+        )
+    )
+    for dep_ch in dep_result.scalars().all():
+        dep_ch.auto_publish = False
+        dep_ch.publish_destination_id = None
+
     # Archive token file if present on disk
     try:
         token_dir = _resolve_token_dir()

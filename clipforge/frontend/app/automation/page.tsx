@@ -21,6 +21,11 @@ import {
   VideoDecision,
   DecisionHistoryItem,
   PaginatedVideosResponse,
+  getHistoricalPreview,
+  processHistoricalBatch,
+  HistoricalSelectionMode,
+  HistoricalCandidateItem,
+  HistoricalPreviewResponse,
 } from '@/lib/api';
 import LayoutPreviewSelector, { resolveLayoutOptionId, LAYOUT_OPTIONS } from '@/components/LayoutThumbnailSelector';
 import { YouTubeVideoThumbnail } from '@/components/automation/YouTubeVideoThumbnail';
@@ -28,6 +33,21 @@ import { YouTubeVideoThumbnail } from '@/components/automation/YouTubeVideoThumb
 function formatLayoutLabel(layoutId?: string): string {
   const opt = LAYOUT_OPTIONS.find(o => o.id === resolveLayoutOptionId(layoutId));
   return opt ? opt.name : (layoutId || 'Blur');
+}
+
+function formatUserFacingError(rawError?: string | null, currentStep?: string | null): string {
+  if (!rawError && !currentStep) return 'Processing failed.';
+  const err = (rawError || '').trim();
+  const step = (currentStep || '').trim();
+  
+  // Guard against any technical driver/internal exception traces leaking through
+  const isTechnical = /psycopg2|ProgrammingError|OperationalError|DataError|IntegrityError|sqlalchemy|\[SQL:|can't adapt type|Traceback/i.test(err);
+  
+  const displayMsg = isTechnical 
+    ? 'Processing failed. See server logs for diagnostic details.' 
+    : err || 'Processing failed.';
+    
+  return step ? `[${step}] ${displayMsg}` : displayMsg;
 }
 
 const DEFAULT_PROFILE: ChannelProcessingProfile = {
@@ -80,6 +100,7 @@ export default function AutomationPage() {
   const [expandedChannels, setExpandedChannels] = useState<Record<string, boolean>>({});
   const [videoData, setVideoData] = useState<Record<string, PaginatedVideosResponse>>({});
   const [videoPages, setVideoPages] = useState<Record<string, number>>({});
+  const [videoSortModes, setVideoSortModes] = useState<Record<string, 'latest' | 'most_viewed'>>({});
   const [loadingVideos, setLoadingVideos] = useState<Record<string, boolean>>({});
   const [processingVideo, setProcessingVideo] = useState<string | null>(null);
 
@@ -97,6 +118,89 @@ export default function AutomationPage() {
   // ── Decision History ─────────────────────────────────────────────────
   const [decisionHistory, setDecisionHistory] = useState<DecisionHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // ── Historical Video Processing State (Two-Action Model) ───────────────
+  const [historicalChannelId, setHistoricalChannelId] = useState<string | null>(null);
+  const [historicalPrimaryAction, setHistoricalPrimaryAction] = useState<'recent' | 'old'>('recent');
+  const [historicalOldRanking, setHistoricalOldRanking] = useState<'most_viewed' | 'latest'>('most_viewed');
+  const [historicalMode, setHistoricalMode] = useState<HistoricalSelectionMode>('latest');
+  const [historicalCount, setHistoricalCount] = useState<number>(3);
+  const [historicalSinceDate, setHistoricalSinceDate] = useState<string>('');
+  const [historicalSearchDepth, setHistoricalSearchDepth] = useState<number>(50);
+  const [showAdvancedHistorical, setShowAdvancedHistorical] = useState<boolean>(false);
+  const [isLoadingPreview, setIsLoadingPreview] = useState<boolean>(false);
+  const [historicalPreview, setHistoricalPreview] = useState<HistoricalPreviewResponse | null>(null);
+  const [showHistoricalModal, setShowHistoricalModal] = useState<boolean>(false);
+  const [isSubmittingHistorical, setIsSubmittingHistorical] = useState<boolean>(false);
+
+  const openHistoricalProcessor = (channelId: string, initialAction: 'recent' | 'old' = 'recent') => {
+    setHistoricalChannelId(channelId);
+    setHistoricalPrimaryAction(initialAction);
+    if (initialAction === 'recent') {
+      setHistoricalMode('latest');
+      setHistoricalCount(3);
+    } else {
+      setHistoricalMode(historicalOldRanking);
+      setHistoricalCount(5);
+    }
+    setHistoricalPreview(null);
+    setShowHistoricalModal(true);
+  };
+
+  const loadHistoricalPreview = async () => {
+    if (!historicalChannelId) return;
+    setIsLoadingPreview(true);
+    setError('');
+    try {
+      const res = await getHistoricalPreview(historicalChannelId, {
+        mode: historicalMode,
+        count: Math.max(1, Math.min(Number(historicalCount) || 3, 20)),
+        since_date: historicalSinceDate ? historicalSinceDate : null,
+        max_search_depth: Math.max(10, Math.min(Number(historicalSearchDepth) || 50, 250)),
+      });
+      setHistoricalPreview(res);
+    } catch (e: any) {
+      setError(`Failed to generate historical preview: ${e.message || 'Server error'}`);
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
+
+  const executeHistoricalBatch = async () => {
+    if (!historicalChannelId || !historicalPreview) return;
+    setIsSubmittingHistorical(true);
+    setError('');
+    setMsg('');
+    try {
+      const targetIds = historicalPreview.items
+        .filter(item => item.selected_for_queue)
+        .map(item => item.id);
+
+      const res = await processHistoricalBatch(historicalChannelId, {
+        mode: historicalMode,
+        video_ids: targetIds,
+      });
+
+      if (historicalMode === 'new_only') {
+        setMsg(`✅ ${res.message || 'Auto Monitor active for future uploads.'}`);
+      } else {
+        let successText = `🚀 Historical batch queued! ${res.queued_count} video(s) queued for processing.`;
+        if (res.already_processing_count > 0) {
+          successText += ` (${res.already_processing_count} already processing)`;
+        }
+        setMsg(successText);
+      }
+      setShowHistoricalModal(false);
+      setHistoricalPreview(null);
+      fetchChannelVideos(historicalChannelId, videoPages[historicalChannelId] || 1);
+      loadHistory();
+      load();
+    } catch (e: any) {
+      setError(`Failed to execute historical batch: ${e.message || 'Server error'}`);
+    } finally {
+      setIsSubmittingHistorical(false);
+    }
+  };
 
   // ── Feedback Messages ────────────────────────────────────────────────
   const [msg, setMsg] = useState('');
@@ -177,6 +281,10 @@ export default function AutomationPage() {
   // ── Add Channel ──────────────────────────────────────────────────────
   const handleAdd = async () => {
     if (!form.channel_url.trim()) return;
+    if (form.auto_publish && !form.publish_destination_id) {
+      setError('Cannot enable auto-publish without selecting a valid publish destination.');
+      return;
+    }
     setAdding(true); 
     setError(''); 
     setMsg('');
@@ -205,6 +313,20 @@ export default function AutomationPage() {
   };
 
   const handleToggle = async (id: string, field: string, val: any) => {
+    const targetCh = channels.find(c => c.id === id);
+    if (field === 'auto_publish' && val === true && !targetCh?.publish_destination_id) {
+      setError('Cannot enable auto-publish: Please select a destination channel first.');
+      return;
+    }
+    if (field === 'publish_destination_id' && !val && targetCh?.auto_publish) {
+      try {
+        await updateChannel(id, { publish_destination_id: null, auto_publish: false });
+        setChannels(ch => ch.map(c => c.id === id ? { ...c, publish_destination_id: null, auto_publish: false } : c));
+      } catch (e: any) {
+        setError(e.message || 'Failed to update destination');
+      }
+      return;
+    }
     try {
       await updateChannel(id, { [field]: val });
       setChannels(ch => ch.map(c => c.id === id ? { ...c, [field]: val } : c));
@@ -251,10 +373,11 @@ export default function AutomationPage() {
   };
 
   // ── Paginated Videos ─────────────────────────────────────────────────
-  const fetchChannelVideos = async (channelId: string, page: number = 1) => {
+  const fetchChannelVideos = async (channelId: string, page: number = 1, overrideSort?: 'latest' | 'most_viewed') => {
     setLoadingVideos(prev => ({ ...prev, [channelId]: true }));
+    const activeSort = overrideSort || videoSortModes[channelId] || 'latest';
     try {
-      const res = await getChannelVideos(channelId, page, 8);
+      const res = await getChannelVideos(channelId, page, 8, activeSort, 50);
       setVideoData(prev => ({ ...prev, [channelId]: res }));
       setVideoPages(prev => ({ ...prev, [channelId]: page }));
       setExpandedChannels(prev => ({ ...prev, [channelId]: true }));
@@ -282,6 +405,12 @@ export default function AutomationPage() {
     setLoadingVideos(prev => ({ ...prev, [channelId]: false }));
   };
 
+  const handleToggleSortMode = (channelId: string, mode: 'latest' | 'most_viewed') => {
+    setVideoSortModes(prev => ({ ...prev, [channelId]: mode }));
+    setVideoPages(prev => ({ ...prev, [channelId]: 1 }));
+    fetchChannelVideos(channelId, 1, mode);
+  };
+
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannelId(channelId);
     if (typeof window !== 'undefined') {
@@ -299,6 +428,9 @@ export default function AutomationPage() {
   };
 
   const handleSelectVideo = (channelId: string, vid: any) => {
+    if (vid.is_generated_short) {
+      return; // Output Shorts cannot be selected as source videos
+    }
     setSelectedChannelId(channelId);
     toggleSelectVideo(channelId, vid);
     const videoDataObj = {
@@ -315,6 +447,9 @@ export default function AutomationPage() {
   };
 
   const toggleSelectVideo = (channelId: string, vid: any) => {
+    if (vid.is_generated_short) {
+      return; // Output Shorts cannot be selected as source videos
+    }
     setSelectedChannelId(channelId);
     setSelectedVideos(prev => {
       const copy = { ...prev };
@@ -340,8 +475,8 @@ export default function AutomationPage() {
     setSelectedVideos(prev => {
       const copy = { ...prev };
       pData.items.forEach((v: any) => {
-        const isProcessed = v.is_processed || !!v.job_id;
-        if (!isProcessed) {
+        const isEligible = !v.is_processed && !v.job_id && !v.is_generated_short;
+        if (isEligible) {
           copy[v.id] = {
             id: v.id,
             url: v.url,
@@ -1301,6 +1436,23 @@ export default function AutomationPage() {
                         ⚙️ Edit Profile
                       </button>
                       <button 
+                        type="button"
+                        className="btn-primary" 
+                        style={{ 
+                          fontSize: 11, 
+                          padding: '6px 12px', 
+                          background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)',
+                          color: '#fff',
+                          fontWeight: 600,
+                          border: 'none',
+                          boxShadow: '0 2px 8px rgba(99,102,241,0.3)'
+                        }}
+                        onClick={() => openHistoricalProcessor(ch.id)}
+                        title="Historical Video Processing"
+                      >
+                        ⏳ Historical Batch
+                      </button>
+                      <button 
                         className="btn-ghost" 
                         style={{ fontSize: 11, padding: '6px 10px', background: hasExpanded ? 'rgba(99,102,241,0.15)' : undefined }}
                         onClick={() => toggleDiscoverVideos(ch.id)}
@@ -1336,14 +1488,134 @@ export default function AutomationPage() {
                         padding: '16px 20px' 
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <h4 style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                      {/* ── Historical Video Processing Section ───────────── */}
+                      <div style={{
+                        background: 'linear-gradient(135deg, rgba(30,27,75,0.7) 0%, rgba(15,23,42,0.85) 100%)',
+                        border: '1px solid rgba(139,92,246,0.3)',
+                        borderRadius: 12,
+                        padding: '16px 20px',
+                        marginBottom: 18,
+                        boxShadow: '0 4px 20px rgba(0,0,0,0.3)'
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ fontSize: 16 }}>⏳</span>
+                              <h4 style={{ fontSize: 14, fontWeight: 700, color: '#fff', margin: 0 }}>
+                                Historical Video Processing
+                              </h4>
+                            </div>
+                            <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 0 }}>
+                              Choose which previously uploaded videos to process. New videos will continue to be monitored automatically.
+                            </p>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', background: 'rgba(16,185,129,0.08)', padding: '4px 10px', borderRadius: 6, border: '1px solid rgba(16,185,129,0.2)' }}>
+                            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
+                            <span>24/7 Auto Monitor Active for New Uploads</span>
+                          </div>
+                        </div>
+
+                        {/* Two Primary Action Cards */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginTop: 8 }}>
+                          <div 
+                            onClick={() => openHistoricalProcessor(ch.id, 'recent')}
+                            style={{
+                              padding: '14px 16px',
+                              background: 'linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(255,255,255,0.03) 100%)',
+                              borderRadius: 10,
+                              border: '1px solid rgba(99,102,241,0.3)',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent)' }}>⚡ Upload Recent Videos</span>
+                              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Primary Choice 1 &rarr;</span>
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                              Process the newest historical uploads with optional count and date cutoff.
+                            </div>
+                          </div>
+
+                          <div 
+                            onClick={() => openHistoricalProcessor(ch.id, 'old')}
+                            style={{
+                              padding: '14px 16px',
+                              background: 'linear-gradient(135deg, rgba(236,72,153,0.12) 0%, rgba(255,255,255,0.03) 100%)',
+                              borderRadius: 10,
+                              border: '1px solid rgba(236,72,153,0.3)',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ fontSize: 13, fontWeight: 700, color: '#ec4899' }}>⏳ Upload Old Videos</span>
+                              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Primary Choice 2 &rarr;</span>
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                              Backfill earlier channel uploads, ranked by verified YouTube view counts or date.
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <h4 style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)', margin: 0 }}>
                             🎥 Discovered Videos from {ch.channel_name} (Page {currentPage})
                           </h4>
                           {pData && (
                             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                               Showing {pData.items?.length || 0} videos
+                            </span>
+                          )}
+
+                          {/* Segmented Sort Controls (Latest vs Most Viewed) */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.04)', padding: '2px 4px', borderRadius: 8, border: '1px solid var(--border)' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSortMode(ch.id, 'latest')}
+                              style={{
+                                fontSize: 11,
+                                padding: '3px 8px',
+                                borderRadius: 6,
+                                border: 'none',
+                                cursor: 'pointer',
+                                background: (videoSortModes[ch.id] || 'latest') === 'latest' ? 'var(--accent)' : 'transparent',
+                                color: (videoSortModes[ch.id] || 'latest') === 'latest' ? '#fff' : 'var(--text-muted)',
+                                fontWeight: (videoSortModes[ch.id] || 'latest') === 'latest' ? 600 : 400,
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              📅 Latest
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSortMode(ch.id, 'most_viewed')}
+                              style={{
+                                fontSize: 11,
+                                padding: '3px 8px',
+                                borderRadius: 6,
+                                border: 'none',
+                                cursor: 'pointer',
+                                background: videoSortModes[ch.id] === 'most_viewed' ? '#ec4899' : 'transparent',
+                                color: videoSortModes[ch.id] === 'most_viewed' ? '#fff' : 'var(--text-muted)',
+                                fontWeight: videoSortModes[ch.id] === 'most_viewed' ? 600 : 400,
+                                transition: 'all 0.15s ease'
+                              }}
+                            >
+                              🔥 Most Viewed
+                            </button>
+                          </div>
+                          {videoSortModes[ch.id] === 'most_viewed' && (
+                            <span className="badge badge-primary" style={{ fontSize: 10, background: 'rgba(236,72,153,0.15)', color: '#f472b6', border: '1px solid rgba(236,72,153,0.3)' }}>
+                              Ranked by YouTube view count (50 scan depth)
                             </span>
                           )}
                         </div>
@@ -1458,7 +1730,8 @@ export default function AutomationPage() {
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
                           {pData.items.map((v: any) => {
                             const isSelected = !!selectedVideos[v.id] || selectedVideo?.id === v.id;
-                            const isProcessed = v.is_processed || !!v.job_id;
+                            const isFailed = v.job_status === 'failed' || v.decision_status === 'failed';
+                            const isProcessed = v.is_processed || (v.job_status === 'completed');
 
                             return (
                               <div 
@@ -1493,9 +1766,17 @@ export default function AutomationPage() {
                                       <input
                                         type="checkbox"
                                         checked={isSelected}
+                                        disabled={v.is_generated_short}
                                         onChange={() => toggleSelectVideo(ch.id, v)}
                                         onClick={(e) => e.stopPropagation()}
-                                        style={{ marginTop: 2, cursor: 'pointer', accentColor: 'var(--accent)', flexShrink: 0 }}
+                                        title={v.is_generated_short ? "ClipForge-generated output Short cannot be selected as a source video." : undefined}
+                                        style={{ 
+                                          marginTop: 2, 
+                                          cursor: v.is_generated_short ? 'not-allowed' : 'pointer', 
+                                          accentColor: 'var(--accent)', 
+                                          flexShrink: 0,
+                                          opacity: v.is_generated_short ? 0.35 : 1
+                                        }}
                                       />
                                       <div 
                                         title={v.title}
@@ -1515,19 +1796,68 @@ export default function AutomationPage() {
                                         {v.title}
                                       </div>
                                     </div>
-                                    {isProcessed ? (
-                                      <span className="badge badge-success" style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}>
-                                        ✓ Processed
-                                      </span>
-                                    ) : v.decision_status ? (
-                                      <span className="badge badge-warning" style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}>
-                                        {v.decision_status}
-                                      </span>
-                                    ) : null}
+                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                                      {v.is_generated_short && (
+                                        <span 
+                                          className="badge" 
+                                          style={{ 
+                                            fontSize: 9, 
+                                            flexShrink: 0, 
+                                            marginTop: 1,
+                                            background: 'rgba(168,85,247,0.18)',
+                                            color: '#c084fc',
+                                            border: '1px solid rgba(168,85,247,0.4)'
+                                          }}
+                                          title={`ClipForge output Short generated from: ${v.parent_source_title || v.parent_source_id || 'source video'}`}
+                                        >
+                                          🎬 ClipForge Short
+                                        </span>
+                                      )}
+                                      {isFailed ? (
+                                        <span 
+                                          className="badge badge-danger" 
+                                          style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}
+                                          title={v.job_error || 'Processing failed'}
+                                        >
+                                          {v.is_generated_short ? '❌ Self-Ingestion Failed' : '❌ Failed'}
+                                        </span>
+                                      ) : isProcessed && !v.is_generated_short ? (
+                                        <span className="badge badge-success" style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}>
+                                          ✓ Processed
+                                        </span>
+                                      ) : v.job_status ? (
+                                        <span className="badge badge-warning" style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}>
+                                          ⏳ {v.job_status}
+                                        </span>
+                                      ) : v.decision_status ? (
+                                        <span className="badge badge-warning" style={{ fontSize: 9, flexShrink: 0, marginTop: 1 }}>
+                                          {v.decision_status}
+                                        </span>
+                                      ) : null}
+                                    </div>
                                   </div>
 
+                                  {v.is_generated_short && (v.parent_source_title || v.parent_source_id) && (
+                                    <div style={{ fontSize: 10.5, color: '#c084fc', paddingLeft: 22, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                                      <span>Origin:</span>
+                                      {v.parent_source_id ? (
+                                        <a
+                                          href={`https://www.youtube.com/watch?v=${v.parent_source_id}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          onClick={e => e.stopPropagation()}
+                                          style={{ color: 'var(--accent)', textDecoration: 'underline' }}
+                                        >
+                                          {v.parent_source_title || v.parent_source_id}
+                                        </a>
+                                      ) : (
+                                        <span>{v.parent_source_title}</span>
+                                      )}
+                                    </div>
+                                  )}
+
                                   <div style={{ fontSize: 11, color: 'var(--text-muted)', paddingLeft: 22 }}>
-                                    Duration: {v.duration ? `${Math.round(v.duration)}s` : 'Unknown'} · {v.published_at || 'Recent'}
+                                    Duration: {v.duration ? `${Math.round(v.duration)}s` : 'Unknown'} · {v.published_at || 'Recent'}{typeof v.view_count === 'number' ? ` · 👁️ ${v.view_count.toLocaleString()} views` : ''}
                                   </div>
                                 </div>
 
@@ -1545,23 +1875,36 @@ export default function AutomationPage() {
                                   <div style={{ display: 'flex', gap: 6 }}>
                                     <button
                                       className="btn-primary"
-                                      style={{ fontSize: 10, padding: '5px 10px' }}
-                                      disabled={processingVideo === v.id}
+                                      style={{ 
+                                        fontSize: 10, 
+                                        padding: '5px 10px',
+                                        opacity: v.is_generated_short ? 0.4 : 1,
+                                        cursor: v.is_generated_short ? 'not-allowed' : 'pointer'
+                                      }}
+                                      disabled={processingVideo === v.id || v.is_generated_short}
+                                      title={v.is_generated_short ? "ClipForge-generated output Short cannot be reprocessed as a source video." : undefined}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleProcessVideoDefaults(ch.id, v);
+                                        if (!v.is_generated_short) handleProcessVideoDefaults(ch.id, v);
                                       }}
                                     >
                                       {processingVideo === v.id ? '⏳' : '⚡ Defaults'}
                                     </button>
                                     <button
                                       className="btn-secondary"
-                                      style={{ fontSize: 10, padding: '5px 8px', background: 'rgba(255,255,255,0.06)' }}
+                                      style={{ 
+                                        fontSize: 10, 
+                                        padding: '5px 8px', 
+                                        background: 'rgba(255,255,255,0.06)',
+                                        opacity: v.is_generated_short ? 0.4 : 1,
+                                        cursor: v.is_generated_short ? 'not-allowed' : 'pointer'
+                                      }}
+                                      disabled={v.is_generated_short}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        openCustomizerFromDiscoveredVideo(ch, v);
+                                        if (!v.is_generated_short) openCustomizerFromDiscoveredVideo(ch, v);
                                       }}
-                                      title="Process with per-video custom settings"
+                                      title={v.is_generated_short ? "ClipForge-generated output Short cannot be reprocessed as a source video." : "Process with per-video custom settings"}
                                     >
                                       ⚙️ Custom
                                     </button>
@@ -1717,18 +2060,51 @@ export default function AutomationPage() {
 
                   return (
                     <tr key={item.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                      <td style={{ padding: '12px', maxWidth: 220 }}>
-                        <div style={{ fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {item.video_title}
+                      <td style={{ padding: '12px', minWidth: 260, maxWidth: 320 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          {item.thumbnail_url && (
+                            <img
+                              src={item.thumbnail_url}
+                              alt=""
+                              style={{ width: 52, height: 32, objectFit: 'cover', borderRadius: 4, flexShrink: 0, border: '1px solid rgba(255,255,255,0.1)' }}
+                            />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div 
+                              style={{ fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 12.5 }}
+                              title={item.source_video_title || item.video_title}
+                            >
+                              {item.source_video_title || item.video_title}
+                            </div>
+                            <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                                <span>Source:</span>
+                                <a 
+                                  href={item.source_youtube_url || item.youtube_url} 
+                                  target="_blank" 
+                                  rel="noopener noreferrer" 
+                                  style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                                >
+                                  🔗 {item.source_youtube_id || item.youtube_id}
+                                </a>
+                              </div>
+                              {item.is_generated_short && item.generated_short_id && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                                  <span style={{ color: '#ec4899', fontWeight: 600 }}>Short:</span>
+                                  <a 
+                                    href={item.generated_short_url || `https://www.youtube.com/shorts/${item.generated_short_id}`} 
+                                    target="_blank" 
+                                    rel="noopener noreferrer" 
+                                    style={{ color: '#ec4899', textDecoration: 'none' }}
+                                    title={item.generated_short_title || undefined}
+                                  >
+                                    🎬 {item.generated_short_id}
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <a 
-                          href={item.youtube_url} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
-                          style={{ fontSize: 10, color: 'var(--accent)', textDecoration: 'none' }}
-                        >
-                          🔗 {item.youtube_id}
-                        </a>
                       </td>
                       <td style={{ padding: '12px', whiteSpace: 'nowrap' }}>
                         {item.channel_name}
@@ -1739,11 +2115,33 @@ export default function AutomationPage() {
                       <td style={{ padding: '12px', color: 'var(--text-secondary)' }}>
                         <span style={{ fontSize: 11 }}>{settingsSummary}</span>
                       </td>
-                      <td style={{ padding: '12px', whiteSpace: 'nowrap' }}>
+                      <td style={{ padding: '12px', minWidth: 160 }}>
                         {item.job_id ? (
-                          <span className={`badge badge-${item.job_status === 'completed' ? 'success' : item.job_status === 'failed' ? 'danger' : 'warning'}`} style={{ fontSize: 10 }}>
-                            {item.job_status || 'queued'}
-                          </span>
+                          <div>
+                            <span className={`badge badge-${item.job_status === 'completed' ? 'success' : item.job_status === 'failed' ? 'danger' : 'warning'}`} style={{ fontSize: 10 }}>
+                              {item.job_status === 'failed' ? '❌ Failed' : item.job_status === 'completed' ? '✓ Completed' : item.job_status || 'queued'}
+                            </span>
+                            {item.job_status === 'failed' && (item.error_message || item.job_error) && (
+                              <div 
+                                style={{
+                                  fontSize: 10,
+                                  color: '#f87171',
+                                  marginTop: 4,
+                                  maxWidth: 240,
+                                  maxHeight: 64,
+                                  overflowY: 'auto',
+                                  wordBreak: 'break-word',
+                                  background: 'rgba(239,68,68,0.1)',
+                                  padding: '4px 6px',
+                                  borderRadius: 4,
+                                  border: '1px solid rgba(239,68,68,0.2)'
+                                }}
+                                title={formatUserFacingError(item.error_message || item.job_error, item.current_step)}
+                              >
+                                {formatUserFacingError(item.error_message || item.job_error, item.current_step)}
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           <span style={{ color: 'var(--text-muted)' }}>&mdash;</span>
                         )}
@@ -1910,6 +2308,661 @@ export default function AutomationPage() {
                 >
                   {savingCustomOverrides ? '⏳ Dispatching...' : '🚀 Save &amp; Start Processing'}
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal: Historical Video Processing & Candidate Preview ──── */}
+      {showHistoricalModal && (
+        <div style={{
+          position: 'fixed',
+          top: 0, left: 0, right: 0, bottom: 0,
+          background: 'rgba(0,0,0,0.8)',
+          backdropFilter: 'blur(8px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          padding: '16px'
+        }}>
+          <div className="glass glow-accent" style={{
+            maxWidth: 920,
+            width: '100%',
+            maxHeight: '92vh',
+            display: 'flex',
+            flexDirection: 'column',
+            borderRadius: 16,
+            border: '1px solid rgba(99,102,241,0.3)',
+            background: 'linear-gradient(180deg, rgba(20,20,35,0.98) 0%, rgba(15,15,25,0.98) 100%)',
+            boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
+            overflow: 'hidden'
+          }}>
+            {/* Modal Header */}
+            <div style={{
+              padding: '18px 24px',
+              borderBottom: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              background: 'rgba(255,255,255,0.02)'
+            }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span style={{ fontSize: 20 }}>⏳</span>
+                  <h3 style={{ fontSize: 17, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                    Historical Video Processing
+                  </h3>
+                  {historicalChannelId && (
+                    <span className="badge badge-primary" style={{ fontSize: 11 }}>
+                      {channels.find(c => c.id === historicalChannelId)?.channel_name || 'Channel'}
+                    </span>
+                  )}
+                </div>
+                <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4, marginBottom: 0 }}>
+                  Choose which previously uploaded videos to process. New videos will continue to be monitored automatically when Auto Monitor is enabled.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ fontSize: 18, lineHeight: 1, padding: '4px 8px', borderRadius: 6 }}
+                onClick={() => { setShowHistoricalModal(false); setHistoricalPreview(null); }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 18 }}>
+              
+              {/* Primary Action Selection: Two Clear Choices */}
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8, display: 'block' }}>
+                  Choose Historical Upload Action
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+                  
+                  {/* Primary Action 1: Upload Recent Videos */}
+                  <div
+                    onClick={() => {
+                      setHistoricalPrimaryAction('recent');
+                      setHistoricalMode('latest');
+                      setHistoricalCount(3);
+                      setHistoricalPreview(null);
+                    }}
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 12,
+                      border: historicalPrimaryAction === 'recent' ? '2px solid var(--accent)' : '1px solid var(--border)',
+                      background: historicalPrimaryAction === 'recent' ? 'rgba(99,102,241,0.15)' : 'rgba(255,255,255,0.03)',
+                      boxShadow: historicalPrimaryAction === 'recent' ? '0 0 16px rgba(99,102,241,0.25)' : 'none',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: historicalPrimaryAction === 'recent' ? 'var(--accent)' : 'var(--text-primary)' }}>
+                        ⚡ Upload Recent Videos
+                      </span>
+                      <input 
+                        type="radio" 
+                        name="historical_primary_action" 
+                        checked={historicalPrimaryAction === 'recent'} 
+                        onChange={() => {
+                          setHistoricalPrimaryAction('recent');
+                          setHistoricalMode('latest');
+                          setHistoricalCount(3);
+                          setHistoricalPreview(null);
+                        }} 
+                        style={{ accentColor: 'var(--accent)' }}
+                      />
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.35 }}>
+                      Process the newest historical uploads from the channel. Ideal for quickly processing recent videos.
+                    </div>
+                  </div>
+
+                  {/* Primary Action 2: Upload Old Videos */}
+                  <div
+                    onClick={() => {
+                      setHistoricalPrimaryAction('old');
+                      setHistoricalMode(historicalOldRanking);
+                      setHistoricalCount(5);
+                      setHistoricalPreview(null);
+                    }}
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: 12,
+                      border: historicalPrimaryAction === 'old' ? '2px solid #ec4899' : '1px solid var(--border)',
+                      background: historicalPrimaryAction === 'old' ? 'rgba(236,72,153,0.15)' : 'rgba(255,255,255,0.03)',
+                      boxShadow: historicalPrimaryAction === 'old' ? '0 0 16px rgba(236,72,153,0.25)' : 'none',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: historicalPrimaryAction === 'old' ? '#ec4899' : 'var(--text-primary)' }}>
+                        ⏳ Upload Old Videos
+                      </span>
+                      <input 
+                        type="radio" 
+                        name="historical_primary_action" 
+                        checked={historicalPrimaryAction === 'old'} 
+                        onChange={() => {
+                          setHistoricalPrimaryAction('old');
+                          setHistoricalMode(historicalOldRanking);
+                          setHistoricalCount(5);
+                          setHistoricalPreview(null);
+                        }} 
+                        style={{ accentColor: '#ec4899' }}
+                      />
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.35 }}>
+                      Backfill earlier channel uploads, ranked either by YouTube popularity or chronological order.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Action Parameters & Controls */}
+              <div style={{
+                background: 'rgba(255,255,255,0.02)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: '16px 20px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 16
+              }}>
+                {/* Secondary Ranking Preference (Only for Old Videos) */}
+                {historicalPrimaryAction === 'old' && (
+                  <div>
+                    <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 8, display: 'block' }}>
+                      Old Video Ranking Priority
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+                      <div
+                        onClick={() => {
+                          setHistoricalOldRanking('most_viewed');
+                          setHistoricalMode('most_viewed');
+                          setHistoricalPreview(null);
+                        }}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: historicalOldRanking === 'most_viewed' ? '2px solid #ec4899' : '1px solid var(--border)',
+                          background: historicalOldRanking === 'most_viewed' ? 'rgba(236,72,153,0.12)' : 'rgba(255,255,255,0.02)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 700, color: historicalOldRanking === 'most_viewed' ? '#ec4899' : 'var(--text-primary)' }}>
+                            🔥 Most-Viewed (Recommended)
+                          </span>
+                          <input 
+                            type="radio" 
+                            name="old_ranking" 
+                            checked={historicalOldRanking === 'most_viewed'} 
+                            onChange={() => {}} 
+                            style={{ accentColor: '#ec4899' }}
+                          />
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                          Ranks candidates by verified numeric YouTube view counts.
+                        </div>
+                      </div>
+
+                      <div
+                        onClick={() => {
+                          setHistoricalOldRanking('latest');
+                          setHistoricalMode('latest');
+                          setHistoricalPreview(null);
+                        }}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: historicalOldRanking === 'latest' ? '2px solid var(--accent)' : '1px solid var(--border)',
+                          background: historicalOldRanking === 'latest' ? 'rgba(99,102,241,0.12)' : 'rgba(255,255,255,0.02)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 700, color: historicalOldRanking === 'latest' ? 'var(--accent)' : 'var(--text-primary)' }}>
+                            📅 Chronological Order
+                          </span>
+                          <input 
+                            type="radio" 
+                            name="old_ranking" 
+                            checked={historicalOldRanking === 'latest'} 
+                            onChange={() => {}} 
+                            style={{ accentColor: 'var(--accent)' }}
+                          />
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                          Processes earlier videos in order of upload date.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Common Inputs: Count & Scan Depth */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+                  <div>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>
+                      Number of videos to process (1–20)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="20"
+                      className="input-field"
+                      style={{ width: '100%', fontSize: 13 }}
+                      value={historicalCount}
+                      onChange={e => { setHistoricalCount(parseInt(e.target.value) || 1); setHistoricalPreview(null); }}
+                    />
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'block' }}>
+                      {historicalPrimaryAction === 'recent' 
+                        ? 'Processes the N most recently uploaded eligible videos.' 
+                        : historicalOldRanking === 'most_viewed'
+                        ? 'Processes top N most-viewed videos within scan depth.'
+                        : 'Processes N earlier eligible videos.'}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>
+                      🔍 Historical Scan Depth
+                    </label>
+                    <select
+                      className="input-field"
+                      style={{ width: '100%', fontSize: 12, padding: '6px 10px', height: 38 }}
+                      value={historicalSearchDepth}
+                      onChange={e => { setHistoricalSearchDepth(parseInt(e.target.value) || 50); setHistoricalPreview(null); }}
+                    >
+                      <option value={30}>30 videos (Fast scan)</option>
+                      <option value={50}>50 videos (Default recommendation)</option>
+                      <option value={100}>100 videos (Deep scan)</option>
+                      <option value={200}>200 videos (Extended catalog scan)</option>
+                    </select>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'block' }}>
+                      Scope of channel uploads evaluated for eligibility and ranking.
+                    </span>
+                  </div>
+                </div>
+
+                {/* Collapsible Advanced Filters (Date Cutoff) */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedHistorical(prev => !prev)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent)',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      padding: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4
+                    }}
+                  >
+                    <span>{showAdvancedHistorical ? '▼' : '▶'}</span>
+                    <span>Advanced Filters: Date Cutoff ({historicalSinceDate ? `After ${historicalSinceDate}` : 'None'})</span>
+                  </button>
+
+                  {showAdvancedHistorical && (
+                    <div style={{ marginTop: 10, padding: '12px 14px', background: 'rgba(255,255,255,0.02)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', display: 'block', marginBottom: 4 }}>
+                        Uploaded on or after (inclusive, optional)
+                      </label>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <input
+                          type="date"
+                          className="input-field"
+                          style={{ maxWidth: 220, fontSize: 13 }}
+                          value={historicalSinceDate}
+                          onChange={e => { setHistoricalSinceDate(e.target.value); setHistoricalPreview(null); }}
+                        />
+                        {historicalSinceDate && (
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            style={{ fontSize: 11, padding: '4px 8px' }}
+                            onClick={() => { setHistoricalSinceDate(''); setHistoricalPreview(null); }}
+                          >
+                            ✖ Clear Date
+                          </button>
+                        )}
+                      </div>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, display: 'block' }}>
+                        Filters out videos uploaded before this date UTC. Leave blank to consider all uploads in scan depth.
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Continuous 24/7 Monitoring Notice */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '10px 14px',
+                  background: 'rgba(16,185,129,0.06)',
+                  borderRadius: 8,
+                  border: '1px solid rgba(16,185,129,0.25)'
+                }}>
+                  <span style={{ fontSize: 16 }}>🟢</span>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    <strong style={{ color: '#34d399' }}>Continuous 24/7 Monitoring is Active:</strong> New videos published after channel addition will continue to be monitored and clipped automatically. Historical backfill only queues already published catalog videos.
+                  </div>
+                </div>
+              </div>
+
+                {/* Preview Trigger Button */}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{
+                      fontSize: 12,
+                      padding: '8px 18px',
+                      background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)',
+                      fontWeight: 600,
+                      boxShadow: '0 2px 10px rgba(99,102,241,0.35)'
+                    }}
+                    onClick={loadHistoricalPreview}
+                    disabled={isLoadingPreview || (historicalMode === 'uploaded_since' && !historicalSinceDate)}
+                  >
+                    {isLoadingPreview ? '⏳ Fetching Candidates...' : '🔍 Preview Candidates & Summary'}
+                  </button>
+                </div>
+
+              {/* Preview Results & Metrics Section */}
+              {historicalPreview && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  
+                  {/* Summary Metric Cards */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
+                    <div style={{ padding: '12px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 10, border: '1px solid var(--border)' }}>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Requested Count</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', marginTop: 2 }}>
+                        {historicalPreview.requested_count}
+                      </div>
+                    </div>
+                    <div style={{ padding: '12px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 10, border: '1px solid var(--border)' }}>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Eligible Found</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)', marginTop: 2 }}>
+                        {historicalPreview.eligible_found}
+                      </div>
+                    </div>
+                    <div style={{ padding: '12px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 10, border: '1px solid var(--border)' }}>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Already Processed</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        {historicalPreview.already_processed}
+                      </div>
+                    </div>
+                    <div style={{
+                      padding: '12px 14px',
+                      background: 'rgba(16,185,129,0.12)',
+                      borderRadius: 10,
+                      border: '1px solid rgba(16,185,129,0.4)',
+                      boxShadow: '0 0 14px rgba(16,185,129,0.15)'
+                    }}>
+                      <div style={{ fontSize: 11, color: '#34d399', fontWeight: 600 }}>Will Actually Queue</div>
+                      <div style={{ fontSize: 18, fontWeight: 800, color: '#10b981', marginTop: 2 }}>
+                        {historicalPreview.will_queue} video(s)
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Summary Details & Pipeline Settings Bar */}
+                  <div style={{
+                    padding: '12px 16px',
+                    background: 'rgba(99,102,241,0.08)',
+                    borderRadius: 10,
+                    border: '1px solid rgba(99,102,241,0.25)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    fontSize: 12
+                  }}>
+                    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                      <div>
+                        <span style={{ color: 'var(--text-muted)' }}>Channel: </span>
+                        <strong>{historicalPreview.channel_name}</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--text-muted)' }}>Destination: </span>
+                        <strong>{historicalPreview.destination_channel_name}</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--text-muted)' }}>Date Scope: </span>
+                        <strong>{historicalPreview.since_date ? `On/after ${historicalPreview.since_date}` : 'All eligible history'}</strong>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="badge badge-success" style={{ fontSize: 10, fontWeight: 700 }}>
+                        🔒 {historicalPreview.effective_privacy.toUpperCase()}
+                      </span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        (Guaranteed Private Upload)
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Candidate Scope Banner */}
+                  {historicalPreview.candidate_scope && (
+                    <div style={{
+                      padding: '10px 14px',
+                      background: historicalPreview.candidate_scope.scope_type === 'exhaustive' ? 'rgba(16,185,129,0.08)' : 'rgba(56,189,248,0.08)',
+                      borderRadius: 8,
+                      border: `1px solid ${historicalPreview.candidate_scope.scope_type === 'exhaustive' ? 'rgba(16,185,129,0.3)' : 'rgba(56,189,248,0.3)'}`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      fontSize: 11
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontWeight: 700, color: historicalPreview.candidate_scope.scope_type === 'exhaustive' ? '#10b981' : '#38bdf8' }}>
+                          {historicalPreview.candidate_scope.scope_type === 'exhaustive' ? '✓ Exhaustive Discovery:' : '🔍 Candidate Scope:'}
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {historicalPreview.candidate_scope.description}
+                        </span>
+                      </div>
+                      <span className={`badge ${historicalPreview.candidate_scope.scope_type === 'exhaustive' ? 'badge-success' : 'badge-primary'}`} style={{ fontSize: 9.5, whiteSpace: 'nowrap' }}>
+                        {historicalPreview.candidate_scope.scanned_count} Videos Evaluated
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Limitations Warning (if any) */}
+                  {historicalPreview.limitations && historicalPreview.limitations.length > 0 && (
+                    <div style={{
+                      padding: '10px 14px',
+                      background: 'rgba(234,179,8,0.08)',
+                      borderRadius: 8,
+                      border: '1px solid rgba(234,179,8,0.3)',
+                      color: '#fbbf24',
+                      fontSize: 11
+                    }}>
+                      <strong>⚠️ Discovery Notice:</strong>
+                      <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
+                        {historicalPreview.limitations.map((lim, idx) => (
+                          <li key={idx}>{lim}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Candidate Videos List */}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <h4 style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-secondary)', margin: 0 }}>
+                        Preview Candidate Videos ({historicalPreview.items.length})
+                      </h4>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Items marked &quot;Will Queue&quot; will be dispatched to the Celery pipeline
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
+                      {historicalPreview.items.map((item) => (
+                        <div
+                          key={item.id}
+                          style={{
+                            padding: 10,
+                            borderRadius: 10,
+                            background: item.selected_for_queue ? 'rgba(99,102,241,0.12)' : 'rgba(255,255,255,0.02)',
+                            border: item.selected_for_queue ? '2px solid var(--accent)' : '1px solid var(--border)',
+                            boxShadow: item.selected_for_queue ? '0 0 12px rgba(99,102,241,0.25)' : 'none',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <YouTubeVideoThumbnail
+                            videoId={item.id}
+                            title={item.title}
+                            thumbnailUrl={item.thumbnail}
+                            duration={item.duration}
+                          />
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                            <div
+                              title={item.title}
+                              style={{
+                                fontSize: 12,
+                                fontWeight: 600,
+                                color: 'var(--text-primary)',
+                                lineHeight: '1.3',
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                minHeight: '2.6em'
+                              }}
+                            >
+                              {item.title}
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
+                            <span>📅 {item.published_at || 'Recent'}</span>
+                            {item.view_count != null && (
+                              <span style={{ fontWeight: 600, color: '#ec4899' }}>
+                                👁️ {item.view_count.toLocaleString()} views
+                              </span>
+                            )}
+                          </div>
+
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 4 }}>
+                            {item.is_generated_short || item.publication_status === 'clipforge_short' ? (
+                              <span 
+                                className="badge" 
+                                style={{ 
+                                  fontSize: 9.5, 
+                                  background: 'rgba(168,85,247,0.18)', 
+                                  color: '#c084fc', 
+                                  border: '1px solid rgba(168,85,247,0.4)' 
+                                }}
+                                title={`ClipForge output Short generated from: ${item.parent_source_title || item.parent_source_id || 'source video'}`}
+                              >
+                                🎬 ClipForge Short (Excluded)
+                              </span>
+                            ) : item.selected_for_queue ? (
+                              <span className="badge badge-primary" style={{ fontSize: 9.5, fontWeight: 700, background: 'var(--accent)' }}>
+                                🚀 Will Queue for Processing
+                              </span>
+                            ) : item.is_processed ? (
+                              <span className="badge badge-success" style={{ fontSize: 9.5 }}>
+                                ✓ Already Processed
+                              </span>
+                            ) : item.processing_status === 'processing' ? (
+                              <span className="badge badge-warning" style={{ fontSize: 9.5 }}>
+                                ⏳ In Flight
+                              </span>
+                            ) : (
+                              <span className="badge" style={{ fontSize: 9.5, background: 'rgba(255,255,255,0.06)' }}>
+                                Outside Top Limit
+                              </span>
+                            )}
+
+                            {item.publication_status && item.publication_status !== 'none' && item.publication_status !== 'clipforge_short' && (
+                              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                Pub: {item.publication_status}
+                              </span>
+                            )}
+                          </div>
+                          {item.parent_source_title && (
+                            <div style={{ fontSize: 10, color: '#c084fc', marginTop: 2 }}>
+                              Origin: {item.parent_source_title}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer Actions */}
+            <div style={{
+              padding: '14px 24px',
+              borderTop: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              background: 'rgba(255,255,255,0.02)'
+            }}>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => { setShowHistoricalModal(false); setHistoricalPreview(null); }}
+                disabled={isSubmittingHistorical}
+              >
+                Cancel
+              </button>
+
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {historicalMode === 'new_only' ? (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ fontSize: 12, padding: '8px 20px', background: '#10b981', fontWeight: 600 }}
+                    onClick={executeHistoricalBatch}
+                    disabled={isSubmittingHistorical}
+                  >
+                    {isSubmittingHistorical ? '⏳ Updating...' : '✓ Confirm Continuous Monitoring Only'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{
+                      fontSize: 12,
+                      padding: '8px 22px',
+                      background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)',
+                      fontWeight: 700,
+                      boxShadow: '0 4px 14px rgba(99,102,241,0.4)'
+                    }}
+                    onClick={executeHistoricalBatch}
+                    disabled={isSubmittingHistorical || !historicalPreview || historicalPreview.will_queue === 0}
+                  >
+                    {isSubmittingHistorical 
+                      ? '⏳ Submitting Batch...' 
+                      : `🚀 Start Historical Processing (${historicalPreview?.will_queue || 0} videos)`}
+                  </button>
+                )}
               </div>
             </div>
           </div>

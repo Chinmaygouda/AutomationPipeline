@@ -82,9 +82,11 @@ def isolated_storage(tmp_path_factory):
     )
 
     old_upload_dir = settings.UPLOAD_DIR
+    old_publish_mode = getattr(settings, "PUBLISH_MODE", "prod")
     settings.UPLOAD_DIR = upload_dir
     settings.STORAGE_IDENTITY_SECRET = secret_key
     settings.SECRET_KEY = secret_key
+    settings.PUBLISH_MODE = "test"
     os.environ["BYPASS_STORAGE_MOUNT_CHECK_FOR_TEST"] = "1"
     os.environ["PUBLISH_MODE"] = "test"
 
@@ -96,7 +98,9 @@ def isolated_storage(tmp_path_factory):
     }
 
     settings.UPLOAD_DIR = old_upload_dir
+    settings.PUBLISH_MODE = old_publish_mode
     os.environ.pop("BYPASS_STORAGE_MOUNT_CHECK_FOR_TEST", None)
+    os.environ.pop("PUBLISH_MODE", None)
 
 
 @pytest.fixture(scope="module")
@@ -141,6 +145,24 @@ def disposable_pg_db(isolated_storage):
     ct_tasks.SyncSessionLocal = sync_session_factory
     db_mod.SyncSessionLocal = sync_session_factory
 
+    from backend.models.models import Channel
+    with sync_session_factory() as session:
+        dest_chan = Channel(
+            id="ch_main",
+            youtube_channel_id="ch_main",
+            channel_name="Main Destination Channel",
+            channel_url="https://youtube.com/@main",
+            is_active=True,
+            is_destination=True,
+            is_default_destination=True,
+        )
+        session.add(dest_chan)
+        session.commit()
+
+    import backend.services.publisher as pub_mod
+    auth_patcher = patch.object(pub_mod, "check_channel_authorization", return_value=(True, None))
+    auth_patcher.start()
+
     yield {
         "db_name": db_name,
         "sync_url": disposable_url_sync,
@@ -151,6 +173,7 @@ def disposable_pg_db(isolated_storage):
     }
 
     # Teardown
+    auth_patcher.stop()
     ct_tasks.SyncSessionLocal = old_ct_sync
     db_mod.SyncSessionLocal = old_db_sync
     sync_engine.dispose()
@@ -266,6 +289,7 @@ async def test_p3_02_stable_logical_idempotency_key(override_db, client, isolate
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -369,6 +393,7 @@ async def test_p3_04_immediate_persistence_of_remote_video_id(override_db, clien
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -421,6 +446,7 @@ async def test_p3_05_safe_remote_upload_reconciliation(override_db, client, isol
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             publish_idempotency_key=idemp_key,
             status="completed"
         )
@@ -469,6 +495,7 @@ async def test_p3_06_manual_review_gating_blocks_auto_retry(override_db, client,
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -525,6 +552,7 @@ async def test_p3_07_permanent_error_non_retryable(override_db, client, isolated
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -569,6 +597,7 @@ async def test_p3_08_cooperative_cancellation(override_db, client, isolated_stor
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -685,6 +714,7 @@ async def test_p3_10_storage_reservation_invariant_and_durable_dispatch(override
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             publish_started_at=datetime.now(timezone.utc) - timedelta(minutes=5),  # Stranded job
             status="completed"
         )
@@ -724,6 +754,7 @@ async def test_p3_10_storage_reservation_invariant_and_durable_dispatch(override
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             publish_started_at=datetime.now(timezone.utc) - timedelta(minutes=5),
             status="completed"
         )
@@ -760,6 +791,7 @@ async def test_p3_11_video_tracking_queue_auto_optimizer_enqueued(override_db, c
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)
@@ -858,6 +890,7 @@ async def test_p3_14_resumable_upload_chunking_and_thumbnail_support(isolated_st
             description="Testing chunk progress",
             thumbnail_path=thumb_file,
             idempotency_key="idemp_chunk_test",
+            channel_id="ch_main",
             progress_callback=track_cb
         )
 
@@ -888,6 +921,7 @@ async def test_p3_15_reconciliation_enqueues_tracking_queue(override_db, isolate
             duration=10.0,
             output_path=str(out_file),
             publish_status=PublishStatus.QUEUED.value,
+            publish_destination_id="ch_main",
             status="completed"
         )
         session.add(c)

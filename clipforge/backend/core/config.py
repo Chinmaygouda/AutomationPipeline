@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     VERSION: str = "1.0.0"
     DEBUG: bool = True
     SCORING_MODE: str = "prod"  # "prod" or "test"
-    PUBLISH_MODE: str = "test"  # "prod" or "test"
+    PUBLISH_MODE: str = "prod"  # "prod" or "test"
 
     # Security
     SECRET_KEY: str = "clipforge_default_secret_key_change_in_prod"

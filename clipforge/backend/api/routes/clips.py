@@ -1239,6 +1239,36 @@ async def publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
     if clip.publish_status == "published":
         return {"message": "Already published", "youtube_short_id": clip.youtube_short_id}
 
+    if not clip.publish_destination_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Publish destination channel is required. Please assign a destination channel before publishing."
+        )
+
+    from backend.models.models import Channel
+    dest_res = await db.execute(
+        select(Channel).where(
+            (Channel.id == clip.publish_destination_id) | (Channel.youtube_channel_id == clip.publish_destination_id),
+            Channel.is_destination == True,
+            Channel.is_active == True,
+        )
+    )
+    dest_channel = dest_res.scalar_one_or_none()
+    if not dest_channel:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid destination channel: not found, inactive, or not an authorized destination."
+        )
+
+    from backend.services.publisher import check_channel_authorization
+    if not check_channel_authorization(dest_channel.youtube_channel_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Destination channel is not authorized or OAuth credentials are invalid."
+        )
+
+    resolved_channel_id = str(dest_channel.youtube_channel_id or dest_channel.id)
+
     tags = []
     if clip.tags:
         try:
@@ -1246,36 +1276,69 @@ async def publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
         except Exception:
             tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
 
+    import asyncio
     try:
-        result_yt = upload_short(
+        result_yt = await asyncio.to_thread(
+            upload_short,
             video_path=Path(clip.output_path),
             title=clip.title or "My Short",
             description=clip.description or "",
             tags=tags,
             thumbnail_path=Path(clip.thumbnail_path) if clip.thumbnail_path else None,
-            privacy=clip.privacy or "public",
-            made_for_kids=clip.made_for_kids or False,
+            privacy="private",
+            made_for_kids=clip.made_for_kids if isinstance(clip.made_for_kids, bool) else None,
             category=clip.category or "22",
+            channel_id=resolved_channel_id,
+            clip_id=clip.id,
         )
         youtube_short_id = result_yt["id"]
+        confirmed_privacy = result_yt.get("privacy", "unconfirmed")
+        clip.youtube_short_id = youtube_short_id
+        clip.privacy = confirmed_privacy
 
-        # Post pinned comment if set
+        # Post pinned comment if set (non-blocking)
         if clip.pinned_comment:
             try:
-                post_pinned_comment(youtube_short_id, clip.pinned_comment)
+                await asyncio.to_thread(post_pinned_comment, youtube_short_id, clip.pinned_comment)
             except Exception as ce:
                 print(f"[Publish] Pinned comment failed: {ce}")
 
-        clip.publish_status = "published"
+        remediation = result_yt.get("remediation")
+        is_confirmed_private = result_yt.get("privacy_confirmed") if "privacy_confirmed" in result_yt else (confirmed_privacy == "private" and not remediation)
+
+        if is_confirmed_private:
+            clip.publish_status = "published"
+            msg = "Published successfully"
+        else:
+            clip.publish_status = "manual_review"
+            if remediation == "auto_remediated_to_private":
+                clip.publish_error = (
+                    f"Operational Alert: Video {youtube_short_id} returned 'public' upon upload; "
+                    f"auto-remediated to 'private' via safe update and verified via read-back. Preserved for review."
+                )
+                msg = "Upload completed with privacy mismatch; auto-remediated to private and verified. Manual review required."
+            elif remediation and any(k in remediation for k in ("exception", "failed", "still_public", "readback", "incomplete")):
+                clip.publish_error = (
+                    f"CRITICAL PRIVACY ALERT: Video {youtube_short_id} returned 'public' and remediation could not be confirmed ({remediation}). "
+                    f"VIDEO MAY BE PUBLIC ON YOUTUBE!"
+                )
+                msg = "CRITICAL: Upload returned public and auto-remediation could not be confirmed! Video may be public on YouTube."
+            else:
+                clip.publish_error = f"Remote privacy mismatch or unconfirmed: '{confirmed_privacy}'"
+                msg = "Upload completed with privacy mismatch; manual review required"
+
         clip.youtube_short_id = youtube_short_id
         clip.published_at = datetime.utcnow()
         clip.metadata_status = "approved"
         await db.commit()
 
         return {
-            "message": "Published successfully",
+            "message": msg,
             "youtube_short_id": youtube_short_id,
             "url": result_yt["url"],
+            "privacy": confirmed_privacy,
+            "status": clip.publish_status,
+            "remediation": remediation,
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"YouTube upload failed: {e}")

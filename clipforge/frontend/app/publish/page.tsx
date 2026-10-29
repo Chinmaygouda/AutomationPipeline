@@ -488,6 +488,15 @@ function PublishPageContent() {
 
   const handleActionSubmit = async () => {
     if (!selectedClip) return;
+    if (!selectedDestinationId) {
+      setError('Please select an authorized publishing destination channel before publishing.');
+      return;
+    }
+    const matchedDest = destinations.find(d => d.id === selectedDestinationId);
+    if (!matchedDest || matchedDest.is_authorized === false) {
+      setError('The selected destination channel is inactive, unauthorized, or not configured.');
+      return;
+    }
     setPublishing(true);
     setError('');
     setMsg('');
@@ -495,7 +504,7 @@ function PublishPageContent() {
       if (form.scheduleDate) {
         await schedulePublish({
           clip_id: selectedClip.id,
-          destination_channel_id: selectedDestinationId || undefined,
+          destination_channel_id: selectedDestinationId,
           scheduled_at: new Date(form.scheduleDate).toISOString(),
           title: form.title,
           description: form.description,
@@ -510,7 +519,7 @@ function PublishPageContent() {
       } else {
         const res = await publishNow({
           clip_id: selectedClip.id,
-          destination_channel_id: selectedDestinationId || undefined,
+          destination_channel_id: selectedDestinationId,
           title: form.title,
           description: form.description,
           privacy: form.privacy,
@@ -570,6 +579,12 @@ function PublishPageContent() {
   };
 
   const currentPrivacy = getPrivacyDetails();
+  const isSubmitDisabled =
+    publishing ||
+    !selectedClip ||
+    !form.title.trim() ||
+    !selectedDestinationId ||
+    destinations.find(d => d.id === selectedDestinationId)?.is_authorized === false;
 
   return (
     <div className="animate-fade-up">
@@ -806,16 +821,16 @@ function PublishPageContent() {
 
                         <button 
                           onClick={handleActionSubmit}
-                          disabled={publishing || !form.title.trim() || !!(authInfo && !authInfo.authenticated)}
+                          disabled={isSubmitDisabled}
                           style={{
-                            background: publishing || !form.title.trim() ? '#333' : '#3ea6ff',
-                            color: publishing || !form.title.trim() ? '#777' : '#000',
+                            background: isSubmitDisabled ? '#333' : '#3ea6ff',
+                            color: isSubmitDisabled ? '#777' : '#000',
                             border: 'none',
                             borderRadius: 18,
                             padding: '6px 14px',
                             fontSize: 12,
                             fontWeight: 700,
-                            cursor: publishing || !form.title.trim() ? 'not-allowed' : 'pointer',
+                            cursor: isSubmitDisabled ? 'not-allowed' : 'pointer',
                             transition: 'all 0.2s'
                           }}
                         >
@@ -1064,17 +1079,17 @@ function PublishPageContent() {
                     <div style={{ padding: 12, borderTop: '1px solid #222' }}>
                       <button
                         onClick={handleActionSubmit}
-                        disabled={publishing || !form.title.trim() || !!(authInfo && !authInfo.authenticated)}
+                        disabled={isSubmitDisabled}
                         style={{
                           width: '100%',
-                          background: publishing || !form.title.trim() ? '#2c2c2c' : 'linear-gradient(135deg, var(--accent), var(--accent-2))',
-                          color: publishing || !form.title.trim() ? '#666' : '#0d141d',
+                          background: isSubmitDisabled ? '#2c2c2c' : 'linear-gradient(135deg, var(--accent), var(--accent-2))',
+                          color: isSubmitDisabled ? '#666' : '#0d141d',
                           border: 'none',
                           borderRadius: 20,
                           padding: '12px 0',
                           fontSize: 14,
                           fontWeight: 700,
-                          cursor: publishing || !form.title.trim() ? 'not-allowed' : 'pointer',
+                          cursor: isSubmitDisabled ? 'not-allowed' : 'pointer',
                           transition: 'all 0.2s'
                         }}
                       >

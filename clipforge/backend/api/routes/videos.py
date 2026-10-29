@@ -18,6 +18,47 @@ import json
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
 
+def validate_clip_mode_and_duration(
+    clip_mode: str | None,
+    max_clip_duration: int | None,
+    target_duration: float | None
+) -> str:
+    """
+    Validate clip_mode and Shorts duration bounds (15-60s).
+    Enforce that AI scoring requires at least one configured AI provider with zero fallback.
+    """
+    from backend.services.llm_router import is_ai_provider_configured
+
+    effective_mode = clip_mode or "ai_highlights"
+    if effective_mode not in ("ai_highlights", "equal_split"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid clip_mode '{effective_mode}'. Must be 'ai_highlights' or 'equal_split'."
+        )
+
+    if effective_mode == "ai_highlights":
+        if not is_ai_provider_configured():
+            raise HTTPException(
+                status_code=503,
+                detail="No AI provider configured for clip scoring. Please configure OPENROUTER_API_KEY or NVIDIA_API_KEY."
+            )
+
+    if max_clip_duration is not None:
+        if not (15 <= max_clip_duration <= 60):
+            raise HTTPException(
+                status_code=400,
+                detail=f"max_clip_duration must be between 15 and 60 seconds (got {max_clip_duration})."
+            )
+    if target_duration is not None:
+        if not (15.0 <= target_duration <= 60.0):
+            raise HTTPException(
+                status_code=400,
+                detail=f"target_duration must be between 15.0 and 60.0 seconds (got {target_duration})."
+            )
+
+    return effective_mode
+
+
 @router.post("/url")
 async def process_youtube_url(
     url: str = Form(...),
@@ -40,10 +81,27 @@ async def process_youtube_url(
     """Submit a YouTube URL for processing."""
     from backend.tasks.orchestration import start_video_processing_task
 
+    # Validate mode and duration bounds
+    clip_mode = validate_clip_mode_and_duration(clip_mode, max_clip_duration, target_duration)
+
     # Validate URL
     yt_id = extract_youtube_id(url)
     if not yt_id:
         raise HTTPException(status_code=400, detail="Invalid YouTube URL")
+
+    # Guard: Check if video is a ClipForge-generated Short (prevent self-ingestion)
+    from backend.services.provenance import check_is_clipforge_short
+    is_short, cf_clip, parent_v = await check_is_clipforge_short(db, yt_id)
+    if is_short:
+        parent_title = parent_v.title if parent_v else "Original Source Video"
+        parent_id = parent_v.youtube_id if parent_v else "unknown"
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Self-ingestion blocked: '{yt_id}' is a ClipForge-generated output Short "
+                f"(origin: '{parent_title}' [{parent_id}]). Output Shorts cannot be processed as source inputs."
+            )
+        )
 
     # Parse destination_ids if provided
     parsed_destination_ids = None
@@ -91,6 +149,7 @@ async def process_youtube_url(
         "channel_id": channel_id,
         "target_duration": target_duration,
         "segmentation_strategy": segmentation_strategy,
+        "source_type": "youtube",
     }
 
     job = Job(
@@ -162,6 +221,11 @@ async def process_youtube_urls_batch(
 
     if not req.urls:
         raise HTTPException(status_code=400, detail="No URLs provided in batch request")
+
+    # Validate mode and duration bounds across the batch
+    effective_clip_mode = validate_clip_mode_and_duration(
+        req.clip_mode, req.max_clip_duration, req.target_duration
+    )
 
     results = []
     skipped = []
@@ -271,6 +335,9 @@ async def upload_video_file(
     if not file.filename.lower().endswith((".mp4", ".mov", ".avi", ".mkv", ".webm")):
         raise HTTPException(status_code=400, detail="Unsupported file format. Use MP4, MOV, AVI, MKV, or WebM")
 
+    # Validate mode and duration bounds
+    clip_mode = validate_clip_mode_and_duration(clip_mode, max_clip_duration, target_duration)
+
     # Save uploaded file
     video_id = str(uuid.uuid4())
     upload_dir = settings.UPLOAD_DIR / video_id
@@ -299,6 +366,8 @@ async def upload_video_file(
         "publish_destination_id": publish_destination_id,
         "target_duration": target_duration,
         "segmentation_strategy": segmentation_strategy,
+        "source_type": "local",
+        "local_path": str(file_path),
     }
 
     job = Job(

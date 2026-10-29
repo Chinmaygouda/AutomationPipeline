@@ -10,9 +10,14 @@ const __dirname = path.dirname(__filename);
 const AUDIT_DIR = path.resolve(__dirname, '../../audit_artifacts/phase_2_1_verification');
 const BRAIN_DIR = 'C:/Users/Chinmaygouda/.gemini/antigravity-ide/brain/607b38c3-5af0-4c06-aaf7-399b1e366339';
 
-const CLIPS_URL = 'http://localhost:3000/clips';
+const CLIPS_URL = process.env.CLIPS_URL || 'http://localhost:3000/clips';
 
 test('Phase 2.1 Real Browser End-to-End Verification: Clip Preview AI Enhancements (Hooks, B-Roll, SFX)', async (t) => {
+  if (process.env.RUN_LIVE_E2E !== 'true') {
+    t.skip('Skipped: RUN_LIVE_E2E=true environment flag is required to run live browser verification tests');
+    return;
+  }
+
   if (!fs.existsSync(AUDIT_DIR)) {
     fs.mkdirSync(AUDIT_DIR, { recursive: true });
   }

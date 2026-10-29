@@ -236,7 +236,7 @@ class Clip(Base):
     youtube_short_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    privacy: Mapped[str] = mapped_column(String(50), default="public", server_default="public")
+    privacy: Mapped[str] = mapped_column(String(50), default="private", server_default="private")
     made_for_kids: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     age_restricted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     tags: Mapped[str | None] = mapped_column(Text, nullable=True)          # JSON array string

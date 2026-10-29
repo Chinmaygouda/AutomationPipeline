@@ -10,6 +10,7 @@ from sqlalchemy import select, desc, func, case
 from backend.models.database import get_db, AsyncSessionLocal
 from backend.models.models import Job, JobStatus, Video
 from backend.services.downloader import extract_youtube_id
+from backend.core.sanitizer import sanitize_user_facing_error
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
@@ -83,7 +84,7 @@ def _job_dict(j: Job, video: Video | None = None) -> dict:
         "status": j.status,
         "progress": j.progress,
         "current_step": j.current_step,
-        "error_message": j.error_message,
+        "error_message": sanitize_user_facing_error(j.error_message),
         "celery_task_id": j.celery_task_id,
         "config": json.loads(j.config) if j.config else {},
         "pipeline_started_at": j.pipeline_started_at.isoformat() if j.pipeline_started_at else None,
@@ -244,7 +245,7 @@ async def get_job_stats(include_test: bool = False, db: AsyncSession = Depends(g
         "last_failure": {
             "job_id": last_fail.id if last_fail else None,
             "source_title": last_fail.source_title if last_fail else None,
-            "error": last_fail.error_message if last_fail else None,
+            "error": sanitize_user_facing_error(last_fail.error_message) if last_fail else None,
             "failed_at": last_fail.updated_at.isoformat() if last_fail and last_fail.updated_at else None,
         } if last_fail else None,
     }
@@ -404,8 +405,92 @@ async def retry_failed_job(job_id: str, db: AsyncSession = Depends(get_db)):
             status_code=400,
             detail=f"Job is not in 'failed' state (current: '{job.status}'). Only failed jobs can be retried."
         )
-    if not job.source_url:
-        raise HTTPException(status_code=400, detail="Job has no source_url — cannot retry without original URL")
+
+    # Determine source type and config
+    config = {}
+    if job.config:
+        try:
+            config = json.loads(job.config)
+        except Exception:
+            pass
+
+    source_type = config.get("source_type")
+    raw_source = job.source_url or ""
+    is_youtube = False
+
+    from backend.services.downloader import extract_youtube_id
+    if source_type == "youtube":
+        is_youtube = True
+    elif source_type == "local":
+        is_youtube = False
+    else:
+        # Infer from source_url
+        if raw_source.startswith("http://") or raw_source.startswith("https://") or extract_youtube_id(raw_source):
+            is_youtube = True
+        else:
+            is_youtube = False
+
+    resolved_local_path = None
+    if is_youtube:
+        if not raw_source:
+            raise HTTPException(status_code=400, detail="Job has no source_url — cannot retry without original YouTube URL")
+
+        # Guard: Check ClipForge-generated Short provenance
+        from backend.services.provenance import check_is_clipforge_short
+        is_short, cf_clip, parent_v = await check_is_clipforge_short(db, raw_source)
+        if is_short:
+            parent_title = parent_v.title if parent_v else "Original Source Video"
+            parent_id = parent_v.youtube_id if parent_v else (cf_clip.video_id if cf_clip else "unknown")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot retry job {job_id}: the input '{raw_source}' is a ClipForge-generated output Short "
+                    f"(origin: '{parent_title}', ID: {parent_id}). Output Shorts cannot be processed as source inputs. "
+                    f"To re-generate clips, retry or re-process the original source video instead."
+                )
+            )
+    else:
+        # Local upload source: locate and verify file on disk
+        from pathlib import Path
+        from backend.core.config import settings
+        candidate_paths = []
+        if config.get("local_path"):
+            candidate_paths.append(Path(config["local_path"]))
+
+        # Check Video record if linked
+        if job.video_id:
+            vq = await db.execute(select(Video).where(Video.id == job.video_id))
+            vid_rec = vq.scalar_one_or_none()
+            if vid_rec and vid_rec.local_path:
+                candidate_paths.append(Path(vid_rec.local_path))
+                candidate_paths.append(settings.UPLOAD_DIR / vid_rec.local_path)
+                candidate_paths.append(settings.STORAGE_DIR / vid_rec.local_path)
+
+        # Check standard upload dir by job_id
+        candidate_paths.append(settings.UPLOAD_DIR / job_id / "video.mp4")
+        if job.video_id:
+            candidate_paths.append(settings.UPLOAD_DIR / job.video_id / "video.mp4")
+
+        # Check raw_source as path
+        if raw_source:
+            candidate_paths.append(Path(raw_source))
+
+        for cp in candidate_paths:
+            try:
+                if cp.exists() and cp.is_file() and cp.stat().st_size > 0:
+                    resolved_local_path = str(cp.resolve())
+                    break
+            except Exception:
+                pass
+
+        if not resolved_local_path:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot retry local upload job {job_id}: the retained original file has expired or was removed "
+                    f"from disk. Please upload the file again to start a new job."
+                )
+            )
 
     # Reset job status to pending
     job.status = JobStatus.PENDING.value
@@ -417,25 +502,27 @@ async def retry_failed_job(job_id: str, db: AsyncSession = Depends(get_db)):
     # Re-queue as a fresh Celery task
     try:
         from backend.tasks.orchestration import start_video_processing_task
-        import json
-        
-        config = {}
-        if job.config:
-            try:
-                config = json.loads(job.config)
-            except:
-                pass
-                
+
         kwargs = {
             "job_id": job.id,
-            "youtube_url": job.source_url,
-            "auto_publish": False,
-            "clip_mode": "manual",
+            "clip_mode": config.get("clip_mode", "ai_highlights"),
+            "max_clip_duration": config.get("max_clip_duration"),
+            "target_duration": config.get("target_duration"),
+            "segmentation_strategy": config.get("segmentation_strategy"),
+            "reframe_mode": config.get("reframe_mode"),
+            "enable_broll": config.get("enable_broll", False),
+            "enable_hook": config.get("enable_hook", False),
+            "target_language": config.get("target_language"),
+            "clips_count": config.get("clips_count"),
+            "num_clips": config.get("clips_count"),
+            "publish_destination_id": config.get("publish_destination_id"),
         }
-        
-        if "publish_destination_id" in config:
-            kwargs["publish_destination_id"] = config["publish_destination_id"]
-            
+
+        if is_youtube:
+            kwargs["youtube_url"] = raw_source
+        else:
+            kwargs["local_path"] = resolved_local_path
+
         task = start_video_processing_task.apply_async(
             kwargs=kwargs,
             task_id=job.id
@@ -448,7 +535,8 @@ async def retry_failed_job(job_id: str, db: AsyncSession = Depends(get_db)):
     return {
         "status": "retried",
         "job_id": job.id,
+        "source_type": "youtube" if is_youtube else "local",
         "new_celery_task_id": task.id,
-        "source_url": job.source_url,
+        "source": raw_source if is_youtube else resolved_local_path,
         "message": "Job re-queued successfully. Monitor progress at GET /api/jobs/{job_id}",
     }

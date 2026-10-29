@@ -103,13 +103,13 @@
 #### `BE-VID-002` — Ingest Single YouTube URL
 - **Method & Path:** `POST /api/videos/url`
 - **Router / Handler:** `backend/api/routes/videos.py:53` (`process_youtube_url`)
-- **Purpose:** Ingests a single YouTube URL, creates a Video record, creates a Job record, and dispatches processing to Celery. Supports AI Highlights and Equal Split (`clip_mode == "equal_split"` mapping to `segmentation_strategy = "equal_splits"` and `target_duration = max_clip_duration`).
+- **Purpose:** Ingests a single YouTube URL, creates a Video record, creates a Job record, and dispatches processing to Celery. Supports AI Highlights and Equal Split (`clip_mode == "equal_split"` mapping to `segmentation_strategy = "equal_splits"` and `target_duration = max_clip_duration`). Enforces `check_is_clipforge_short`: rejects ClipForge-generated output Shorts with HTTP 400 (`Self-ingestion blocked...`).
 - **Request Input:** Form Data / JSON: `url`, `max_clip_duration`, `clip_mode` (optional), `clips_count` (optional), `target_duration` (optional), `segmentation_strategy` (optional), `layout_preset`, `channel_id`, `config`.
 - **Response:** `200 OK` -> `{"video_id": str, "job_id": str, "status": "queued"}`.
 - **Dependencies:** Celery (`start_video_processing_task.apply_async`), PostgreSQL (`Video`, `Job`).
 - **Frontend Usage:** `submitYouTubeUrl()` / `submitVideoUrl()` in `frontend/lib/api.ts` -> Quick submit modal on Dashboard.
-- **Tests:** `backend/tests/test_channel_video_selection_workflow.py`, `backend/tests/test_equal_splits.py`
-- **Current Status:** Verified working.
+- **Tests:** `backend/tests/test_channel_video_selection_workflow.py`, `backend/tests/test_equal_splits.py`, `backend/tests/test_monitoring_backend_audit.py`
+- **Current Status:** Verified working (CF-DEF-022 Hardened).
 
 #### `BE-VID-003` — Ingest YouTube URLs Batch
 - **Method & Path:** `POST /api/videos/batch`
@@ -186,8 +186,8 @@
 
 #### `BE-CLP-009` — Publish Clip Directly
 - **Method & Path:** `POST /api/clips/{clip_id}/publish`
-- **Router / Handler:** `backend/api/routes/clips.py:295` (`publish_clip`)
-- **Purpose:** Dispatches immediate upload of the clip to YouTube via Celery `publish_clip_task`.
+- **Router / Handler:** `backend/api/routes/clips.py:1225` (`publish_clip`)
+- **Purpose:** Dispatches immediate upload of the clip to YouTube enforcing `privacy="private"`. Validates remote response: marks `published` if confirmed private; otherwise flags `manual_review` with diagnostic error, preserving the video ID.
 - **Current Status:** Verified working.
 
 #### `BE-CLP-010` — Retention Analysis
@@ -295,8 +295,9 @@
 #### `BE-JOB-008` — Retry Failed Job
 - **Method & Path:** `POST /api/jobs/{job_id}/retry`
 - **Router / Handler:** `backend/api/routes/jobs.py:270` (`retry_failed_job`)
-- **Purpose:** Resets error states, restores configuration, and re-dispatches pipeline task.
-- **Current Status:** Verified working.
+- **Purpose:** Resets error states, restores configuration, and re-dispatches pipeline task. Enforces `check_is_clipforge_short`: rejects retrying jobs whose `source_url` is a ClipForge-generated output Short with HTTP 400 (`Cannot retry job... source is a ClipForge-generated output Short... Reprocessing output Shorts is disallowed.`). Strictly preserves retry for authentic full-length source videos (e.g. `m5hidzW-_i0`).
+- **Tests:** `backend/tests/test_monitoring_backend_audit.py`
+- **Current Status:** Verified working (CF-DEF-022 Hardened).
 
 #### `BE-JOB-009` — WebSocket Real-Time Progress Stream
 - **Method & Path:** `WS /api/jobs/ws/{job_id}`
@@ -315,19 +316,22 @@
 - **Frontend Usage:** `getChannels()` in `frontend/lib/api.ts` -> `frontend/app/automation/page.tsx`.
 - **Current Status:** Verified working.
 
-#### `BE-CHN-002` — Add Monitored Channel
+#### `BE-CHN-002` — Add Monitored Channel (CF-DEF-023 Destination Contract)
 - **Method & Path:** `POST /api/channels/`
 - **Router / Handler:** `backend/api/routes/channels.py:150` (`add_channel`)
 - **Purpose:** Resolves YouTube handle/URL via RSS/HTML parser, registers channel with processing profile and automated clipping toggles.
+- **Validation Contract (CF-DEF-023):** If `auto_publish=True`, `publish_destination_id` is mandatory (HTTP 422 Unprocessable Entity if omitted). Destination channel must exist, have `is_destination=True`, and `is_active=True` (HTTP 400 Bad Request otherwise).
 - **Frontend Usage:** `addChannel()` in `frontend/lib/api.ts` -> Add channel form on `/automation`.
-- **Tests:** `backend/tests/test_automatic_channel_monitoring_and_decision_lifecycle.py`
-- **Current Status:** Verified working.
+- **Tests:** `backend/tests/test_monitoring_backend_audit.py`, `backend/tests/test_automatic_channel_monitoring_and_decision_lifecycle.py`
+- **Current Status:** Verified working (CF-DEF-023 Destination Enforced).
 
-#### `BE-CHN-003` — Update Channel Configuration
+#### `BE-CHN-003` — Update Channel Configuration (CF-DEF-023 Destination Contract)
 - **Method & Path:** `PATCH /api/channels/{channel_id}`
 - **Router / Handler:** `backend/api/routes/channels.py:220` (`update_channel`)
 - **Purpose:** Updates channel monitoring flags, default destination, or processing profile.
-- **Current Status:** Verified working.
+- **Validation Contract (CF-DEF-023):** Enabling `auto_publish=True` requires a valid active destination channel on the record or payload (HTTP 400 if missing or inactive). If `publish_destination_id` is cleared (`""` or `None`), `channel.auto_publish` is automatically set to `False`.
+- **Tests:** `backend/tests/test_monitoring_backend_audit.py`
+- **Current Status:** Verified working (CF-DEF-023 Destination Enforced).
 
 #### `BE-CHN-004` — Delete Monitored Channel
 - **Method & Path:** `DELETE /api/channels/{channel_id}`
@@ -341,21 +345,23 @@
 - **Purpose:** Immediately queries YouTube RSS feed for new uploads and creates pending decisions.
 - **Current Status:** Verified working.
 
-#### `BE-CHN-006` — Get Channel Discovered Videos (Paginated)
+#### `BE-CHN-006` — Get Channel Discovered Videos (Paginated & Sorted)
 - **Method & Path:** `GET /api/channels/{channel_id}/videos`
 - **Router / Handler:** `backend/api/routes/channels.py:355` (`get_channel_recent_videos`)
-- **Purpose:** Returns paginated list of videos discovered on the channel (`items`, `page`, `page_size`, `has_more`).
+- **Purpose:** Returns paginated list of videos discovered on the channel (`items`, `page`, `page_size`, `has_more`, `sort`, `scan_scope`). Supports deterministic sorting by `latest` (chronological) or `most_viewed` (ranked descending by YouTube `view_count` with tie-breakers `(-view_count, -sort_ts, id)` within configurable `scan_depth` window, default 50). Channel URLs targeting handles without trailing sub-tabs automatically normalize to `/videos` to guarantee full multi-page pagination.
+- **Query Parameters:** `page` (int, default 1), `page_size` (int, default 8), `sort` (str: `latest` | `most_viewed`, default `latest`), `scan_depth` (int, 10–250, default 50).
+- **Item Fields:** `id`, `title`, `url`, `duration`, `thumbnail`, `published_at`, `view_count`, `is_processed` (only true if completed or clip produced), `decision_status`, `job_id`, `job_status`, `job_error`, `is_generated_short` (bool), `parent_source_id` (str | None), `parent_source_title` (str | None), `generated_short_title` (str | None).
 - **Frontend Usage:** `getChannelVideos()` in `frontend/lib/api.ts` -> Video cards on `/automation`.
-- **Current Status:** Verified working.
+- **Current Status:** Verified working (Audit repairs: SORT, PAGE & CF-DEF-022 self-ingestion identification resolved).
 
-#### `BE-CHN-007` — Process Discovered Channel Video (Defect 2 Repaired)
+#### `BE-CHN-007` — Process Discovered Channel Video (Defect 2 & CF-DEF-022 Hardened)
 - **Method & Path:** `POST /api/channels/{channel_id}/process-video`
 - **Router / Handler:** `backend/api/routes/channels.py:445` (`process_channel_video`)
-- **Purpose:** Submits a discovered video for processing. Creates a `VideoDecision` with `awaiting_settings`, synchronizes `Job` record with `source_title`, dispatches Celery task, and returns `{job_id, status: "queued"}`.
-- **Repaired Defect:** Previously created decisions with `resolved_custom` prematurely, causing `resolve_video_decision_sync` to skip job creation and return `job_id=None`. Now guaranteed to persist `Job` and return real `job_id`.
+- **Purpose:** Submits a discovered video for processing. Enforces `check_is_clipforge_short`: if video ID matches `Clip.youtube_short_id`, rejects with HTTP 400 (`Self-ingestion blocked: '{video_id}' is a ClipForge-generated output Short...`). Otherwise, creates a `VideoDecision` with `awaiting_settings`, synchronizes `Job` record with `source_title`, dispatches Celery task, and returns `{job_id, status: "queued"}`.
+- **Repaired Defect:** Previously created decisions with `resolved_custom` prematurely; now guarantees durable `Job` creation and blocks output Shorts from being processed as inputs.
 - **Frontend Usage:** `processChannelVideo()` in `frontend/lib/api.ts` -> "⚡ Defaults" button on `/automation`.
-- **Tests:** `backend/tests/test_automation_repairs.py::test_process_channel_video_creates_job_and_returns_job_id`
-- **Current Status:** Verified working (Defect 2 Resolved).
+- **Tests:** `backend/tests/test_automation_repairs.py`, `backend/tests/test_monitoring_backend_audit.py`
+- **Current Status:** Verified working (Defect 2 & CF-DEF-022 Resolved).
 
 #### `BE-CHN-008` — Process Channel Videos Batch (Defect 1 New Endpoint)
 - **Method & Path:** `POST /api/channels/{channel_id}/process-videos-batch`
@@ -373,11 +379,11 @@
 - **Purpose:** Returns active decisions within their 20-second countdown window or 120-second customization lease.
 - **Current Status:** Verified working.
 
-#### `BE-CHN-010` — Decision History Audit Log
+#### `BE-CHN-010` — Decision History Audit Log (Audit Provenance & Error Repair)
 - **Method & Path:** `GET /api/channels/decisions/history`
 - **Router / Handler:** `backend/api/routes/channels.py:715` (`list_decision_history`)
-- **Purpose:** Audit log showing decision resolution method (`resolved_defaults`, `resolved_custom`, `cancelled`) with IST timestamps.
-- **Current Status:** Verified working.
+- **Purpose:** Audit log showing decision resolution method (`resolved_defaults`, `resolved_custom`, `cancelled`) with IST timestamps, enriched with full source video provenance (`source_video_title`, `source_youtube_id`, `source_youtube_url`, `thumbnail_url`) and explicit error message tracking (`error_message`, `job_error`, `current_step`) from joined `Job` and `Video` models.
+- **Current Status:** Verified working (Audit repair: PROV resolved).
 
 #### `BE-CHN-011` to `BE-CHN-014` — Decision Lifecycle Actions
 - **Method & Path:**
@@ -387,6 +393,26 @@
   - `POST /api/channels/decisions/{decision_id}/cancel` (`cancel_decision`)
 - **Router / Handler:** `backend/api/routes/channels.py:740-805`
 - **Purpose:** Interactive lifecycle controls for countdown toast banner on `/automation`.
+- **Current Status:** Verified working.
+
+#### `BE-CHN-015` — Historical Video Selection & Preview
+- **Method & Path:** `POST /api/channels/{channel_id}/historical-preview`
+- **Router / Handler:** `backend/api/routes/channels.py:763` (`preview_historical_selection`)
+- **Purpose:** Generates a deterministic preview of candidate videos for backfill according to 4 selection modes: `latest` ($N$ videos, optional cutoff date), `most_viewed` ($N$ videos with verified view count sorting & tie-breakers), `uploaded_since` (earliest upload date & cap), and `new_only` (continuous monitoring only). Automatically checks database deduplication against `Video` and `VideoDecision` tables, resolves clip publication states, verifies destination channel, and returns summary metrics (`eligible_found`, `already_processed`, `will_queue`, `effective_privacy: private`).
+- **Request Input:** JSON Body: `{"mode": "latest" | "most_viewed" | "uploaded_since" | "new_only", "count": int, "since_date": Optional[str], "max_search_depth": int}`.
+- **Response:** `200 OK` -> `{"channel_id": str, "mode": str, "requested_count": int, "eligible_found": int, "already_processed": int, "will_queue": int, "effective_privacy": "private", "items": List[dict], ...}`.
+- **Frontend Usage:** `getHistoricalPreview()` in `frontend/lib/api.ts` -> "Historical Video Processing" modal on `/automation`.
+- **Tests:** `backend/tests/test_historical_video_selection.py::test_historical_preview_*` (9/9 passed).
+- **Current Status:** Verified working.
+
+#### `BE-CHN-016` — Historical Video Batch Execution
+- **Method & Path:** `POST /api/channels/{channel_id}/historical-process`
+- **Router / Handler:** `backend/api/routes/channels.py:1038` (`process_historical_batch`)
+- **Purpose:** Dispatches selected historical videos into the native monitoring pipeline (`resolve_video_decision_sync`). Deduplicates input IDs, enforces a bounded safety cap (maximum 20 videos per batch), creates durable `VideoDecision` records with status `awaiting_settings`, and guarantees the channel remains `is_active=True` so continuous Auto Monitor operations are preserved.
+- **Request Input:** JSON Body: `{"mode": "latest" | "most_viewed" | "uploaded_since" | "new_only", "video_ids": List[str], "overrides": Optional[dict]}`.
+- **Response:** `200 OK` -> `{"channel_id": str, "mode": str, "total_selected": int, "queued_count": int, "already_processing_count": int, "results": List[dict]}`.
+- **Frontend Usage:** `processHistoricalBatch()` in `frontend/lib/api.ts` -> "🚀 Start Historical Processing" on `/automation`.
+- **Tests:** `backend/tests/test_historical_video_selection.py::test_historical_process_*` (9/9 passed).
 - **Current Status:** Verified working.
 
 ---
