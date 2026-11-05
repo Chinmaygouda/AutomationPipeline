@@ -47,8 +47,12 @@ clipforge/.env
 clipforge/youtube_token.json
 clipforge/tokens/
 clipforge/youtube_token*.json
+uploads/
 clipforge/uploads/
+outputs/
 clipforge/outputs/
+**/uploads/
+**/outputs/
 clipforge/brain/
 clipforge/backend/cookies.txt
 

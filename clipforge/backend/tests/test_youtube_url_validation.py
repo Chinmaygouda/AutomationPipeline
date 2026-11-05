@@ -228,7 +228,8 @@ async def test_api_videos_url_endpoint_parity():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         with patch("backend.services.queue_manager.dispatch_celery_job", return_value="test-task-parity-01"), \
              patch("backend.tasks.orchestration.start_video_processing_task.apply_async") as mock_apply, \
-             patch("backend.tasks.orchestration.start_video_processing_task.delay") as mock_delay:
+             patch("backend.tasks.orchestration.start_video_processing_task.delay") as mock_delay, \
+             patch("backend.services.llm_router.is_ai_provider_configured", return_value=True):
             mock_apply.return_value = MagicMock(id="test-task-parity-01")
             mock_delay.return_value = MagicMock(id="test-task-parity-01")
 
