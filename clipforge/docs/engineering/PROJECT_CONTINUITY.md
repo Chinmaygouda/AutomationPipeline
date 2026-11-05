@@ -915,6 +915,32 @@ Every agent must respect these immutable invariants:
   - Extracted and verified frames at single-speaker (2s) and two-shot (10s, 26s) timestamps. Verified complete elimination of black letterbox bars and zero macroblock artifacts.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 31. 2-Feature Podcast Studio Simplification & Unified Dispatch (`2026-11-06`)
+- **Context & Requirement:** Streamline the Podcast Studio interface from 4 overlapping/confusing modes down to 2 clear, distinct user choices: (1) Standard Podcast with Camera Follower (`camera_following`) and (2) AI Smart Speaker Director (`visibility_driven`). Remove the legacy Manual vs. Advanced top toggle, eliminate the rigid `fixed_two_person` boundary mode and its yellow geometry warnings, and make the 92-shot schedule list collapsible.
+- **Remediation Delivered:**
+  1. Frontend Modal Refactoring (`PodcastSelectionModal.tsx`):
+     - Unified modal header into `🎙️ Podcast & Interview Studio`.
+     - Replaced duplicate dropdowns with an intuitive 2-option selector:
+       * Feature 1: `Standard (Continuous Camera Follower)` — continuous 9:16 vertical view, instant generation without shot analysis.
+       * Feature 2: `AI Smart Director (Dynamic Cuts)` — visibility-driven switching between Speaker A, Speaker B, and Side-by-Side (with live blurred backdrop).
+     - Removed `fixed_two_person` boundary button and all `isGeometryImpossible` warning banners.
+     - Collapsed 92-shot schedule into a compact status pill (`✓ {count} Camera Cuts Detected`) with an optional expandable accordion for power users.
+  2. End-to-End Dispatch & Tasks:
+     - `frontend/app/page.tsx`: Forwards `shotSchedule` and `composition` to API endpoints.
+     - `backend/api/routes/videos.py`: Wired `camera_following` into `is_advanced` dispatch handler.
+     - `backend/tasks/clip_tasks.py`: Added `camera_following` handling to render continuous camera follower video dynamically.
+- **Verification Evidence:**
+  - TypeScript Compiler: `npx tsc --noEmit` (**0 errors, exit code 0**).
+  - Frontend Test Suite: `npm test` (**135 passed, 0 failed**).
+  - Backend Layout Pytest: `backend/tests/test_podcast_layout_features.py` (**31/31 PASSED in Docker**).
+  - Next.js Production Build: `npm run build` (**12/12 static routes compiled successfully**).
+  - Git Commit: `9591709` committed and pushed cleanly to `origin/feature/layout`.
+  - Independent Victory Audit: **VICTORY CONFIRMED**.
+- **Status:** **VERIFIED IMPLEMENTED, AUDITED & PUSHED**.
+
+
 
 
 
