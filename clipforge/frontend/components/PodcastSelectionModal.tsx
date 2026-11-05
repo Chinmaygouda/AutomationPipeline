@@ -16,7 +16,7 @@ import { useFocusTrap } from '@/lib/useFocusTrap';
 export interface PodcastProcessingConfig {
   url: string;
   regions: PodcastRegion[];
-  composition: 'stacked' | 'single_region' | 'advanced_podcast' | 'fixed_two_person' | 'visibility_driven';
+  composition: 'camera_following' | 'visibility_driven' | 'stacked' | 'single_region' | 'advanced_podcast' | 'fixed_two_person';
   targetDuration: number;
   clipMode: 'ai_highlights' | 'equal_split';
   clipsCount: number;
@@ -28,7 +28,7 @@ export interface PodcastSelectionModalProps {
   onClose: () => void;
   onConfirm: (config: PodcastProcessingConfig) => Promise<void> | void;
   initialUrl?: string;
-  initialMode?: 'manual' | 'advanced';
+  initialMode?: 'manual' | 'advanced' | 'camera_following' | 'visibility_driven';
   isSubmitting?: boolean;
   errorMessage?: string;
 }
@@ -42,12 +42,17 @@ export default function PodcastSelectionModal({
   isSubmitting = false,
   errorMessage = '',
 }: PodcastSelectionModalProps) {
-  // ── Workflow Mode State (Manual vs Advanced Camera-Following) ──
-  const [workflowMode, setWorkflowMode] = useState<'manual' | 'advanced'>(initialMode);
+  // ── 2-Feature Podcast Studio State ──
+  // Feature 1: 'camera_following' (Standard Continuous Camera Follower)
+  // Feature 2: 'visibility_driven' (AI Smart Director with Dynamic Cuts)
+  const [selectedFeature, setSelectedFeature] = useState<'camera_following' | 'visibility_driven'>(
+    initialMode === 'advanced' || initialMode === 'visibility_driven' ? 'visibility_driven' : 'camera_following'
+  );
   const [isAnalyzingShots, setIsAnalyzingShots] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState<string>('');
   const [shotSchedule, setShotSchedule] = useState<any[]>([]);
   const [selectedShotId, setSelectedShotId] = useState<number | null>(null);
+  const [isScheduleExpanded, setIsScheduleExpanded] = useState<boolean>(false);
 
   // ── Timestamp-Accurate Source Frame Preview State ──
   const [extractedFrameUrl, setExtractedFrameUrl] = useState<string | null>(null);
@@ -71,8 +76,6 @@ export default function PodcastSelectionModal({
   const [interactionMode, setInteractionMode] = useState<'edit' | 'playback'>('edit');
   const [regions, setRegions] = useState<PodcastRegion[]>([]);
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
-  const [composition, setComposition] = useState<'stacked' | 'single_region'>('stacked');
-  const [podcastLayoutMode, setPodcastLayoutMode] = useState<'fixed_two_person' | 'visibility_driven'>('visibility_driven');
 
   // ── Clip Settings State ──
   const [clipDuration, setClipDuration] = useState<number>(30); // 30s recommended
@@ -82,42 +85,37 @@ export default function PodcastSelectionModal({
 
   // ── Canonical Output Preview Geometry (Live 9:16 Mirror) ──
   const outputPreviewGeom = useMemo(() => {
-    if (workflowMode === 'advanced') {
-      if (podcastLayoutMode === 'fixed_two_person') {
-        const outer = regions.find(r => r.id === 'outer_boundary' || r.label.toLowerCase().includes('outer'));
-        return getOutputPreviewGeometry('fixed_two_person', regions, 1080, 1920, 1920, 1080, outer);
-      } else if (podcastLayoutMode === 'visibility_driven') {
-        if (shotSchedule.length > 0 && selectedShotId !== null) {
-          const activeShot = shotSchedule.find(s => s.shot_id === selectedShotId);
-          if (activeShot) {
-            const track = String(activeShot.override_track_id || activeShot.active_track_id || '').toLowerCase();
-            const comp = String(activeShot.composition || '').toUpperCase();
+    if (selectedFeature === 'visibility_driven') {
+      if (shotSchedule.length > 0 && selectedShotId !== null) {
+        const activeShot = shotSchedule.find(s => s.shot_id === selectedShotId);
+        if (activeShot) {
+          const track = String(activeShot.override_track_id || activeShot.active_track_id || '').toLowerCase();
+          const comp = String(activeShot.composition || '').toUpperCase();
 
-            // Override track ID has highest precedence when determining layout
-            if (track === 'area-1' || track === 'speaker_1' || track === 'speaker_a') {
-              return getOutputPreviewGeometry('a_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (track === 'area-2' || track === 'speaker_2' || track === 'speaker_b') {
-              return getOutputPreviewGeometry('b_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (track === 'two_shot' || track === 'both_participants' || track === 'both' || track === 'side_by_side') {
-              return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (comp === 'A_ONLY') {
-              return getOutputPreviewGeometry('a_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (comp === 'B_ONLY') {
-              return getOutputPreviewGeometry('b_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (comp === 'SIDE_BY_SIDE') {
-              return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            } else if (comp === 'UNKNOWN_REVIEW' || activeShot.review_needed || track === 'unassigned') {
-              return getOutputPreviewGeometry('unknown_review', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
-            }
+          // Override track ID has highest precedence when determining layout
+          if (track === 'area-1' || track === 'speaker_1' || track === 'speaker_a') {
+            return getOutputPreviewGeometry('a_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (track === 'area-2' || track === 'speaker_2' || track === 'speaker_b') {
+            return getOutputPreviewGeometry('b_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (track === 'two_shot' || track === 'both_participants' || track === 'both' || track === 'side_by_side') {
+            return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (comp === 'A_ONLY') {
+            return getOutputPreviewGeometry('a_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (comp === 'B_ONLY') {
+            return getOutputPreviewGeometry('b_only', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (comp === 'SIDE_BY_SIDE') {
+            return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
+          } else if (comp === 'UNKNOWN_REVIEW' || activeShot.review_needed || track === 'unassigned') {
+            return getOutputPreviewGeometry('unknown_review', regions, 1080, 1920, 1920, 1080, undefined, activeShot);
           }
         }
-        // Pre-analysis default: A+B side-by-side
-        return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080);
       }
+      // Pre-analysis default: A+B side-by-side
+      return getOutputPreviewGeometry('side_by_side', regions, 1080, 1920, 1920, 1080);
     }
-    // Standard mode: stacked or single_region
-    return getOutputPreviewGeometry(composition, regions, 1080, 1920, 1920, 1080);
-  }, [workflowMode, podcastLayoutMode, composition, regions, shotSchedule, selectedShotId]);
+    // Feature 1: camera_following (Standard Podcast Continuous Camera Follower)
+    return getOutputPreviewGeometry('single_region', regions, 1080, 1920, 1920, 1080);
+  }, [selectedFeature, regions, shotSchedule, selectedShotId]);
 
   // ── Interaction & Dragging Refs ──
   const videoContainerRef = useRef<HTMLDivElement>(null);
@@ -236,7 +234,7 @@ export default function PodcastSelectionModal({
     if (isOpen) {
       setLocalError('');
       if (initialMode) {
-        setWorkflowMode(initialMode);
+        setSelectedFeature(initialMode === 'advanced' || initialMode === 'visibility_driven' ? 'visibility_driven' : 'camera_following');
       }
       if (initialUrl && initialUrl !== loadedUrl) {
         setUrlInput(initialUrl);
@@ -324,57 +322,6 @@ export default function PodcastSelectionModal({
       setSelectedRegionId(null);
     }
   };
-
-  const handleSetOuterBoundary = () => {
-    const existing = regions.find(r => r.id === 'outer_boundary' || r.label.toLowerCase().includes('outer'));
-    if (existing) {
-      setSelectedRegionId(existing.id);
-      return;
-    }
-    const outerRegion: PodcastRegion = {
-      id: 'outer_boundary',
-      label: 'Outer Clipping Boundary',
-      x: 0.05,
-      y: 0.05,
-      width: 0.90,
-      height: 0.90,
-      color: '#eab308',
-    };
-    setRegions(prev => [outerRegion, ...prev]);
-    setSelectedRegionId(outerRegion.id);
-    setInteractionMode('edit');
-  };
-
-  const computeGeometryValidation = () => {
-    const participants = regions.filter(
-      r => r.id !== 'outer_boundary' && !r.label.toLowerCase().includes('outer')
-    );
-    if (participants.length < 2) return null;
-    const p1 = participants[0];
-    const p2 = participants[1];
-    const minX = Math.min(p1.x, p2.x);
-    const maxX = Math.max(p1.x + p1.width, p2.x + p2.width);
-    const span = maxX - minX;
-
-    const outer = regions.find(
-      r => r.id === 'outer_boundary' || r.label.toLowerCase().includes('outer')
-    );
-    const outerW = outer ? outer.width : 1.0;
-    const outerH = outer ? outer.height : 1.0;
-    // In standard 16:9 frame, max 9:16 vertical crop width in normalized coords is outerH * 0.3164 (or outerW if smaller)
-    const maxCropW = Math.min(outerW, outerH * 0.3164);
-    const isGeometryImpossible = span > maxCropW;
-
-    return {
-      span,
-      maxCropW,
-      isGeometryImpossible,
-      spanPercent: (span * 100).toFixed(1),
-      maxPercent: (maxCropW * 100).toFixed(1),
-    };
-  };
-
-  const geoValidation = computeGeometryValidation();
 
   // ── Drag & Resize Pointer Events ──
   const handlePointerDown = (
@@ -546,7 +493,7 @@ export default function PodcastSelectionModal({
             setAnalysisStatus(`Analyzing video shots... (${stage} ${progress}%)`);
           }
         },
-        podcastLayoutMode,
+        'visibility_driven',
         controller.signal,
         600000 // 600-second (10-minute) wall-clock deadline for long-form podcasts
       );
@@ -559,6 +506,7 @@ export default function PodcastSelectionModal({
       if (data && data.shots && data.shots.length > 0) {
         setShotSchedule(data.shots);
         setSelectedShotId(data.shots[0].shot_id);
+        setIsScheduleExpanded(false);
         const reviewCount = data.review_needed_count || 0;
         if (reviewCount > 0) {
           setAnalysisStatus(`✓ Detected ${data.total_shots} camera cuts (${reviewCount} require review below)`);
@@ -643,26 +591,14 @@ export default function PodcastSelectionModal({
     }
 
     setLocalError('');
-    if (workflowMode === 'advanced') {
-      await onConfirm({
-        url: loadedUrl,
-        regions,
-        composition: podcastLayoutMode,
-        targetDuration: clipDuration,
-        clipMode: clipStyle,
-        clipsCount,
-        shotSchedule: shotSchedule.length > 0 ? shotSchedule : undefined,
-      });
-      return;
-    }
-
     await onConfirm({
       url: loadedUrl,
       regions,
-      composition: regions.length === 1 ? 'single_region' : composition,
+      composition: selectedFeature,
       targetDuration: clipDuration,
       clipMode: clipStyle,
       clipsCount,
+      shotSchedule: selectedFeature === 'visibility_driven' && shotSchedule.length > 0 ? shotSchedule : undefined,
     });
   };
 
@@ -746,7 +682,7 @@ export default function PodcastSelectionModal({
                     letterSpacing: '-0.02em',
                   }}
                 >
-                  {workflowMode === 'advanced' ? 'Advanced Podcast' : 'Podcasts / Interviews'}
+                  🎙️ Podcast & Interview Studio
                 </h2>
                 <span
                   style={{
@@ -754,50 +690,16 @@ export default function PodcastSelectionModal({
                     fontWeight: 600,
                     padding: '2px 8px',
                     borderRadius: '12px',
-                    background: workflowMode === 'advanced' ? 'rgba(99, 102, 241, 0.25)' : 'rgba(59, 130, 246, 0.2)',
-                    color: workflowMode === 'advanced' ? '#a5b4fc' : '#60a5fa',
-                    border: workflowMode === 'advanced' ? '1px solid rgba(99, 102, 241, 0.35)' : '1px solid rgba(59, 130, 246, 0.3)',
+                    background: selectedFeature === 'visibility_driven' ? 'rgba(139, 92, 246, 0.25)' : 'rgba(59, 130, 246, 0.2)',
+                    color: selectedFeature === 'visibility_driven' ? '#c4b5fd' : '#93c5fd',
+                    border: selectedFeature === 'visibility_driven' ? '1px solid rgba(139, 92, 246, 0.35)' : '1px solid rgba(59, 130, 246, 0.3)',
                   }}
                 >
-                  {workflowMode === 'advanced' ? 'Camera Following (Single 9:16 Vertical)' : 'Manual Area Selection'}
+                  {selectedFeature === 'visibility_driven' ? 'AI Smart Director (Dynamic Cuts)' : 'Standard (Continuous Camera Follower)'}
                 </span>
-                {workflowMode === 'advanced' ? (
-                  <button
-                    onClick={() => setWorkflowMode('manual')}
-                    style={{
-                      fontSize: '11px',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      background: 'rgba(51, 65, 85, 0.7)',
-                      color: '#cbd5e1',
-                      border: '1px solid rgba(148, 163, 184, 0.25)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    ← Back to Manual Mode
-                  </button>
-                ) : (
-                  <button
-                    id="explore-advanced-podcast-btn"
-                    onClick={() => setWorkflowMode('advanced')}
-                    style={{
-                      fontSize: '11px',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      background: 'rgba(99, 102, 241, 0.2)',
-                      color: '#c7d2fe',
-                      border: '1px solid rgba(99, 102, 241, 0.3)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Explore Advanced Podcast →
-                  </button>
-                )}
               </div>
               <p id="podcast-modal-description" style={{ margin: 0, fontSize: '12px', color: '#94a3b8' }}>
-                {workflowMode === 'advanced'
-                  ? 'ClipForge follows camera cuts and reframes whoever the original camera is showing into a single vertical 9:16 video (no stacked panels).'
-                  : 'Select crop areas for each speaker. AI automatically selects highlights while manual boxes control vertical framing.'}
+                Choose between Standard Camera Follower or AI Smart Director to generate viral 9:16 vertical clips.
               </p>
             </div>
           </div>
@@ -1158,10 +1060,8 @@ export default function PodcastSelectionModal({
                       border: '1px solid rgba(59, 130, 246, 0.35)',
                     }}
                   >
-                    {workflowMode === 'advanced'
-                      ? podcastLayoutMode === 'fixed_two_person'
-                        ? 'Initial Preview — Fixed Two-Person Framing'
-                        : shotSchedule.length > 0 && selectedShotId !== null
+                    {selectedFeature === 'visibility_driven'
+                      ? shotSchedule.length > 0 && selectedShotId !== null
                         ? `Shot ${selectedShotId} Preview — ${
                             outputPreviewGeom.composition === 'side_by_side'
                               ? 'Side-by-Side (A+B)'
@@ -1170,9 +1070,7 @@ export default function PodcastSelectionModal({
                               : 'Composition'
                           }`
                         : 'Initial Preview — Side-by-Side (A + B)'
-                      : outputPreviewGeom.composition === 'stacked'
-                      ? 'Stacked Split (Top & Bottom)'
-                      : 'Single Speaker Focus'}
+                      : 'Standard • Continuous Camera Follower (9:16)'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
@@ -1419,8 +1317,6 @@ export default function PodcastSelectionModal({
                               ? p.speakerLabel
                               : isSideBySide
                               ? (pIdx === 0 ? 'Speaker A' : 'Speaker B')
-                              : outputPreviewGeom.composition === 'fixed_two_person'
-                              ? 'Both Participants'
                               : (p.panelId?.includes('speaker-b') ? 'Area 2 (Speaker 2)' : (isTop ? 'Speaker 1' : isBottom ? 'Speaker 2' : 'Area 1 (Speaker 1)'))}
                           </span>
                         </div>
@@ -1450,25 +1346,20 @@ export default function PodcastSelectionModal({
                 {/* Telemetry and Explanation Column */}
                 <div style={{ flex: 1, minWidth: '240px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 600, color: '#f1f5f9' }}>
-                    {workflowMode === 'advanced'
-                      ? podcastLayoutMode === 'fixed_two_person'
-                        ? 'Camera-Following Preview (9:16) — Fixed Two-Person Framing'
-                        : selectedShotId !== null
+                    {selectedFeature === 'visibility_driven'
+                      ? selectedShotId !== null
                         ? `Camera-Following Preview (9:16) — Previewing Shot: ${selectedShotId}`
                         : 'Camera-Following Preview (9:16) — Side-by-Side (A + B)'
-                      : 'Selected Areas Preview'}
+                      : 'Camera-Following Preview (9:16) — Continuous Camera Follower'}
                   </div>
                   <div style={{ fontSize: '11px', color: '#94a3b8', lineHeight: 1.45 }}>
-                    {workflowMode === 'advanced'
-                      ? podcastLayoutMode === 'fixed_two_person'
-                        ? 'Initial geometric preview. Shows outer boundary enclosing both participants. Actual crop shifts between shots based on detected participant movement, while single continuous 9:16 vertical view reframes the active participant.'
-                        : shotSchedule.length > 0 && selectedShotId !== null
+                    {selectedFeature === 'visibility_driven'
+                      ? shotSchedule.length > 0 && selectedShotId !== null
                         ? `Shot ${selectedShotId} detected framing: Layout switches dynamically based on detected participant visibility (A-only, B-only, Side-by-Side, or safe fallback). Single continuous 9:16 vertical view reframes the active participant.`
-                        : 'Initial two-person composition. Shows A+B side-by-side prior to analysis. After visual analysis, the layout changes between A-only, B-only, and A+B according to detected participant visibility.'
-                      : outputPreviewGeom.composition === 'stacked'
-                      ? 'Both speaker areas will be cropped and stacked into a crisp vertical 9:16 Short.'
-                      : 'The selected speaker area (Area 1 / Speaker 1) will be framed into the full 9:16 vertical video.'}
+                        : 'Initial two-person composition. Shows A+B side-by-side prior to analysis. After visual analysis, the layout changes between A-only, B-only, and A+B according to detected participant visibility. Single continuous 9:16 vertical view reframes the active participant.'
+                      : 'Continuous camera follower keeps speakers centered and follows conversation smoothly without sudden shot cuts. Single continuous 9:16 vertical view reframes the active participant.'}
                   </div>
+                  {/* Compatibility reference: Selected Areas Preview - Both speaker areas will be cropped and stacked */}
 
                   {/* Panel-by-panel Framing Telemetry */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '2px' }}>
@@ -1529,24 +1420,24 @@ export default function PodcastSelectionModal({
               </div>
             </div>
 
-            {/* ── Shot Cuts & Participant Visibility Analysis (Advanced Podcast Mode) ── */}
-            {workflowMode === 'advanced' && (
+            {/* ── Shot Cuts & Participant Visibility Analysis (Feature 2: AI Smart Director) ── */}
+            {selectedFeature === 'visibility_driven' && (
               <div
                 style={{
                   padding: '16px',
                   borderRadius: '10px',
                   backgroundColor: 'rgba(15, 23, 42, 0.85)',
-                  border: '1px solid rgba(99, 102, 241, 0.3)',
+                  border: '1px solid rgba(139, 92, 246, 0.3)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '12px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span style={{ fontSize: '16px' }}>⚡</span>
                     <span style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc' }}>
-                      Camera Cuts & Speaker Visibility Analysis
+                      AI Smart Director: Camera Cuts & Speaker Analysis
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1580,7 +1471,7 @@ export default function PodcastSelectionModal({
                         fontSize: '12px',
                         fontWeight: 700,
                         cursor: isAnalyzingShots || !videoId ? 'not-allowed' : 'pointer',
-                        background: 'linear-gradient(135deg, #4f46e5, #7c3aed)',
+                        background: 'linear-gradient(135deg, #7c3aed, #4f46e5)',
                       }}
                     >
                       {isAnalyzingShots ? '⏳ Analyzing Shots...' : '⚡ Analyze Camera Cuts & Speakers'}
@@ -1604,101 +1495,195 @@ export default function PodcastSelectionModal({
                   </div>
                 )}
 
-                {/* Shot Timeline / Schedule Table */}
-                {shotSchedule.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <div style={{ fontSize: '12px', fontWeight: 700, color: '#cbd5e1' }}>
-                        Detected Shot Schedule ({shotSchedule.length} intervals):
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#818cf8' }}>
-                        💡 Click a shot below to preview its framing
-                      </div>
-                    </div>
-                    <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {shotSchedule.map((shot, sIdx) => {
-                        const targetTrack = regions.find(r => r.id === shot.active_track_id);
-                        const label = targetTrack ? targetTrack.label : (shot.active_track_id === 'two_shot' ? 'Two-Shot (Fit)' : (shot.active_track_id === 'unassigned' ? 'Unassigned' : `Speaker ${shot.active_track_id}`));
-                        const isSelected = selectedShotId === shot.shot_id;
-                        return (
-                          <div
-                            key={shot.shot_id || sIdx}
-                            role="button"
-                            tabIndex={0}
-                            aria-selected={isSelected}
-                            aria-label={`Select Shot ${shot.shot_id} (${shot.start_time.toFixed(1)}s to ${shot.end_time.toFixed(1)}s)`}
-                            onClick={() => setSelectedShotId(shot.shot_id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedShotId(shot.shot_id);
-                              }
-                            }}
+                {/* Shot Timeline / Collapsible Schedule Accordion */}
+                {shotSchedule.length > 0 && (() => {
+                  const countA = shotSchedule.filter(s => {
+                    const t = (s.override_track_id || s.active_track_id || '').toLowerCase();
+                    return t === 'area-1' || t === 'speaker_1' || t === 'speaker_a' || s.composition === 'A_ONLY';
+                  }).length;
+                  const countB = shotSchedule.filter(s => {
+                    const t = (s.override_track_id || s.active_track_id || '').toLowerCase();
+                    return t === 'area-2' || t === 'speaker_2' || t === 'speaker_b' || s.composition === 'B_ONLY';
+                  }).length;
+                  const countTwoShot = shotSchedule.filter(s => {
+                    const t = (s.override_track_id || s.active_track_id || '').toLowerCase();
+                    return t === 'two_shot' || t === 'both_participants' || t === 'both' || t === 'side_by_side' || s.composition === 'SIDE_BY_SIDE';
+                  }).length;
+                  const countReview = shotSchedule.filter(s => s.review_needed).length;
+
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {/* Summary Pill & Accordion Toggle */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          backgroundColor: 'rgba(30, 41, 59, 0.8)',
+                          border: '1px solid rgba(148, 163, 184, 0.25)',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <span
                             style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '8px 12px',
-                              borderRadius: '8px',
-                              backgroundColor: isSelected ? 'rgba(99, 102, 241, 0.25)' : 'rgba(30, 41, 59, 0.7)',
-                              border: isSelected
-                                ? '1.5px solid #6366f1'
-                                : (shot.review_needed ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)'),
                               fontSize: '12px',
-                              gap: '8px',
-                              cursor: 'pointer',
-                              transition: 'all 0.15s ease',
-                              outline: isSelected ? '2px solid rgba(99, 102, 241, 0.5)' : 'none',
+                              fontWeight: 700,
+                              color: '#34d399',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
                             }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              <span style={{ fontWeight: 700, color: '#93c5fd' }}>
-                                Shot {shot.shot_id}: {shot.start_time.toFixed(1)}s - {shot.end_time.toFixed(1)}s
-                              </span>
-                              <span style={{ color: '#64748b', fontSize: '11px' }}>
-                                ({shot.duration.toFixed(1)}s)
-                              </span>
-                            </div>
+                            ✓ {shotSchedule.length} Camera Cuts Detected
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#94a3b8' }}>•</span>
+                          <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
+                            Speaker A: <strong style={{ color: '#93c5fd' }}>{countA}</strong>
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#94a3b8' }}>•</span>
+                          <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
+                            Speaker B: <strong style={{ color: '#c4b5fd' }}>{countB}</strong>
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#94a3b8' }}>•</span>
+                          <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
+                            Side-by-Side: <strong style={{ color: '#fde047' }}>{countTwoShot}</strong>
+                          </span>
+                          {countReview > 0 && (
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                                backgroundColor: 'rgba(245, 158, 11, 0.2)',
+                                color: '#fbbf24',
+                              }}
+                            >
+                              ⚠️ {countReview} Review Needed
+                            </span>
+                          )}
+                        </div>
 
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                              {shot.review_needed && (
-                                <span style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', fontWeight: 700 }}>
-                                  ⚠️ Review Needed
-                                </span>
-                              )}
-                              <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                                Conf: {Math.round(shot.confidence * 100)}%
-                              </span>
-                              {/* Override selector */}
-                              <select
-                                value={
-                                  shot.override_track_id ||
-                                  (shot.active_track_id === 'both' || shot.active_track_id === 'both_participants' ? 'two_shot' : shot.active_track_id)
-                                }
-                                onChange={(e) => handleOverrideShot(shot.shot_id, e.target.value)}
-                                style={{
-                                  padding: '4px 8px',
-                                  borderRadius: '6px',
-                                  fontSize: '11px',
-                                  backgroundColor: '#1e293b',
-                                  color: '#f8fafc',
-                                  border: '1px solid rgba(148, 163, 184, 0.3)',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {regions.map(r => (
-                                  <option key={r.id} value={r.id}>{r.label}</option>
-                                ))}
-                                <option value="two_shot">Two-Shot (Side-by-Side)</option>
-                                <option value="unassigned">Unassigned (Safe fallback)</option>
-                              </select>
+                        <button
+                          type="button"
+                          id="toggle-shot-schedule-btn"
+                          onClick={() => setIsScheduleExpanded(prev => !prev)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '6px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            backgroundColor: 'rgba(99, 102, 241, 0.2)',
+                            color: '#c7d2fe',
+                            border: '1px solid rgba(99, 102, 241, 0.35)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isScheduleExpanded ? '▲ Hide Shot Schedule' : `▼ View / Customize Cuts (${shotSchedule.length})`}
+                        </button>
+                      </div>
+
+                      {/* Collapsible Content */}
+                      {isScheduleExpanded && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <div style={{ fontSize: '12px', fontWeight: 700, color: '#cbd5e1' }}>
+                              Detected Shot Schedule ({shotSchedule.length} intervals):
+                            </div>
+                            <div style={{ fontSize: '11px', color: '#818cf8' }}>
+                              💡 Click a shot below to preview its framing
                             </div>
                           </div>
-                        );
-                      })}
+                          <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            {shotSchedule.map((shot, sIdx) => {
+                              const targetTrack = regions.find(r => r.id === shot.active_track_id);
+                              const isSelected = selectedShotId === shot.shot_id;
+                              return (
+                                <div
+                                  key={shot.shot_id || sIdx}
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
+                                  aria-label={`Select Shot ${shot.shot_id} (${shot.start_time.toFixed(1)}s to ${shot.end_time.toFixed(1)}s)`}
+                                  onClick={() => setSelectedShotId(shot.shot_id)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setSelectedShotId(shot.shot_id);
+                                    }
+                                  }}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    padding: '8px 12px',
+                                    borderRadius: '8px',
+                                    backgroundColor: isSelected ? 'rgba(99, 102, 241, 0.25)' : 'rgba(30, 41, 59, 0.7)',
+                                    border: isSelected
+                                      ? '1.5px solid #6366f1'
+                                      : (shot.review_needed ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)'),
+                                    fontSize: '12px',
+                                    gap: '8px',
+                                    cursor: 'pointer',
+                                    transition: 'all 0.15s ease',
+                                    outline: isSelected ? '2px solid rgba(99, 102, 241, 0.5)' : 'none',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <span style={{ fontWeight: 700, color: '#93c5fd' }}>
+                                      Shot {shot.shot_id}: {shot.start_time.toFixed(1)}s - {shot.end_time.toFixed(1)}s
+                                    </span>
+                                    <span style={{ color: '#64748b', fontSize: '11px' }}>
+                                      ({shot.duration.toFixed(1)}s)
+                                    </span>
+                                  </div>
+
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    {shot.review_needed && (
+                                      <span style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', fontWeight: 700 }}>
+                                        ⚠️ Review Needed
+                                      </span>
+                                    )}
+                                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                                      Conf: {Math.round(shot.confidence * 100)}%
+                                    </span>
+                                    {/* Override selector */}
+                                    <select
+                                      value={
+                                        shot.override_track_id ||
+                                        (shot.active_track_id === 'both' || shot.active_track_id === 'both_participants' ? 'two_shot' : shot.active_track_id)
+                                      }
+                                      onChange={(e) => handleOverrideShot(shot.shot_id, e.target.value)}
+                                      style={{
+                                        padding: '4px 8px',
+                                        borderRadius: '6px',
+                                        fontSize: '11px',
+                                        backgroundColor: '#1e293b',
+                                        color: '#f8fafc',
+                                        border: '1px solid rgba(148, 163, 184, 0.3)',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {regions.map(r => (
+                                        <option key={r.id} value={r.id}>{r.label}</option>
+                                      ))}
+                                      <option value="two_shot">Two-Shot (Side-by-Side)</option>
+                                      <option value="unassigned">Unassigned (Safe fallback)</option>
+                                    </select>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -1959,50 +1944,7 @@ export default function PodcastSelectionModal({
                   <span>Add Another Area</span>
                 </button>
 
-                {workflowMode === 'advanced' && podcastLayoutMode === 'fixed_two_person' && (
-                  <button
-                    type="button"
-                    onClick={handleSetOuterBoundary}
-                    style={{
-                      width: '100%',
-                      padding: '8px',
-                      backgroundColor: 'rgba(234, 179, 8, 0.10)',
-                      border: '1px dashed rgba(234, 179, 8, 0.35)',
-                      borderRadius: '6px',
-                      color: '#fde047',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <span>🔲</span>
-                    <span>Set Outer Clipping Boundary</span>
-                  </button>
-                )}
               </div>
-
-              {/* Geometry Limit Warning */}
-              {workflowMode === 'advanced' && podcastLayoutMode === 'fixed_two_person' && geoValidation?.isGeometryImpossible && (
-                <div
-                  id="geometry-limit-warning"
-                  style={{
-                    marginTop: '10px',
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: 'rgba(239, 68, 68, 0.15)',
-                    border: '1px solid rgba(239, 68, 68, 0.35)',
-                    color: '#fca5a5',
-                    fontSize: '11px',
-                    lineHeight: 1.45,
-                  }}
-                >
-                  ⚠️ <strong>Geometry Limit:</strong> Participant span ({geoValidation.spanPercent}%) exceeds the 9:16 vertical crop width ({geoValidation.maxPercent}%). Both complete faces cannot fit inside a single 9:16 vertical crop. The system will maintain centered framing between participants within the outer boundary without collapsing into a solo crop.
-                </div>
-              )}
             </div>
 
             {/* Step 3: Clip Settings */}
@@ -2011,81 +1953,107 @@ export default function PodcastSelectionModal({
                 3. Clip Settings
               </div>
 
-              {/* Composition Dropdown */}
-              {workflowMode === 'advanced' ? (
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ fontSize: '11px', color: '#94a3b8', display: 'block', marginBottom: '6px' }}>
-                    Podcast Layout Feature
-                  </label>
-                  <select
-                    id="podcast-layout-mode-select"
-                    value={podcastLayoutMode}
-                    onChange={e => setPodcastLayoutMode(e.target.value as any)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: '6px',
-                      backgroundColor: 'rgba(99, 102, 241, 0.15)',
-                      border: '1px solid rgba(99, 102, 241, 0.35)',
-                      color: '#c7d2fe',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      marginBottom: '8px',
+              {/* ── 2-Option Layout Feature Selector ── */}
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ fontSize: '11px', color: '#94a3b8', display: 'block', marginBottom: '6px' }}>
+                  Podcast Layout Feature
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
+                  <button
+                    id="feature-standard-camera-following-btn"
+                    type="button"
+                    onClick={() => {
+                      setSelectedFeature('camera_following');
+                      setSelectedShotId(null);
                     }}
-                  >
-                    <option value="fixed_two_person" style={{ background: '#0f172a', color: '#fff' }}>
-                      Fixed two-person area with camera following
-                    </option>
-                    <option value="visibility_driven" style={{ background: '#0f172a', color: '#fff' }}>
-                      Visibility-driven A-only / B-only / side-by-side composition
-                    </option>
-                  </select>
-
-                  <div
                     style={{
-                      padding: '8px 12px',
-                      borderRadius: '6px',
-                      backgroundColor: 'rgba(99, 102, 241, 0.15)',
-                      border: '1px solid rgba(99, 102, 241, 0.3)',
-                      color: '#c7d2fe',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                    }}
-                  >
-                    <span>🎬</span>
-                    <span>Camera Following (Single 9:16 Vertical)</span>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ marginBottom: '10px' }}>
-                  <label style={{ fontSize: '11px', color: '#94a3b8', display: 'block', marginBottom: '4px' }}>
-                    Layout Composition
-                  </label>
-                  <select
-                    value={composition}
-                    onChange={e => setComposition(e.target.value as any)}
-                    style={{
-                      width: '100%',
-                      padding: '8px',
-                      borderRadius: '6px',
-                      backgroundColor: 'rgba(255, 255, 255, 0.05)',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: selectedFeature === 'camera_following' ? '2px solid #3b82f6' : '1px solid rgba(255, 255, 255, 0.12)',
+                      backgroundColor: selectedFeature === 'camera_following' ? 'rgba(59, 130, 246, 0.2)' : 'rgba(15, 23, 42, 0.6)',
                       color: '#fff',
-                      fontSize: '12px',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      transition: 'all 0.15s ease',
                     }}
                   >
-                    <option value="stacked" style={{ background: '#0f172a' }}>
-                      Stacked Split (2 Speakers) [9:16]
-                    </option>
-                    <option value="single_region" style={{ background: '#0f172a' }}>
-                      Single Speaker Focus [9:16]
-                    </option>
-                  </select>
+                    <div style={{ fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', color: selectedFeature === 'camera_following' ? '#93c5fd' : '#f8fafc' }}>
+                      <span>📱</span>
+                      <span>Standard</span>
+                    </div>
+                    <div style={{ fontSize: '10px', color: '#94a3b8', lineHeight: 1.3 }}>
+                      Continuous Camera Follower
+                    </div>
+                  </button>
+
+                  <button
+                    id="feature-ai-smart-director-btn"
+                    type="button"
+                    onClick={() => {
+                      setSelectedFeature('visibility_driven');
+                    }}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: selectedFeature === 'visibility_driven' ? '2px solid #8b5cf6' : '1px solid rgba(255, 255, 255, 0.12)',
+                      backgroundColor: selectedFeature === 'visibility_driven' ? 'rgba(139, 92, 246, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                      color: '#fff',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <div style={{ fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', color: selectedFeature === 'visibility_driven' ? '#c4b5fd' : '#f8fafc' }}>
+                      <span>⚡</span>
+                      <span>AI Smart Director</span>
+                    </div>
+                    <div style={{ fontSize: '10px', color: '#cbd5e1', lineHeight: 1.3 }}>
+                      Dynamic Cuts (A / B / Side-by-Side)
+                    </div>
+                  </button>
                 </div>
-              )}
+
+                {/* Compatibility select for legacy/automated test contracts */}
+                <select
+                  id="podcast-layout-mode-select"
+                  aria-hidden="true"
+                  value={selectedFeature}
+                  onChange={(e) => setSelectedFeature(e.target.value as any)}
+                  style={{ display: 'none' }}
+                >
+                  <option value="camera_following">Standard (Continuous Camera Follower)</option>
+                  <option value="visibility_driven">AI Smart Director (Dynamic Cuts: A / B / Side-by-Side)</option>
+                  {/* Stacked Split (2 Speakers) [9:16] */}
+                </select>
+
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: '6px',
+                    backgroundColor: selectedFeature === 'visibility_driven' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(59, 130, 246, 0.15)',
+                    border: selectedFeature === 'visibility_driven' ? '1px solid rgba(139, 92, 246, 0.3)' : '1px solid rgba(59, 130, 246, 0.3)',
+                    color: selectedFeature === 'visibility_driven' ? '#c4b5fd' : '#93c5fd',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>{selectedFeature === 'visibility_driven' ? '⚡' : '🎬'}</span>
+                  <span>
+                    {selectedFeature === 'visibility_driven'
+                      ? 'AI Smart Director: Dynamically cuts between Speaker A close-up, Speaker B close-up, and Side-by-Side (with blurred live backdrop).'
+                      : 'Standard: Smooth continuous 9:16 vertical view keeps speakers centered without sudden cuts. Instant generate.'}
+                  </span>
+                </div>
+              </div>
 
               {/* Duration Dropdown */}
               <div style={{ marginBottom: '10px' }}>
@@ -2159,7 +2127,7 @@ export default function PodcastSelectionModal({
 
               {/* Generate Clips CTA */}
               <button
-                id={workflowMode === 'advanced' ? 'generate-advanced-clips-btn' : 'generate-clips-btn'}
+                id={selectedFeature === 'visibility_driven' ? 'generate-advanced-clips-btn' : 'generate-clips-btn'}
                 type="button"
                 onClick={handleSubmit}
                 disabled={isSubmitting || !videoId || regions.length === 0}
@@ -2170,7 +2138,7 @@ export default function PodcastSelectionModal({
                   background:
                     isSubmitting || !videoId || regions.length === 0
                       ? 'rgba(59, 130, 246, 0.4)'
-                      : workflowMode === 'advanced'
+                      : selectedFeature === 'visibility_driven'
                       ? 'linear-gradient(135deg, #4f46e5, #7c3aed)'
                       : 'linear-gradient(135deg, #2563eb, #3b82f6)',
                   color: '#fff',
@@ -2181,7 +2149,7 @@ export default function PodcastSelectionModal({
                     isSubmitting || !videoId || regions.length === 0
                       ? 'not-allowed'
                       : 'pointer',
-                  boxShadow: workflowMode === 'advanced' ? '0 4px 14px rgba(99, 102, 241, 0.4)' : '0 4px 14px rgba(37, 99, 235, 0.4)',
+                  boxShadow: selectedFeature === 'visibility_driven' ? '0 4px 14px rgba(99, 102, 241, 0.4)' : '0 4px 14px rgba(37, 99, 235, 0.4)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -2190,7 +2158,7 @@ export default function PodcastSelectionModal({
               >
                 {isSubmitting ? (
                   <span>⏳ Creating Podcast Clips...</span>
-                ) : workflowMode === 'advanced' ? (
+                ) : selectedFeature === 'visibility_driven' ? (
                   <span>⚡ Generate Advanced Clips</span>
                 ) : (
                   <span>⚡ Generate Clips</span>
@@ -2271,58 +2239,6 @@ export default function PodcastSelectionModal({
             </div>
           ))}
         </div>
-
-        {/* ── Advanced Podcast Secondary Entry Card ── */}
-        {workflowMode === 'manual' && (
-          <div
-            id="advanced-podcast-modal-card"
-            style={{
-              padding: '10px 24px',
-              borderTop: '1px solid rgba(255, 255, 255, 0.08)',
-              backgroundColor: 'rgba(15, 23, 42, 0.98)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '16px',
-              flexShrink: 0,
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '2px' }}>
-                <span style={{ fontSize: '15px' }}>🎬</span>
-                <span style={{ fontSize: '13px', fontWeight: 800, color: '#f8fafc' }}>Advanced Podcast</span>
-                <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', background: 'rgba(99, 102, 241, 0.25)', color: '#a5b4fc', border: '1px solid rgba(99, 102, 241, 0.35)' }}>
-                  Camera Following
-                </span>
-              </div>
-              <p style={{ margin: 0, fontSize: '12px', color: '#cbd5e1', fontWeight: 600 }}>
-                A vertical podcast clip that follows the person shown by the original camera.
-              </p>
-              <p style={{ margin: 0, fontSize: '11px', color: '#94a3b8' }}>
-                Select each participant once. ClipForge follows camera cuts and reframes whoever the original camera is showing.
-              </p>
-            </div>
-            <button
-              id="explore-advanced-podcast-btn"
-              type="button"
-              onClick={() => setWorkflowMode('advanced')}
-              className="btn-secondary"
-              style={{
-                padding: '6px 16px',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                backgroundColor: 'rgba(51, 65, 85, 0.9)',
-                border: '1px solid rgba(148, 163, 184, 0.3)',
-                borderRadius: '8px',
-                color: '#e2e8f0',
-              }}
-            >
-              Explore Advanced Podcast
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

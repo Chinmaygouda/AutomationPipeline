@@ -274,7 +274,7 @@ async def process_youtube_url(
             target_duration = float(max_clip_duration)
 
     # Determine effective mode and composition
-    is_advanced = bool(parsed_shot_schedule or podcast_composition in ("advanced_podcast", "fixed_two_person", "visibility_driven"))
+    is_advanced = bool(parsed_shot_schedule or podcast_composition in ("advanced_podcast", "camera_following", "fixed_two_person", "visibility_driven"))
     effective_podcast_comp = podcast_composition or ("advanced_podcast" if is_advanced else ("stacked" if parsed_regions and len(parsed_regions) > 1 else "single_region"))
     effective_job_mode = "advanced_podcast" if is_advanced else ("podcast_interview" if parsed_regions else "standard")
 

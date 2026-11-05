@@ -1033,6 +1033,7 @@ export default function DashboardPage() {
         reframeMode: config.composition === 'stacked' ? 'stacked_16_9' : 'center_crop',
         regions: config.regions,
         podcastComposition: config.composition,
+        shotSchedule: config.shotSchedule,
       });
 
       if (res.job_id) {

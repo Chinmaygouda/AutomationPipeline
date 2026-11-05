@@ -176,7 +176,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                             logger.info(f"Rendered visibility-driven podcast vertical clip {clip_id} ({len(effective_schedule)} shots)")
                             return
 
-                        elif (podcast_comp == "advanced_podcast" or shot_schedule) and regions and len(regions) > 0:
+                        elif (podcast_comp in ("advanced_podcast", "camera_following") or shot_schedule) and regions and len(regions) > 0:
                             from backend.services.advanced_podcast_engine import render_camera_following_video, build_shot_schedule
                             effective_schedule = shot_schedule
                             if not effective_schedule:
