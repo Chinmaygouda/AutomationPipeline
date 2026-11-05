@@ -83,7 +83,7 @@ def generate_dubbing_variant_task(self, request_dict: dict):
             from pathlib import Path
             from backend.core.config import settings
             out_p = Path(clip.output_path)
-            if not out_p.is_absolute():
+            if not out_p.exists() and not out_p.is_absolute():
                 out_p = settings.OUTPUT_DIR / clip.output_path
             if not out_p.exists() or out_p.stat().st_size == 0:
                 raise ValueError(f"Rendered base video file for clip {request.clip_id} does not exist or is empty on disk: {clip.output_path}.")

@@ -234,7 +234,7 @@ class BrollPlanner:
                     "ffmpeg", "-y", "-f", "lavfi",
                     "-i", f"color=c=gray:s=1080x1920:d=2",
                     "-vf", f"drawtext=text='Mock AI Video\\nConcept\\: {concept}':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2",
-                    "-c:v", "libx264", temp_path
+                    "-c:v", "libx264", "-movflags", "+faststart", temp_path
                 ]
             else:
                 # Create a dummy image

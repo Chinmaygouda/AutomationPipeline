@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import LayoutThumbnailSelector, { resolveLayoutOptionId, LAYOUT_OPTIONS } from './LayoutThumbnailSelector';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
 export interface ProcessVideoConfig {
-  clipsCount: number;
+  clipsCount?: number;
   clipMode: 'ai_highlights' | 'equal_split';
   maxClipDuration: number;
   reframeMode: string;
@@ -96,6 +97,9 @@ export default function ProcessVideoModal({
   const [showEnhancements, setShowEnhancements] = useState<boolean>(false);
   const [thumbnailError, setThumbnailError] = useState<boolean>(false);
 
+  const modalContainerRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(isOpen, modalContainerRef, onClose, isSubmitting);
+
   // Sync state when modal opens or initial values change
   useEffect(() => {
     if (isOpen) {
@@ -163,7 +167,7 @@ export default function ProcessVideoModal({
   const configurationSummary = useMemo(() => {
     const parts: string[] = [];
     if (clipMode === 'equal_split') {
-      parts.push(`Equal Split · ${maxClipDuration}s segments · Full video coverage`);
+      parts.push(`Equal Split · ≤${maxClipDuration}s max limit · Equal duration full coverage`);
     } else {
       parts.push(`${effectiveClipsCount || 5} clips`);
       parts.push(`Up to ${maxClipDuration}s`);
@@ -192,7 +196,7 @@ export default function ProcessVideoModal({
   const handleStartProcessing = () => {
     if (isSubmitting) return;
     onConfirm({
-      clipsCount: effectiveClipsCount || 5,
+      clipsCount: clipMode === 'equal_split' ? undefined : (effectiveClipsCount || 5),
       clipMode,
       maxClipDuration,
       reframeMode,
@@ -210,6 +214,7 @@ export default function ProcessVideoModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="clip-modal-title"
+      aria-describedby="clip-modal-description"
       onClick={(e) => {
         if (e.target === e.currentTarget && !isSubmitting) {
           onClose();
@@ -229,6 +234,8 @@ export default function ProcessVideoModal({
       }}
     >
       <div
+        ref={modalContainerRef}
+        tabIndex={-1}
         className="modal-scroll"
         style={{
           background: 'linear-gradient(180deg, #0f1629 0%, #0b101f 100%)',
@@ -288,7 +295,7 @@ export default function ProcessVideoModal({
                 Configure Your Clips
               </h2>
             </div>
-            <p style={{ fontSize: 13, color: '#94a3b8', margin: 0, lineHeight: 1.4 }}>
+            <p id="clip-modal-description" style={{ fontSize: 13, color: '#94a3b8', margin: 0, lineHeight: 1.4 }}>
               Choose how many clips to create, set their format, and customize optional enhancements.
             </p>
           </div>
@@ -725,8 +732,7 @@ export default function ProcessVideoModal({
                 </div>
 
                 <p style={{ fontSize: 12.5, color: '#94a3b8', margin: 0, lineHeight: 1.45 }}>
-                  Divides the entire video into consecutive, non-overlapping segments of {maxClipDuration}s.
-                  The final segment preserves any remaining duration so no footage is discarded.
+                  Divides the entire video into equal-duration segments (≤ {maxClipDuration}s max limit). Every clip has the exact same duration and 100% of footage is covered from 0:00 to the end.
                 </p>
 
                 <div
@@ -762,10 +768,10 @@ export default function ProcessVideoModal({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>
-                      Target Segment Duration
+                      Maximum Clip Limit
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#a5b4fc', marginTop: 2 }}>
-                      {maxClipDuration} seconds
+                      {maxClipDuration} seconds max
                     </div>
                   </div>
 
@@ -778,10 +784,10 @@ export default function ProcessVideoModal({
                     }}
                   >
                     <div style={{ fontSize: 10, color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>
-                      Estimated Segments
+                      Calculated Clip Count
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', marginTop: 2 }}>
-                      {sourceDuration ? `${Math.ceil(sourceDuration / maxClipDuration)} segments` : 'Calculated at start'}
+                      {sourceDuration ? `${Math.ceil(sourceDuration / maxClipDuration)} equal clips` : 'Auto-calculated'}
                     </div>
                   </div>
 
@@ -818,15 +824,15 @@ export default function ProcessVideoModal({
                     marginBottom: 3,
                   }}
                 >
-                  {clipMode === 'equal_split' ? 'Target Segment Duration' : 'Maximum Clip Duration'}
+                  {clipMode === 'equal_split' ? 'Maximum Clip Duration (Limit)' : 'Maximum Clip Duration'}
                 </label>
                 <span style={{ fontSize: 11, color: '#818cf8', fontWeight: 500 }}>
-                  {clipMode === 'equal_split' ? 'Consecutive Slices' : '49s Recommended for Shorts'}
+                  {clipMode === 'equal_split' ? 'Equal Slices (≤ Max Limit)' : '49s Recommended for Shorts'}
                 </span>
               </div>
               <p style={{ fontSize: 12, color: '#94a3b8', margin: 0 }}>
                 {clipMode === 'equal_split'
-                  ? 'Duration for each consecutive slice across the full video.'
+                  ? 'Maximum permitted duration per generated clip. All clips will be equally sized and less than or equal to this limit.'
                   : 'Limit the maximum length of each generated clip.'}
               </p>
             </div>

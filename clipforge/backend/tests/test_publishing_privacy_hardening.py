@@ -44,7 +44,7 @@ from backend.tasks.clip_tasks import (
     publish_clip_task,
     recover_stranded_publish_jobs_task,
 )
-from backend.models.models import PublishStatus, Clip, PublishRecord, PublishTarget
+from backend.models.models import PublishStatus, Clip, PublishRecord, PublishTarget, Channel
 
 
 # =============================================================================
@@ -71,6 +71,13 @@ def guard_no_live_network_calls(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", forbidden_connect)
 
 
+@pytest.fixture(autouse=True)
+def mock_channel_authorization_fixture():
+    """Mock destination authorization so tests can exercise publishing privacy hardening logic."""
+    with patch("backend.services.publisher.check_channel_authorization", return_value=True):
+        yield
+
+
 def _setup_mock_session(clip_obj=None, clips_list=None):
     """Configures a mock SyncSessionLocal context manager with chained query calls."""
     mock_session = MagicMock()
@@ -93,6 +100,14 @@ def _setup_mock_session(clip_obj=None, clips_list=None):
             pt.status = "pending"
             q.filter_by.return_value.first.return_value = pt
             q.filter.return_value.first.return_value = pt
+        elif model == Channel or (getattr(model, "__name__", "") == "Channel"):
+            chan = MagicMock()
+            chan.id = "chan_dest_123"
+            chan.youtube_channel_id = "UC_dest"
+            chan.is_active = True
+            chan.is_destination = True
+            q.filter_by.return_value.first.return_value = chan
+            q.filter.return_value.first.return_value = chan
         else:
             q.filter_by.return_value.first.return_value = None
             q.filter.return_value.all.return_value = []
@@ -107,6 +122,8 @@ def _setup_mock_session(clip_obj=None, clips_list=None):
 def _create_mock_clip(clip_id, privacy="private", publish_status=PublishStatus.QUEUED.value):
     clip = MagicMock()
     clip.id = clip_id
+    clip.video_id = "vid_test_123"
+    clip.publish_destination_id = "chan_dest_123"
     clip.publish_status = publish_status
     clip.youtube_short_id = None
     clip.output_path = "/tmp/clip.mp4"
@@ -524,6 +541,7 @@ class TestRemoteResponseMismatch:
                 video_path=Path("/tmp/clip.mp4"),
                 title="Unknown License Short #Shorts",
                 privacy="private",
+                channel_id="UC_dest",
                 # license_type omitted: no implicit default fallback is assumed
             )
 
@@ -598,6 +616,7 @@ class TestRemoteResponseMismatch:
                 video_path=Path("/tmp/clip.mp4"),
                 title="Unknown Embeddable Short #Shorts",
                 privacy="private",
+                channel_id="UC_dest",
             )
 
         assert res["id"] == "vid_unknown_emb_888"
@@ -668,6 +687,7 @@ class TestRemoteResponseMismatch:
                 video_path=Path("/tmp/clip.mp4"),
                 title="Unknown Stats Short #Shorts",
                 privacy="private",
+                channel_id="UC_dest",
             )
 
         assert res["id"] == "vid_unknown_stats_777"
@@ -756,6 +776,7 @@ class TestRemoteResponseMismatch:
                 video_path=Path("/tmp/clip.mp4"),
                 title="Safe Omission COPPA Short #Shorts",
                 privacy="private",
+                channel_id="UC_dest",
                 made_for_kids=None,
             )
 
@@ -852,6 +873,7 @@ class TestRemoteResponseMismatch:
                 video_path=Path("/tmp/clip.mp4"),
                 title="Scheduled Video Short #Shorts",
                 privacy="private",
+                channel_id="UC_dest",
                 made_for_kids=False,
             )
 
@@ -916,7 +938,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Missing Privacy Status Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "created_video_id_999"
@@ -950,7 +973,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Missing Status Inspected Private Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "created_video_id_888"
@@ -993,7 +1017,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Missing Status Inspected Public Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "created_video_id_777"
@@ -1047,7 +1072,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Unexpected Public Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         # Check safe update call
@@ -1104,7 +1130,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Unremediated Public Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "newly_created_yt_public_2"
@@ -1151,7 +1178,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Deceptive Update Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "newly_created_yt_public_3"
@@ -1196,7 +1224,8 @@ class TestRemoteResponseMismatch:
             res = upload_short(
                 video_path=Path("/tmp/clip.mp4"),
                 title="Readback Error Short #Shorts",
-                privacy="private"
+                privacy="private",
+                channel_id="UC_dest"
             )
 
         assert res["id"] == "newly_created_yt_public_4"
@@ -1460,13 +1489,22 @@ class TestAllPathsPreservePrivatePolicy:
         from backend.api.routes.clips import publish_clip
         from unittest.mock import AsyncMock
 
+        mock_dest = MagicMock()
+        mock_dest.id = "chan_dest_123"
+        mock_dest.youtube_channel_id = "UC_dest"
+        mock_dest.is_active = True
+        mock_dest.is_destination = True
+
         mock_clip = _create_mock_clip("route_pub_clip_123", privacy="public")
+        mock_clip.publish_destination_id = "chan_dest_123"
         mock_clip.pinned_comment = None
 
         mock_db = MagicMock()
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_clip
-        mock_db.execute = AsyncMock(return_value=mock_result)
+        res_clip = MagicMock()
+        res_clip.scalar_one_or_none.return_value = mock_clip
+        res_dest = MagicMock()
+        res_dest.scalar_one_or_none.return_value = mock_dest
+        mock_db.execute = AsyncMock(side_effect=[res_clip, res_dest])
         mock_db.commit = AsyncMock()
 
         with patch("backend.services.publisher.upload_short") as mock_upload, \
@@ -1553,14 +1591,9 @@ class TestReconciliationPrivacyHandling:
         mock_yt.videos().list().execute.side_effect = RuntimeError("YouTube API 500 Backend Error")
         mock_get_client.return_value = mock_yt
 
-        clip = MagicMock()
-        clip.id = clip_id
-        clip.publish_status = PublishStatus.QUEUED.value
-        clip.youtube_short_id = None
+        clip = _create_mock_clip(clip_id, privacy="private")
         clip.output_path = "/tmp/real_clip.mp4"
-        clip.status = "completed"
         clip.publish_idempotency_key = "idemp_rec_fail"
-        clip.privacy = "private"
 
         mock_session_cls, mock_session = _setup_mock_session(clip_obj=clip)
         mock_task = MagicMock()

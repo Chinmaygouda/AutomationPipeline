@@ -354,6 +354,7 @@ def apply_hook_task(self, clip_id: str, hook_plan_dict: dict):
                     "-map", "[outv]", "-map", "0:a?",
                     "-c:v", "libx264", "-preset", "fast",
                     "-c:a", "aac",
+                    "-movflags", "+faststart",
                     str(video_out_path)
                 ]
                 logger.info(f"Running layout engine: {' '.join(video_cmd)}")

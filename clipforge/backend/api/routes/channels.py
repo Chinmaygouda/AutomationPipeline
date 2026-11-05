@@ -78,7 +78,7 @@ DEFAULT_PROCESSING_PROFILE = ChannelProcessingProfile().model_dump()
 
 class AddChannelRequest(BaseModel):
     channel_url: str
-    auto_clip: bool = True
+    auto_clip: bool = False
     auto_publish: bool = False
     publish_destination_id: str | None = None
     processing_profile: ChannelProcessingProfile | dict | None = None
@@ -119,6 +119,7 @@ class ProcessVideoItem(BaseModel):
 
 class BatchProcessVideosRequest(BaseModel):
     videos: list[ProcessVideoItem] = Field(..., min_length=1)
+    requested_count: int | None = Field(default=None, ge=1, le=20, description="Authoritative ceiling on source videos to process")
     overrides: ChannelProcessingProfile | dict | None = None
 
 
@@ -139,6 +140,7 @@ class HistoricalPreviewRequest(BaseModel):
 class HistoricalProcessRequest(BaseModel):
     mode: HistoricalSelectionMode = HistoricalSelectionMode.LATEST
     video_ids: list[str] = Field(default_factory=list)
+    requested_count: int | None = Field(default=None, ge=1, le=20, description="Authoritative ceiling on source videos to process")
     overrides: ChannelProcessingProfile | dict | None = None
 
 
@@ -244,6 +246,20 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         # Default profile
         profile_data = ChannelProcessingProfile().model_dump()
 
+    now = datetime.now(timezone.utc)
+    top_video_id = None
+    historical_ids = []
+    if isinstance(videos, list) and videos:
+        top_video_id = videos[0].get("id") or (videos[0].get("url", "").split("v=")[-1])
+        historical_ids = [v.get("id") or v.get("url", "").split("v=")[-1] for v in videos if v.get("id") or "v=" in v.get("url", "")]
+
+    # Baseline watermark in processing profile
+    profile_data["monitoring_baseline"] = {
+        "baseline_at": now.isoformat(),
+        "initial_top_video_id": top_video_id,
+        "known_historical_ids": historical_ids,
+    }
+
     channel = Channel(
         id=str(uuid.uuid4()),
         youtube_channel_id=channel_id,
@@ -253,6 +269,8 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         auto_publish=body.auto_publish,
         publish_destination_id=body.publish_destination_id,
         processing_profile=profile_data,
+        last_video_id=top_video_id,
+        last_checked_at=now,
     )
     db.add(channel)
     await db.commit()
@@ -794,10 +812,23 @@ async def process_channel_videos_batch(
         else:
             batch_config = body.overrides.model_dump()
 
+    unique_items_count = len({itm.video_id for itm in body.videos if itm.video_id})
+
+    # Section 5.4 Count Enforcement:
+    requested_limit = body.requested_count
+    if requested_limit is not None:
+        if unique_items_count > requested_limit:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Submitted unique video IDs ({unique_items_count}) exceeds requested_count ({requested_limit})."
+            )
+
     items_results = []
     queued_count = 0
     already_processing_count = 0
+    already_processed_count = 0
     rejected_count = 0
+    seen_batch_ids = set()
 
     terminal_statuses = [
         JobStatus.COMPLETED.value,
@@ -807,6 +838,18 @@ async def process_channel_videos_batch(
     ]
 
     for item in body.videos:
+        if item.video_id and item.video_id in seen_batch_ids:
+            already_processing_count += 1
+            items_results.append({
+                "video_id": item.video_id,
+                "video_title": item.video_title or f"Video {item.video_id}",
+                "status": "already_processing",
+                "message": "Duplicate item within batch payload"
+            })
+            continue
+
+        if item.video_id:
+            seen_batch_ids.add(item.video_id)
         if not item.video_id or not item.video_url:
             rejected_count += 1
             items_results.append({
@@ -818,11 +861,13 @@ async def process_channel_videos_batch(
             continue
 
         item_config = dict(batch_config)
+        item_config["origin"] = "manual_popular"
         if item.overrides:
             if isinstance(item.overrides, dict):
                 try:
                     val = ChannelProcessingProfile(**item.overrides)
                     item_config.update(val.model_dump())
+                    item_config["origin"] = "manual_popular"
                 except Exception as val_err:
                     rejected_count += 1
                     items_results.append({
@@ -834,6 +879,7 @@ async def process_channel_videos_batch(
                     continue
             else:
                 item_config.update(item.overrides.model_dump())
+                item_config["origin"] = "manual_popular"
 
         # Check existing decision
         existing_dec = await db.execute(
@@ -845,25 +891,45 @@ async def process_channel_videos_batch(
         decision = existing_dec.scalar_one_or_none()
         now = datetime.now(timezone.utc)
 
+        # Check existing Video and Job records to prevent duplicate reprocessing
+        vid_check = await db.execute(select(Video).where(Video.youtube_id == item.video_id))
+        existing_v = vid_check.scalar_one_or_none()
+
+        existing_job = None
         if decision and decision.job_id:
             job_check = await db.execute(select(Job).where(Job.id == decision.job_id))
             existing_job = job_check.scalar_one_or_none()
-            if existing_job and existing_job.status not in terminal_statuses:
-                already_processing_count += 1
-                items_results.append({
-                    "video_id": item.video_id,
-                    "video_title": item.video_title or decision.video_title,
-                    "status": "already_processing",
-                    "job_id": decision.job_id,
-                    "decision_id": decision.id
-                })
-                continue
+
+        is_already_completed = False
+        if existing_v and existing_v.is_processed:
+            is_already_completed = True
+        elif existing_job and existing_job.status in (JobStatus.COMPLETED.value, JobStatus.COMPLETED_WITH_FAILURES.value):
+            is_already_completed = True
+
+        if is_already_completed:
+            already_processed_count += 1
+            items_results.append({
+                "video_id": item.video_id,
+                "video_title": item.video_title or (existing_v.title if existing_v else None) or (decision.video_title if decision else None) or f"Video {item.video_id}",
+                "status": "already_processed",
+                "job_id": decision.job_id if decision else (existing_job.id if existing_job else None),
+                "decision_id": decision.id if decision else None
+            })
+            continue
+
+        if existing_job and existing_job.status not in terminal_statuses:
+            already_processing_count += 1
+            items_results.append({
+                "video_id": item.video_id,
+                "video_title": item.video_title or decision.video_title,
+                "status": "already_processing",
+                "job_id": decision.job_id,
+                "decision_id": decision.id
+            })
+            continue
+
+        if decision:
             decision.job_id = None
-            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
-            decision.overrides = item_config
-            await db.commit()
-            decision_id = decision.id
-        elif decision:
             decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
             decision.overrides = item_config
             await db.commit()
@@ -912,11 +978,17 @@ async def process_channel_videos_batch(
                 "decision_id": decision_id
             })
 
+    total_submitted = len(body.videos)
+    shortage = max(0, requested_limit - total_submitted) if requested_limit is not None else 0
+
     return {
-        "total_requested": len(body.videos),
+        "total_requested": requested_limit if requested_limit is not None else total_submitted,
+        "total_submitted": total_submitted,
         "queued_count": queued_count,
         "already_processing_count": already_processing_count,
+        "already_processed_count": already_processed_count,
         "rejected_count": rejected_count,
+        "shortage": shortage,
         "items": items_results
     }
 
@@ -1291,6 +1363,15 @@ async def process_historical_batch(
             seen.add(vid)
             unique_vids.append(vid)
 
+    # Section 5.4 Count Enforcement:
+    requested_limit = body.requested_count
+    if requested_limit is not None:
+        if len(unique_vids) > requested_limit:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Selected historical video IDs ({len(unique_vids)}) exceeds requested_count ({requested_limit})."
+            )
+
     # Bounded safety cap (maximum 20 videos per historical batch)
     MAX_HISTORICAL_BATCH = 20
     if len(unique_vids) > MAX_HISTORICAL_BATCH:
@@ -1298,15 +1379,18 @@ async def process_historical_batch(
 
     # Effective profile
     effective_config = dict(channel.processing_profile or DEFAULT_PROCESSING_PROFILE)
+    effective_config["origin"] = "manual_historical"
     if body.overrides:
         if isinstance(body.overrides, dict):
             try:
                 val = ChannelProcessingProfile(**body.overrides)
                 effective_config.update(val.model_dump())
+                effective_config["origin"] = "manual_historical"
             except Exception as e:
                 raise HTTPException(status_code=422, detail=f"Invalid profile overrides: {e}")
         else:
             effective_config.update(body.overrides.model_dump())
+            effective_config["origin"] = "manual_historical"
 
     terminal_statuses = [
         JobStatus.COMPLETED.value,
@@ -1318,6 +1402,7 @@ async def process_historical_batch(
     results = []
     queued_count = 0
     already_processing_count = 0
+    already_processed_count = 0
 
     # Bulk provenance lookup to reject ClipForge-generated Shorts
     from backend.services.provenance import get_clipforge_shorts_map
@@ -1345,25 +1430,45 @@ async def process_historical_batch(
         decision = dec_q.scalar_one_or_none()
         now = datetime.now(timezone.utc)
 
+        # Check existing Video and Job records to prevent duplicate reprocessing
+        vid_check = await db.execute(select(Video).where(Video.youtube_id == ytid))
+        existing_v = vid_check.scalar_one_or_none()
+
+        existing_job = None
         if decision and decision.job_id:
             job_check = await db.execute(select(Job).where(Job.id == decision.job_id))
             existing_job = job_check.scalar_one_or_none()
-            if existing_job and existing_job.status not in terminal_statuses:
-                already_processing_count += 1
-                results.append({
-                    "video_id": ytid,
-                    "title": decision.video_title,
-                    "status": "already_processing",
-                    "job_id": decision.job_id,
-                    "decision_id": decision.id
-                })
-                continue
+
+        is_already_completed = False
+        if existing_v and existing_v.is_processed:
+            is_already_completed = True
+        elif existing_job and existing_job.status in (JobStatus.COMPLETED.value, JobStatus.COMPLETED_WITH_FAILURES.value):
+            is_already_completed = True
+
+        if is_already_completed:
+            already_processed_count += 1
+            results.append({
+                "video_id": ytid,
+                "title": (existing_v.title if existing_v else None) or (decision.video_title if decision else None) or f"Video {ytid}",
+                "status": "already_processed",
+                "job_id": decision.job_id if decision else (existing_job.id if existing_job else None),
+                "decision_id": decision.id if decision else None
+            })
+            continue
+
+        if existing_job and existing_job.status not in terminal_statuses:
+            already_processing_count += 1
+            results.append({
+                "video_id": ytid,
+                "title": decision.video_title,
+                "status": "already_processing",
+                "job_id": decision.job_id,
+                "decision_id": decision.id
+            })
+            continue
+
+        if decision:
             decision.job_id = None
-            decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
-            decision.overrides = effective_config
-            await db.commit()
-            decision_id = decision.id
-        elif decision:
             decision.status = VideoDecisionStatus.AWAITING_SETTINGS.value
             decision.overrides = effective_config
             await db.commit()
@@ -1415,13 +1520,19 @@ async def process_historical_batch(
     channel.is_active = True
     await db.commit()
 
+    total_selected = len(unique_vids)
+    shortage = max(0, requested_limit - total_selected) if requested_limit is not None else 0
+
     return {
         "channel_id": channel.id,
         "channel_name": channel.channel_name,
         "mode": body.mode.value,
-        "total_selected": len(unique_vids),
+        "total_requested": requested_limit if requested_limit is not None else total_selected,
+        "total_selected": total_selected,
         "queued_count": queued_count,
         "already_processing_count": already_processing_count,
+        "already_processed_count": already_processed_count,
+        "shortage": shortage,
         "results": results
     }
 

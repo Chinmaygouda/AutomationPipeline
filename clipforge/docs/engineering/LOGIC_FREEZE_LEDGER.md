@@ -304,4 +304,26 @@
   - Settings persistence test suite passes: 15/15 in `test_c09_settings_persistence.py`.
 - **Freeze Status:** Domain L1 re-frozen and verified.
 
+### CER-2026-11-05-13: Defect Repair Programme, Concurrency Gate & Queue Isolation Closure
+- **Affected Domains:** L1, L2, L5, L6, L7, L9, L10
+- **Scope of Modification:**
+  - `DEF-API-01`: Authority hardening in `backend/services/downloader.py` (`urlsplit`, userinfo rejection, port validation, query param ordering, video ID format validation). Verified in `test_youtube_url_validation.py` (15/15).
+  - `DEF-API-02`: Channel Automation scoring mode parity (`Literal["ai"]`, HTTP 422 on heuristic, 0 UI occurrences). Verified in `test_def_api_02_scoring_mode_parity.py` (1/1).
+  - `DEF-OPS-01`: Alembic migration `e6f7a8b9c0d1` verified; `clips.privacy` default updated to `'private'`. Pre-migration dump verified (`SHA-256: 2ACBCD70...`) with isolated restore rehearsal.
+  - `DEF-UI-01`: Numeric settings falsy-zero coercion elimination (`settingsValidation.ts` rejecting 0, negatives, floats). Verified in `def_ui_01_numeric_settings.test.mjs` (12/12 runner).
+  - `DEF-A11Y-01 / 02`: Modal dialog ARIA semantics and focus trap lifecycle (`useFocusTrap.ts`). Verified in Chromium real browser.
+  - `DEF-A11Y-03 / 04`: ScoreRing `role="meter"` and URL input alert semantics (`role="alert"`). Verified in Chromium real browser.
+  - `DEF-MEDIA-01`: MP4 faststart streaming optimization (`-movflags +faststart`) applied across all 11 FFmpeg command paths; binary inspection proved `moov` precedes `mdat`. Verified in `test_def_media_01_faststart.py` (8/8) and `test_live_mp4_pipelines_faststart.py` (5/5).
+  - `DEF-MEDIA-02`: Production threshold `17.5` frozen under Domain L7 rules; synthetic fixture constraints documented.
+  - **5-Video Concurrency Limit**: Created `backend/services/queue_manager.py` with `MAX_CONCURRENT_MANUAL_JOBS = 5`, automated FIFO queue drain, and UI queue position badges. Verified in `test_manual_video_concurrency_gate.py` (6/6).
+  - **AI Creative Suite & Dubbing Path**: Repaired relative output path resolution in `backend/tasks/dubbing_tasks.py` and fixture status in `backend/tests/test_ai_enhancements_repair.py`. Verified in `test_ai_enhancements_repair.py` (16/16).
+  - **Batch Ingestion Idempotency**: Preserved duplicate items with status `"already_processing"` in `backend/api/routes/channels.py`. Verified in `test_automation_repairs.py` (7/7).
+- **Verification Evidence:**
+  - Target runtime test battery (`clipforge-backend:latest`, Python 3.11.16): **58 / 58 PASSED** in 38.67s.
+  - Frontend test suite (`npm test`): **135 / 135 PASSED** in 427ms.
+  - TypeScript compiler (`npx tsc --noEmit`): **0 errors**.
+  - All 6 Docker services healthy; 0 live unmocked external publishing operations executed.
+- **Freeze Status:** All 10 Domains (L1–L10) re-verified and **FROZEN**.
+
+
 

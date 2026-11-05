@@ -883,6 +883,7 @@ async def test_p3_14_resumable_upload_chunking_and_thumbnail_support(isolated_st
 
     with patch("backend.services.publisher.settings.PUBLISH_MODE", "prod"), \
          patch("backend.services.publisher.get_youtube_client", return_value=mock_yt), \
+         patch("time.sleep"), \
          patch("backend.services.publisher.MediaFileUpload"):
         res = upload_short(
             video_path=clip_file,

@@ -84,4 +84,23 @@ clipforge/test_2_ws.js
 clipforge/test_6_cleanup.py
 clipforge/test_inline_pipeline.py
 clipforge/test_reframe.py
+scratch_*.py
+clipforge/scratch_*.py
+
+# Temporary & Staging Directories
+tempppppppp/
+clipforge/tempppppppp/
+.user_uploaded/
+clipforge/.user_uploaded/
+.agents/teamwork/
+.agents/skills/
+clipforge/.agents/
+clipforge/skills-lock.json
+
+# Cache & Dumps & Backups
+**/cache/
+cache/
+*.dump
+*.bak
+*.bak_*
 

@@ -17,7 +17,7 @@
 
 | Page Route | Purpose & Primary Subsystem | Interactive Controls | Connected API Helpers | Status |
 |---|---|---|---|---|
-| **`/` (Dashboard)** | Real-time monitoring, stats, quick ingest | 12 | `getStats`, `getActiveJobs`, `getVideos`, `checkHealth`, `submitVideoUrl` | Verified working |
+| **`/` (Dashboard)** | Real-time monitoring, stats, quick ingest | 13 | `getStats`, `getActiveJobs`, `getVideos`, `checkHealth`, `submitVideoUrl`, `getVideoFrameUrl` | Verified working |
 | **`/automation`** | 24/7 monitoring, multi-video queue, countdown | 24 | `listChannels`, `addChannel`, `getChannelVideos`, `processChannelVideosBatch`, `processChannelVideo`, `getPendingDecisions` | Verified working (Repairs Applied) |
 | **`/studio`** | Upload Studio Phase 1 resumable batches | 18 | `createBatch`, `uploadChunk`, `processBatch`, `cancelBatch`, `getBatchOutputs` | Verified working |
 | **`/youtube-channels`** | My YouTube Channels management | 14 | `getYoutubeChannels`, `getYoutubeOAuthUrl`, `connectYoutubeChannel`, `refreshYoutubeChannelStats`, `updateYoutubeChannelSettings`, `setPrimaryDefaultDestination`, `disconnectYoutubeChannel` | Verified working |
@@ -25,7 +25,7 @@
 | **`/clips`** | Rendered clip library, safe storage cleanup, download | 18 | `listClips`, `getClip`, `updateClip`, `deleteClip`, `downloadClipUrl`, `thumbnailUrl`, `publishClip`, `previewCleanup`, `executeCleanup` | Verified working |
 | **`/analytics`** | Post-publish metrics, SEO, A/B testing | 10 | `getPipelineSummary`, `getSEOAnalysis`, `getABTests`, `getChannelInsights` | Implemented (verification incomplete) |
 | **`/settings`** | Global settings, storage cleanup | 8 | `getSystemSettings`, `updateSystemSettings`, `previewCleanup`, `executeCleanup` | Verified working (Phase 5.1 / C-09) |
-| **Total Controls Audited** | **Cross-Platform UI** | **115+** | **38 API Client Helpers** | **High Fidelity & Synchronized** |
+| **Total Controls Audited** | **Cross-Platform UI** | **116+** | **39 API Client Helpers** | **High Fidelity & Synchronized** |
 
 ---
 
@@ -36,7 +36,7 @@
 | Action ID | Control & Location | Visible Label / Tooltip | Trigger & Handler | API Helper & HTTP Route | Backend ID | State & Feedback | Status |
 |---|---|---|---|---|---|---|---|
 | `FE-DSH-001` | Quick URL Input | "Enter YouTube URL..." | Change -> `setUrlInput` | None (Local state) | N/A | Updates text input | Verified working |
-| `FE-DSH-002` | Quick Ingest Button | "⚡ Start Processing" | Click -> `handleQuickIngest` | `submitVideoUrl` (`POST /api/videos/url`) | `BE-VID-002` | Queues Job, shows success toast, refetches jobs | Verified working |
+| `FE-DSH-002` | Quick Ingest Button | "⚡ Start Processing" | Click -> `handleQuickIngest` | `submitVideoUrl` (`POST /api/videos/url`) | `BE-VID-002` | Queues Job (dispatches immediately if active < 5; places in FIFO waiting queue with amber `#X in line` badge if capacity full), shows toast, refetches jobs | Verified working |
 | `FE-DSH-003` | Active Jobs Poller | Background interval (3s) | Interval -> `pollJobs` | `getActiveJobs` (`GET /api/jobs/active`) | `BE-JOB-002` | Updates `activeJobs` array; renders cards with live progress | Verified working |
 | `FE-DSH-004` | Refresh Dashboard | "🔄 Refresh" icon button | Click -> `loadDashboardData` | `getStats`, `getActiveJobs`, `getVideos` | `BE-SYS-002`, `BE-JOB-002` | Refetches all dashboard metrics | Verified working |
 | `FE-DSH-005` | Cancel Active Job | "✖ Cancel" button on job card | Click -> `handleCancelJob(jobId)` | `cancelJob` (`DELETE /api/jobs/{id}`) | `BE-JOB-007` | Removes job from active list, sets terminal cancelled state | Verified working |
@@ -44,6 +44,8 @@
 | `FE-DSH-007` | Health Probe Badge | "System Online" / "Degraded" | Mount / interval poll | `checkHealth` (`GET /api/health`) | `BE-SYS-001` | Updates status pill in navbar/header | Verified working |
 | `FE-DSH-008` | Video Item Row | Click on video title | Click -> `handleSelectVideo` | None (Opens modal) | N/A | Displays associated clips in preview drawer | Verified working |
 | `FE-DSH-009` | Process Video Config Modal | "Configure Your Clips" | Click -> `confirmAndProcess(config)` | `submitYouTubeUrl` (`POST /api/videos/url`) | `BE-VID-002` | Opens modernized modal with YouTube thumbnail, mode toggle (AI Highlights vs. Equal Split), dynamic segment calculator, duration slider, 6 visual layout cards, and parameter forwarding (`targetDuration`, `segmentationStrategy`) | Verified working |
+| `FE-DSH-010` | Podcast / Interview Manual Selection | "🎙️ Podcast / Interview" button & Quick Link | Click -> `setIsPodcastModalOpen(true)` | `submitYouTubeUrl` (`POST /api/videos/url`) | `BE-VID-002` | Opens interactive preview modal with 16:9 player, dual speaker bounding box overlays, mode toggle (Select vs. Watch), duration, stacked composition selector, and 9:16 vertical preview | **Verified working (New Feature)** |
+| `FE-DSH-011` | Podcast Frame Preview & Shot Inspector | Shot table rows & `#frame-preview-status-badge` | Click / Enter / Space on shot row | `getVideoFrameUrl` (`GET /api/videos/{id}/frame`) | `BE-VID-010` | Cancels prior in-flight frame fetch via AbortController, renders loading spinner (`⏳ Fetching Shot Frame...`), fetches and caches real source video frame at shot midpoint, updates canvas to `📸 Real Frame @ {ts}s (Shot {id})` with full visual alignment, or graceful geometry fallback badge | **Verified working (New Feature)** |
 
 ---
 
@@ -135,12 +137,25 @@
 
 ---
 
+### Page 7: Podcast & Interview Studio (`frontend/app/podcasts/page.tsx` & `PodcastSelectionModal.tsx`)
+
+| Action ID | Control & Location | Visible Label / Tooltip | Trigger & Handler | API Helper & HTTP Route | Backend ID | State & Feedback | Status |
+|---|---|---|---|---|---|---|---|
+| `FE-POD-001` | Open Podcast Studio Button | "Open Podcast Selection Studio" | Click -> `setModalMode('manual'); setModalOpen(true)` | None (Local state) | N/A | Opens modal in Manual dual-area selection mode | **Verified working** |
+| `FE-POD-002` | Explore Advanced Podcast Card | "Explore Advanced Podcast" (`#explore-advanced-podcast-btn`) | Click -> `setModalMode('advanced'); setModalOpen(true)` | None (Local state) | N/A | Opens modal with Advanced Camera-Following mode active | **Verified working** |
+| `FE-POD-003` | Workflow Mode Toggle | "Manual Area Selection" / "Advanced Camera-Following" | Click -> `setWorkflowMode(...)` | None (Local state) | N/A | Toggles modal workflow between Manual stacked/single layout and Advanced camera-following | **Verified working** |
+| `FE-POD-004` | Analyze Camera Cuts Button | "🎬 Analyze Camera Cuts & Shots" (`#analyze-shots-btn`) | Click -> `handleAnalyzeShots` | `analyzePodcastShots` (`POST /api/videos/podcast/analyze-shots`) | `BE-VID-006` | Detects camera cuts, correlates participant appearances / face tracking by composition mode (`fixed_two_person` or `visibility_driven`), populates interactive shot schedule table | **Verified working** |
+| `FE-POD-005` | Shot Speaker Override Dropdown | Participant selector dropdown per shot row | Change -> `handleOverrideShot(shotId, newSpeaker)` | None (Local state `shotSchedule`) | N/A | Updates active participant classification for that shot interval; recalculates active 9:16 crop | **Verified working** |
+| `FE-POD-006` | Generate Camera-Following Clips | "⚡ Generate Camera-Following Clip" (`#generate-advanced-clips-btn`) | Click -> `handleConfirm(config)` | `submitYouTubeUrl` (`POST /api/videos/url`) | `BE-VID-002` | Submits URL with `shot_schedule`, `composition` (`fixed_two_person` | `visibility_driven`), `mode="advanced_podcast"`, queues Celery job dispatching to dedicated renderer | **Verified working** |
+
+---
+
 ## 3. API Client Methods Audit (`frontend/lib/api.ts`)
 
 | Exported Helper Function | HTTP Method & Route | Callers in Frontend | Error Handling | State Synchronization | Verification Status |
 |---|---|---|---|---|---|
 | `getStats()` | `GET /api/stats` | `frontend/app/page.tsx` | Error swallowed gracefully | Updates aggregate metrics cards | Verified working |
-| `submitVideoUrl(...)` | `POST /api/videos/url` | `frontend/app/page.tsx` | Re-throws, sets error banner | Enqueues job, refetches active jobs | Verified working |
+| `submitVideoUrl(...)` | `POST /api/videos/url` | `frontend/app/page.tsx` | Re-throws, sets error banner | Enqueues job (dispatches immediately or assigns FIFO queue position), refetches active jobs | Verified working |
 | `listVideos()` | `GET /api/videos/` | `frontend/app/page.tsx` | Re-throws, sets error banner | Updates recent videos table | Verified working |
 | `listClips(...)` | `GET /api/clips/` | `frontend/app/clips/page.tsx`, `frontend/app/publish/page.tsx` | Re-throws, sets error banner | Updates clips grid | Verified working |
 | `getClip(id)` | `GET /api/clips/{id}` | `frontend/app/clips/page.tsx` | Re-throws, sets error banner | Opens clip detail modal | Verified working |
@@ -179,7 +194,10 @@
 | `generateSfxPlan(clipId)` | `POST /api/clips/{id}/sfx-plan` | `frontend/app/clips/page.tsx`, `frontend/components/RetentionHeatmap.tsx` | Re-throws, sets error banner | Explicitly generates & persists plan | **Verified working (Delivered in Phase 2.1.1B)** |
 | `applySfxPlan(clipId, plan)` | `POST /api/clips/{id}/sfx-apply` | `frontend/app/clips/page.tsx`, `frontend/components/RetentionHeatmap.tsx` | Re-throws, sets error banner | Dispatches Celery apply task | **Verified working (Phase 2.1)** |
 | `getSystemSettings()` | `GET /api/settings` | `frontend/app/settings/page.tsx` | Re-throws, falls back to localStorage | Populates global settings and masked secrets | **Verified working (Delivered in Phase 5.1 / C-09)** |
-| `updateSystemSettings(data)` | `PUT /api/settings` | `frontend/app/settings/page.tsx` | Re-throws, sets error banner | Persists settings atomically with mask protection | **Verified working (Delivered in Phase 5.1 / C-09)** |
+| `analyzePodcastShots(url, regions, refTs, onProgress)` | `POST /api/videos/podcast/analyze-shots` | `frontend/components/PodcastSelectionModal.tsx` | Re-throws, sets error banner | Synchronous or async polling fallback; populates detected shot schedule and review flags | **Verified working (Delivered in Advanced Podcast)** |
+| `getPodcastAnalysisStatus(taskId)` | `GET /api/videos/podcast/analysis-status/{task_id}` | `frontend/lib/api.ts` -> `PodcastSelectionModal.tsx` | Re-throws, sets error banner | Polls status & progress percentage during async shot analysis | **Verified working (Delivered in Phase 5 Async)** |
+| `getVideoSeoMetadata(videoId)` | `GET /api/videos/{video_id}/seo-metadata` | `frontend/lib/api.ts` -> Publishing Studio / Clip Details | Re-throws, sets error banner | Retrieves cached source category, SEO tags, hashtags, and provenance | **Verified working (Delivered in AI SEO & Attribution)** |
+| `refreshVideoSeoMetadata(videoId)` | `POST /api/videos/{video_id}/seo-metadata/refresh` | `frontend/lib/api.ts` -> Publishing Studio | Re-throws, sets error banner | Triggers fresh LLM source categorization & SEO regeneration | **Verified working (Delivered in AI SEO & Attribution)** |
 
 ---
 

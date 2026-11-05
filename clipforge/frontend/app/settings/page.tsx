@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { getSystemSettings, updateSystemSettings, SystemSettings } from '@/lib/api';
+import { validateNumericSettings } from '@/lib/settingsValidation';
 
 const SECRET_MASK = '••••••••';
 
@@ -41,8 +42,8 @@ export default function SettingsPage() {
           NVIDIA_API_KEY: settings.NVIDIA_API_KEY_SET ? SECRET_MASK : '',
           NVIDIA_MODEL: settings.NVIDIA_MODEL || 'meta/llama-3.1-405b-instruct',
           WHISPER_MODEL: settings.WHISPER_MODEL || 'base',
-          CLIPS_PER_VIDEO: settings.CLIPS_PER_VIDEO || 5,
-          CHANNEL_CHECK_INTERVAL_MINUTES: settings.CHANNEL_CHECK_INTERVAL_MINUTES || 30,
+          CLIPS_PER_VIDEO: settings.CLIPS_PER_VIDEO ?? 5,
+          CHANNEL_CHECK_INTERVAL_MINUTES: settings.CHANNEL_CHECK_INTERVAL_MINUTES ?? 30,
         });
         if (settings.last_updated_at) {
           setLastUpdated(settings.last_updated_at);
@@ -80,6 +81,14 @@ export default function SettingsPage() {
     setError('');
     setMsg('');
 
+    const val = validateNumericSettings(env.CLIPS_PER_VIDEO, env.CHANNEL_CHECK_INTERVAL_MINUTES);
+    if (val.clipsError || val.intervalError) {
+      const errMsg = [val.clipsError, val.intervalError].filter(Boolean).join(' ');
+      setError(errMsg);
+      setLoading(false);
+      return;
+    }
+
     try {
       const payload: any = {
         YOUTUBE_CLIENT_ID: env.YOUTUBE_CLIENT_ID,
@@ -87,8 +96,8 @@ export default function SettingsPage() {
         GROQ_MODEL: env.GROQ_MODEL,
         NVIDIA_MODEL: env.NVIDIA_MODEL,
         WHISPER_MODEL: env.WHISPER_MODEL,
-        CLIPS_PER_VIDEO: Number(env.CLIPS_PER_VIDEO) || 5,
-        CHANNEL_CHECK_INTERVAL_MINUTES: Number(env.CHANNEL_CHECK_INTERVAL_MINUTES) || 30,
+        CLIPS_PER_VIDEO: val.parsedClips!,
+        CHANNEL_CHECK_INTERVAL_MINUTES: val.parsedInterval!,
       };
 
       // Only send secrets if user changed them from the mask
@@ -342,7 +351,9 @@ export default function SettingsPage() {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="clips-limit" style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>Clips Limit per Video</label>
+                  <label htmlFor="clips-limit" style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>
+                    Clips Limit per Video (1 - 20)
+                  </label>
                   <input
                     id="clips-limit"
                     data-testid="input-clips-limit"
@@ -350,12 +361,14 @@ export default function SettingsPage() {
                     min={1}
                     max={20}
                     className="input-field"
-                    value={env.CLIPS_PER_VIDEO}
-                    onChange={e => setEnv({ ...env, CLIPS_PER_VIDEO: parseInt(e.target.value) || 5 })}
+                    value={env.CLIPS_PER_VIDEO ?? ''}
+                    onChange={e => setEnv({ ...env, CLIPS_PER_VIDEO: e.target.value })}
                   />
                 </div>
                 <div>
-                  <label htmlFor="channel-interval" style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>Channel Check (Min)</label>
+                  <label htmlFor="channel-interval" style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>
+                    Channel Check Interval (5 - 1440 min)
+                  </label>
                   <input
                     id="channel-interval"
                     data-testid="input-channel-interval"
@@ -363,8 +376,8 @@ export default function SettingsPage() {
                     min={5}
                     max={1440}
                     className="input-field"
-                    value={env.CHANNEL_CHECK_INTERVAL_MINUTES}
-                    onChange={e => setEnv({ ...env, CHANNEL_CHECK_INTERVAL_MINUTES: parseInt(e.target.value) || 30 })}
+                    value={env.CHANNEL_CHECK_INTERVAL_MINUTES ?? ''}
+                    onChange={e => setEnv({ ...env, CHANNEL_CHECK_INTERVAL_MINUTES: e.target.value })}
                   />
                 </div>
               </div>

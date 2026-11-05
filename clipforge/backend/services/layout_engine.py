@@ -146,6 +146,130 @@ class LayoutEngine:
             background_policy=BackgroundPolicy.NONE,
             audio_policy=AudioPolicy.PRIMARY_ONLY
         )
+
+    @staticmethod
+    def create_podcast_plan(
+        regions_normalized: list[dict],
+        source_w: int,
+        source_h: int,
+        composition: str = "stacked",
+        canvas_w: int = 1080,
+        canvas_h: int = 1920
+    ) -> LayoutPlan:
+        """
+        Creates a custom LayoutPlan based on user-selected manual crop regions
+        for podcast and interview videos.
+        Supports single-region framing and multi-region stacked compositions.
+        """
+        if not regions_normalized:
+            return LayoutEngine.create_vertical_plan(source_w, source_h, canvas_w, canvas_h)
+
+        crop_coords_list = []
+        for r in regions_normalized:
+            rx = float(r.get("x", 0.0))
+            ry = float(r.get("y", 0.0))
+            rw = float(r.get("width") if r.get("width") is not None else r.get("w", 0.5))
+            rh = float(r.get("height") if r.get("height") is not None else r.get("h", 0.5))
+
+            # Clamp normalized coordinates strictly to [0.0, 1.0]
+            rx = max(0.0, min(0.99, rx))
+            ry = max(0.0, min(0.99, ry))
+            rw = max(0.01, min(1.0 - rx, rw))
+            rh = max(0.01, min(1.0 - ry, rh))
+
+            cx = int(round(rx * source_w))
+            cy = int(round(ry * source_h))
+            cw = int(round(rw * source_w))
+            ch = int(round(rh * source_h))
+
+            # Ensure even dimensions for video codecs
+            cx = (cx // 2) * 2
+            cy = (cy // 2) * 2
+            cw = max(2, (cw // 2) * 2)
+            ch = max(2, (ch // 2) * 2)
+
+            # Clamp to frame dimensions
+            if cx + cw > source_w:
+                cw = max(2, ((source_w - cx) // 2) * 2)
+            if cy + ch > source_h:
+                ch = max(2, ((source_h - cy) // 2) * 2)
+
+            crop_coords_list.append((cx, cy, cw, ch))
+
+        comp_lower = (composition or "stacked").lower()
+        if comp_lower in ("advanced_podcast", "camera_following"):
+            # Advanced camera-following podcast: single vertical full-frame view (strictly NO stacked panels)
+            region = RegionModel(
+                source_index=0,
+                x=0,
+                y=0,
+                w=canvas_w,
+                h=canvas_h,
+                crop_coords=crop_coords_list[0],
+                scale_mode=ScaleMode.CONTAIN,
+                z_order=1
+            )
+            return LayoutPlan(
+                mode=LayoutMode.CENTER_CROP,
+                canvas_width=canvas_w,
+                canvas_height=canvas_h,
+                regions=[region],
+                background_policy=BackgroundPolicy.COLOR,
+                audio_policy=AudioPolicy.PRIMARY_ONLY
+            )
+
+        if len(regions_normalized) == 1 or comp_lower in ("single", "single_region", "single_focus"):
+            # Single speaker / single region full vertical framing
+            region = RegionModel(
+                source_index=0,
+                x=0,
+                y=0,
+                w=canvas_w,
+                h=canvas_h,
+                crop_coords=crop_coords_list[0],
+                scale_mode=ScaleMode.CONTAIN,
+                z_order=1
+            )
+            return LayoutPlan(
+                mode=LayoutMode.CENTER_CROP,
+                canvas_width=canvas_w,
+                canvas_height=canvas_h,
+                regions=[region],
+                background_policy=BackgroundPolicy.COLOR,
+                audio_policy=AudioPolicy.PRIMARY_ONLY
+            )
+        else:
+            # 2+ speakers stacked layout (top speaker, bottom speaker)
+            half_h = canvas_h // 2
+            r1 = RegionModel(
+                source_index=0,
+                x=0,
+                y=0,
+                w=canvas_w,
+                h=half_h,
+                crop_coords=crop_coords_list[0],
+                scale_mode=ScaleMode.CONTAIN,
+                z_order=1
+            )
+            r2 = RegionModel(
+                source_index=1,
+                x=0,
+                y=half_h,
+                w=canvas_w,
+                h=half_h,
+                crop_coords=crop_coords_list[1] if len(crop_coords_list) > 1 else crop_coords_list[0],
+                scale_mode=ScaleMode.CONTAIN,
+                z_order=2
+            )
+            return LayoutPlan(
+                mode=LayoutMode.STACKED_16_9,
+                canvas_width=canvas_w,
+                canvas_height=canvas_h,
+                regions=[r1, r2],
+                background_policy=BackgroundPolicy.COLOR,
+                audio_policy=AudioPolicy.PRIMARY_ONLY
+            )
+
     @classmethod
     def resolve_plan(cls, mode_str: str, source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
         if not mode_str:

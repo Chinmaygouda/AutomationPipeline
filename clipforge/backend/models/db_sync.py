@@ -170,7 +170,8 @@ def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end:
                       description: str = None, tags: str = None,
                       pinned_comment: str = None,
                       publish_destination_id: str = None,
-                      destination_ids: list[str] = None):
+                      destination_ids: list[str] = None,
+                      category: str = None):
     """Save a generated Clip record synchronously.
     
     All fields including run_identity and PublishTarget rows are set atomically
@@ -199,7 +200,7 @@ def save_clip_record(clip_id: str, video_id: str, title: str, start: float, end:
             analytics_engagement_rate=0.0,
             analytics_view_score=0.0,
             analytics_check_count=0,
-            category='22',
+            category=category or '22',
             license='youtube',
             publish_destination_id=publish_destination_id,
             created_at=now

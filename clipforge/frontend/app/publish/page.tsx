@@ -665,7 +665,7 @@ function PublishPageContent() {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 360px) minmax(360px, 460px) minmax(320px, 380px)', gap: 28, alignItems: 'start' }}>
+      <div className="publish-page-grid" style={{ minWidth: 0, width: '100%' /* minmax responsive grid columns */ }}>
         
         {/* LEFT COLUMN: Selector and stats */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -770,7 +770,7 @@ function PublishPageContent() {
         </div>
 
         {/* MIDDLE COLUMN: YouTube Mobile Mockup */}
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
+        <div style={{ display: 'flex', justifyContent: 'center', width: '100%', maxWidth: '100%' }}>
           {selectedClip ? (
             <div className="yt-phone-frame">
               {/* Top Notch speaker bar */}
@@ -1550,8 +1550,8 @@ function PublishPageContent() {
               </div>
             </div>
           ) : (
-            <div className="glass" style={{ padding: '60px 40px', width: 360, height: 740, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', color: 'var(--text-muted)' }}>
-              <div style={{ fontSize: 48, marginBottom: 16 }}>≡ƒô▒</div>
+            <div className="glass" style={{ padding: '40px 20px', width: '100%', maxWidth: 360, minHeight: 400, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', color: 'var(--text-muted)' }}>
+              <div style={{ fontSize: 48, marginBottom: 16 }}>📱</div>
               <h4 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>Simulator Offline</h4>
               <p style={{ fontSize: 12, lineHeight: 1.4 }}>
                 Select a video clip from the left dropdown list to initialize high-fidelity YouTube Mobile screen emulation.
@@ -1563,7 +1563,7 @@ function PublishPageContent() {
         {/* RIGHT COLUMN: Queue status and lists */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           
-          <div className="glass" style={{ padding: 20, minWidth: 320 }}>
+          <div className="glass" style={{ padding: 20, width: '100%', minWidth: 0 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h3 style={{ fontSize: 15, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
                 📋 Publishing Queue

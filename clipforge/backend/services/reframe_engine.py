@@ -434,7 +434,8 @@ async def reframe_to_vertical(
         ffmpeg_cmd.extend([
             "-y",
             "-c:v", "libx264", "-c:a", "aac", 
-            "-preset", "fast", "-crf", "18", 
+            "-preset", "fast", "-crf", "18",
+            "-movflags", "+faststart", 
             "-f", "mp4",
             str(output_path)
         ])

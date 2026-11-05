@@ -150,13 +150,26 @@ async def get_clip_publish_metadata(clip_id: str, db: AsyncSession = Depends(get
         else:
             tags = [t.strip() for t in clip.tags.split(",") if t.strip()]
 
+    category = clip.category or "22"
+    if clip.video_id:
+        try:
+            from backend.services.source_metadata_engine import load_persisted_source_metadata
+            source_meta = load_persisted_source_metadata(clip.video_id)
+            if source_meta:
+                if not tags and source_meta.seo_tags:
+                    tags = list(source_meta.seo_tags)
+                if (not clip.category or clip.category == "22") and source_meta.youtube_category_id:
+                    category = source_meta.youtube_category_id
+        except Exception:
+            pass
+
     return {
         "id": clip.id,
         "video_id": clip.video_id,
         "title": clip.title,
         "description": clip.description or "",
         "tags": tags,
-        "category": clip.category or "22",
+        "category": category,
         "license": clip.license or "youtube",
         "privacy": clip.privacy or "public",
         "made_for_kids": clip.made_for_kids if clip.made_for_kids is not None else False,

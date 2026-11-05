@@ -128,10 +128,17 @@ test('ProcessVideoModal Component & Integration Contract', async (t) => {
   await t.test('13. Equal Split UI card displays full source coverage and dynamic segment estimates', () => {
     assert.ok(modalSource.includes('Equal Split — Full Source Coverage'), 'Must display full source coverage card header');
     assert.ok(modalSource.includes('100% Timeline Covered'), 'Must display 100% timeline covered badge');
-    assert.ok(modalSource.includes('Target Segment Duration'), 'Must display target segment duration label');
-    assert.ok(modalSource.includes('Estimated Segments'), 'Must display estimated segments calculation');
+    assert.ok(modalSource.includes('Maximum Clip Limit'), 'Must display maximum clip limit label');
+    assert.ok(modalSource.includes('Calculated Clip Count'), 'Must display calculated clip count label');
     assert.ok(modalSource.includes('Entire video (0:00 → End)'), 'Must confirm entire video coverage without remainder loss');
-    assert.ok(modalSource.includes('targetDuration: clipMode === \'equal_split\' ? maxClipDuration : undefined'), 'onConfirm must pass targetDuration for equal_split');
-    assert.ok(modalSource.includes('segmentationStrategy: clipMode === \'equal_split\' ? \'equal_splits\' : undefined'), 'onConfirm must pass segmentationStrategy for equal_split');
+    assert.ok(modalSource.includes("targetDuration: clipMode === 'equal_split' ? maxClipDuration : undefined"), 'onConfirm must pass targetDuration for equal_split');
+    assert.ok(modalSource.includes("segmentationStrategy: clipMode === 'equal_split' ? 'equal_splits' : undefined"), 'onConfirm must pass segmentationStrategy for equal_split');
+  });
+
+  await t.test('14. Equal Split disables/hides manual clip count and passes undefined clipsCount', () => {
+    assert.ok(modalSource.includes("if (clipMode === 'equal_split') return undefined;"), 'effectiveClipsCount must be undefined in equal_split mode');
+    assert.ok(modalSource.includes("clipsCount: clipMode === 'equal_split' ? undefined : (effectiveClipsCount || 5)"), 'onConfirm must omit manual clipsCount for equal_split');
+    assert.ok(modalSource.includes("Maximum Clip Duration (Limit)"), 'Must clearly communicate duration is a maximum limit in equal_split');
+    assert.ok(modalSource.includes("clipMode === 'ai_highlights' ? ("), 'Number of clips selector must only be shown for ai_highlights mode');
   });
 });

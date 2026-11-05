@@ -243,6 +243,41 @@ def _build_safe_status_update_body(
     }
 
 
+def sanitize_youtube_tags(raw_tags: list[str] | None, max_total_chars: int = 450) -> list[str]:
+    """
+    Sanitizes tags for YouTube Data API snippet.tags:
+    1. Removes '#' prefixes, '<', '>', newlines.
+    2. Deduplicates case-insensitively while preserving original order.
+    3. Keeps total joined character length under YouTube limits (<= 500 chars, default 450).
+    """
+    if not raw_tags:
+        return []
+    
+    clean_tags: list[str] = []
+    seen = set()
+    current_length = 0
+
+    for t in raw_tags:
+        if not t:
+            continue
+        cleaned = str(t).strip().lstrip("#").replace("<", "").replace(">", "").replace("\n", " ").strip()
+        if not cleaned:
+            continue
+        lower_t = cleaned.lower()
+        if lower_t in seen:
+            continue
+        
+        tag_cost = len(cleaned) + (1 if clean_tags else 0)
+        if current_length + tag_cost > max_total_chars:
+            break
+            
+        clean_tags.append(cleaned)
+        seen.add(lower_t)
+        current_length += tag_cost
+
+    return clean_tags
+
+
 def upload_short(
     video_path: Path,
     title: str,
@@ -270,18 +305,83 @@ def upload_short(
     if not channel_id:
         raise ValueError("Destination channel_id is required for publishing. Publishing without an explicit destination or falling back to a global token is strictly prohibited.")
 
+    # Resolve metadata provenance and ensure original-source attribution if clip_id is provided
+    effective_tags = list(tags) if tags else []
+    effective_category = category or "22"
+    effective_desc = description or ""
+
+    if clip_id:
+        try:
+            from backend.models.database import SyncSessionLocal
+            from backend.models.models import Clip, Video
+            from backend.services.source_metadata_engine import load_persisted_source_metadata
+            from backend.services.description_attribution import build_attributed_description
+
+            with SyncSessionLocal() as session:
+                clip = session.query(Clip).filter_by(id=clip_id).first()
+                if clip:
+                    # Inherit category if caller passed default
+                    if (not effective_category or effective_category == "22") and clip.category:
+                        effective_category = clip.category
+                    
+                    # Inherit tags if caller passed empty
+                    if not effective_tags and clip.tags:
+                        try:
+                            parsed_tags = json.loads(clip.tags) if clip.tags.startswith("[") else [t.strip() for t in clip.tags.split(",") if t.strip()]
+                            effective_tags = parsed_tags
+                        except Exception:
+                            pass
+
+                    video = session.query(Video).filter_by(id=clip.video_id).first() if clip.video_id else None
+                    source_meta = load_persisted_source_metadata(clip.video_id) if clip.video_id else None
+                    if source_meta:
+                        if not effective_tags and source_meta.seo_tags:
+                            effective_tags = list(source_meta.seo_tags)
+                        if (not effective_category or effective_category == "22") and source_meta.youtube_category_id:
+                            effective_category = source_meta.youtube_category_id
+
+                    # Check description attribution
+                    source_yt_url = (video.youtube_url if video else None) or (source_meta.source_youtube_url if source_meta else None)
+                    source_title = (video.title if video else None) or (source_meta.source_title if source_meta else None)
+                    source_channel = getattr(video, "channel_name", None)
+                    hashtags = source_meta.description_hashtags if source_meta else None
+
+                    # If description does not have "Original video:" and source is a valid YouTube video
+                    if source_yt_url and "Original video:" not in effective_desc:
+                        effective_desc = build_attributed_description(
+                            clip_description=effective_desc,
+                            source_youtube_url=source_yt_url,
+                            source_title=source_title,
+                            source_channel=source_channel,
+                            hashtags=hashtags,
+                            include_attribution=True,
+                            include_hashtags=True,
+                        )
+        except Exception as prov_err:
+            logger.warning(f"[Publisher] Metadata provenance resolution warning: {prov_err}")
+
+    # Build sanitized tags for snippet.tags (preserving caller's tags + Shorts keywords)
+    cleaned_tags = sanitize_youtube_tags(effective_tags + ["Shorts", "viral", "trending"])
+
+    # Ensure #Shorts is present in description without duplicate blocks
+    short_desc = effective_desc
+    if "#Shorts" not in short_desc and "#shorts" not in short_desc:
+        short_desc = f"{short_desc}\n\n#Shorts #viral #trending".strip()
+    if idempotency_key and f"[idemp:{idempotency_key}]" not in short_desc:
+        short_desc += f"\n\n[idemp:{idempotency_key}]"
+
     # Test Mode execution
     if getattr(settings, "PUBLISH_MODE", "prod") == "test":
         return _mock_upload_short(
             title=title,
-            description=description,
+            description=short_desc,
             idempotency_key=idempotency_key,
             progress_callback=progress_callback,
             clip_id=clip_id,
-            tags=tags,
+            tags=cleaned_tags,
             privacy=privacy,
             made_for_kids=made_for_kids,
-            category=category,
+            category=effective_category,
             license_type=license_type or "youtube",
         )
 
@@ -294,30 +394,10 @@ def upload_short(
             f"[Publish Safety] Automated upload clamped privacy from '{privacy}' to 'private'."
         )
 
-    # Strict Publishing Cadence Invariant: Minimum 2 Minutes
-    # Enforce minimum interval of 2 complete minutes between successive upload starts,
-    # measured from previous upload's successful completion.
-    try:
-        import time
-        from datetime import datetime, timezone
-        from backend.models.database import SyncSessionLocal
-        from backend.models.models import Clip, PublishRecord
-        from sqlalchemy import func
-        with SyncSessionLocal() as s:
-            last_dt = s.query(func.max(Clip.published_at)).filter(Clip.youtube_short_id != None).scalar()
-            if not last_dt:
-                last_dt = s.query(func.max(PublishRecord.updated_at)).filter(PublishRecord.status == "completed").scalar()
-            if last_dt:
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                now_utc = datetime.now(timezone.utc)
-                elapsed = (now_utc - last_dt).total_seconds()
-                if elapsed < 120:
-                    wait_sec = 120 - elapsed
-                    logger.info(f"[Publish Cadence] Enforcing 2-minute gap: {elapsed:.1f}s elapsed since last upload. Waiting {wait_sec:.1f}s before starting next upload...")
-                    time.sleep(wait_sec)
-    except Exception as cadence_err:
-        logger.warning(f"[Publish Cadence] Cadence enforcement check: {cadence_err}")
+    # Strict Publishing Cadence Invariant: Destination-Scoped 2 Minutes
+    # Note: Cadence reservation and non-blocking worker queue rescheduling (retry countdown)
+    # is enforced at the task boundary (publish_task / publish_clip_task). Completion timestamp
+    # is recorded upon successful upload completion below.
 
     youtube = get_youtube_client(channel_id=channel_id)
 
@@ -326,10 +406,6 @@ def upload_short(
         short_title = f"{title} #Shorts"
     else:
         short_title = title
-
-    short_desc = f"{description}\n\n#Shorts #viral #trending"
-    if idempotency_key:
-        short_desc += f"\n\n[idemp:{idempotency_key}]"
 
     status_payload = {
         "privacyStatus": effective_privacy,
@@ -343,8 +419,8 @@ def upload_short(
         "snippet": {
             "title": short_title[:100],
             "description": short_desc[:5000],
-            "tags": (tags or []) + ["shorts", "viral", "trending"],
-            "categoryId": category,
+            "tags": cleaned_tags,
+            "categoryId": effective_category,
         },
         "status": status_payload,
     }
@@ -547,6 +623,13 @@ def upload_short(
                     print(f"[Publisher] Successfully added {target_clip_id} to tracking queue (next check: {next_check.isoformat()})")
     except Exception as db_err:
         print(f"[Publisher] Failed to insert tracking entry: {db_err}")
+
+    try:
+        from backend.services.publishing_cadence import record_destination_published
+        if channel_id:
+            record_destination_published(channel_id)
+    except Exception as cad_err:
+        logger.debug(f"[Publisher] Cadence record update: {cad_err}")
 
     return {
         "id": video_id,

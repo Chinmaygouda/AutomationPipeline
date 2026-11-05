@@ -241,6 +241,7 @@ def render_kinetic_hook_video(hook_text: str, output_path: str,
         "-preset", "fast",
         "-pix_fmt", "yuv420p",
         "-an",
+        "-movflags", "+faststart",
         output_path
     ]
 
@@ -269,7 +270,9 @@ def _render_simple_hook(hook_text: str, output_path: str,
         "-vf", vf_args,
         "-t", str(duration),
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        "-an", output_path
+        "-an",
+        "-movflags", "+faststart",
+        output_path
     ]
     subprocess.run(cmd, check=True, capture_output=True)
 
@@ -376,6 +379,7 @@ def prepend_hook_to_clip(hook_clip: str, main_clip: str, output_path: str) -> st
             "-c:v", "libx264", "-preset", "fast", "-crf", "20",
             "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             output_path
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -405,6 +409,7 @@ def _fallback_concat(hook_clip: str, main_clip: str, output_path: str) -> str:
             "-c:v", "libx264", "-preset", "fast",
             "-c:a", "aac", "-b:a", "192k",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             output_path
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)

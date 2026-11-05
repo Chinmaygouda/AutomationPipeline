@@ -699,7 +699,7 @@ def test_dubbing_positive_path_speech_synthesis_and_variant_creation(tmp_path: P
             start_time=0.0,
             end_time=4.0,
             duration=4.0,
-            status="ready",
+            status="completed",
             transcript_segment="Welcome to our exciting video"
         )
         session.add(clip)

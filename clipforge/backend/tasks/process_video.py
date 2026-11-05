@@ -12,8 +12,13 @@ See:
 # Kept for backward compatibility if any old imports rely on it during transition
 from backend.tasks.celery_app import celery_app
 from backend.tasks.orchestration import start_video_processing_task
+# Ensure analysis_tasks and other pipeline tasks are eagerly registered when worker boots via process_video
+import backend.tasks.analysis_tasks  # noqa: F401
+import backend.tasks.video_tasks  # noqa: F401
+import backend.tasks.clip_tasks  # noqa: F401
 
 from backend.tasks.retry_policy import DEFAULT_RETRY_KWARGS
+
 
 @celery_app.task(name="track_and_optimize_clips", **DEFAULT_RETRY_KWARGS)
 def track_and_optimize_clips_task():

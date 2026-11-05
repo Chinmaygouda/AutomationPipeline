@@ -2,6 +2,7 @@
 Channel Monitor — watches YouTube channels for new videos and auto-triggers pipeline
 """
 import asyncio
+import json
 import uuid
 import logging
 from datetime import datetime, timezone, timedelta
@@ -26,10 +27,63 @@ async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> li
         logger.error(f"[Monitor] Failed to fetch channel {channel.channel_name}: {e}")
         return []
 
+    raw_profile = channel.processing_profile
+    if isinstance(raw_profile, str):
+        try:
+            profile = json.loads(raw_profile)
+        except Exception:
+            profile = {}
+    elif isinstance(raw_profile, dict):
+        profile = raw_profile
+    else:
+        profile = {}
+
+    baseline_info = profile.get("monitoring_baseline") or {}
+
+    # If the channel has never established a monitoring baseline, establish it now
+    if not channel.last_checked_at and not baseline_info:
+        logger.info(f"[Monitor] Establishing initial monitoring baseline for channel {channel.channel_name}")
+        profile_dict = dict(profile)
+        top_vid_id = videos[0].get("id") or (videos[0].get("url", "").split("v=")[-1]) if videos else None
+        all_vid_ids = [v.get("id") or v.get("url", "").split("v=")[-1] for v in videos if v.get("id") or "v=" in v.get("url", "")]
+        profile_dict["monitoring_baseline"] = {
+            "baseline_at": datetime.now(timezone.utc).isoformat(),
+            "initial_top_video_id": top_vid_id,
+            "known_historical_ids": all_vid_ids,
+        }
+        channel.processing_profile = profile_dict
+        channel.last_checked_at = datetime.now(timezone.utc)
+        if top_vid_id:
+            channel.last_video_id = top_vid_id
+        await db.commit()
+        # Historical baseline established: do not auto-enqueue these historical videos
+        return []
+
+    baseline_str = baseline_info.get("baseline_at")
+    known_historical_ids = set(baseline_info.get("known_historical_ids") or [])
+    if baseline_info.get("initial_top_video_id"):
+        known_historical_ids.add(baseline_info["initial_top_video_id"])
+
+    baseline_dt = None
+    if baseline_str:
+        try:
+            baseline_dt = datetime.fromisoformat(baseline_str)
+        except Exception:
+            baseline_dt = None
+    if not baseline_dt and channel.created_at:
+        baseline_dt = channel.created_at
+        if baseline_dt.tzinfo is None:
+            baseline_dt = baseline_dt.replace(tzinfo=timezone.utc)
+
     new_videos = []
     for vid in videos:
         yt_id = vid.get("id") or vid.get("url", "").split("v=")[-1]
         if not yt_id:
+            continue
+
+        # Guard: Reject known historical videos from automatic ingestion
+        if yt_id in known_historical_ids:
+            logger.debug(f"[Monitor] Skipping historical baseline video {yt_id} on {channel.channel_name}")
             continue
 
         # Guard: Check if video is a ClipForge-generated Short (prevent self-ingestion)
@@ -74,6 +128,11 @@ async def check_channel_for_new_videos(channel: Channel, db: AsyncSession) -> li
                 published_at = datetime.strptime(pub_raw, "%Y%m%d").replace(tzinfo=timezone.utc)
             except Exception:
                 published_at = None
+
+        # Check if published strictly before the baseline
+        if published_at and baseline_dt and published_at < baseline_dt:
+            logger.info(f"[Monitor] Skipping pre-baseline video {yt_id} (published {published_at} < baseline {baseline_dt}) on {channel.channel_name}")
+            continue
 
         new_videos.append({
             "id": yt_id,
@@ -121,8 +180,9 @@ async def run_channel_monitor(db: AsyncSession):
             deadline = now + timedelta(seconds=20)
             decision_id = str(uuid.uuid4())
 
-            # Snapshot channel profile
-            profile_snapshot = channel.processing_profile or {}
+            # Snapshot channel profile with explicit provenance
+            profile_snapshot = dict(channel.processing_profile or {})
+            profile_snapshot["origin"] = "automatic_monitor"
 
             # If auto_clip is enabled, schedule 20s countdown
             status = (

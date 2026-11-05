@@ -448,7 +448,7 @@ export default function YouTubeChannelsPage() {
         </div>
       ) : (
         /* Channels Cards Grid */
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(520px, 1fr))', gap: 24 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 480px), 1fr))', gap: 24 }}>
           {channels.map((channel) => {
             const stats = channel.cached_stats;
             const settings = channel.publishing_settings || {};
@@ -477,7 +477,7 @@ export default function YouTubeChannelsPage() {
                 }}
               >
                 {/* Channel Header */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
                     {channel.thumbnail_url ? (
                       <img
@@ -659,7 +659,7 @@ export default function YouTubeChannelsPage() {
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(5, 1fr)',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 80px), 1fr))',
                       gap: 12,
                       textAlign: 'center',
                     }}

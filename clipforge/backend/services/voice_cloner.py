@@ -66,6 +66,7 @@ def swap_audio_track(video_path: str, audio_path: str, output_path: str) -> str:
         "-c:v", "copy",
         "-c:a", "aac", "-b:a", "192k",
         "-shortest",
+        "-movflags", "+faststart",
         output_path
     ]
 

@@ -1224,7 +1224,7 @@ export default function AutomationPage() {
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
           <input 
             className="input-field" 
-            style={{ flex: 1, minWidth: 280 }}
+            style={{ flex: 1, minWidth: 'min(100%, 260px)' }}
             placeholder="https://www.youtube.com/@ChannelHandle or Channel URL"
             value={form.channel_url}
             onChange={e => setForm(f => ({ ...f, channel_url: e.target.value }))}
@@ -1254,11 +1254,11 @@ export default function AutomationPage() {
             Auto-publish generated clips (Mock Mode)
           </label>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Publish Destination:</span>
             <select
               className="input-field"
-              style={{ fontSize: 12, padding: '6px 10px', minWidth: 200 }}
+              style={{ fontSize: 12, padding: '6px 10px', width: 'auto', minWidth: 0, maxWidth: '100%' }}
               value={form.publish_destination_id}
               onChange={e => setForm(f => ({ ...f, publish_destination_id: e.target.value }))}
             >
@@ -2024,7 +2024,7 @@ export default function AutomationPage() {
             No video decisions recorded yet. Decisions are automatically logged when new uploads are discovered.
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <div className="table-responsive-wrapper">
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--text-muted)' }}>
@@ -3094,7 +3094,6 @@ function ProfileFormFields({
             onChange={e => updateField('scoring_mode', e.target.value)}
           >
             <option value="ai">AI Multimodal Scoring (Gemini)</option>
-            <option value="heuristic">Heuristic Audio/Visual Energy</option>
           </select>
         </div>
       </div>

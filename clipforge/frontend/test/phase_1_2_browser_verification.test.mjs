@@ -34,7 +34,7 @@ test('Phase 1.2 Real Browser End-to-End Verification: Start Processing -> Celery
       overrides: {
         clips_count: 1,
         video_layout: 'fill_blur',
-        scoring_mode: 'heuristic',
+        scoring_mode: 'ai',
         duration_mode: 'adaptive'
       }
     })

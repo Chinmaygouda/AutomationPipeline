@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -18,7 +18,34 @@ export const getStats = () => request<{
   published_clips: number; active_channels: number;
 }>('/api/stats');
 
+export function extractYouTubeVideoId(inputUrl: string): string | null {
+  if (!inputUrl || typeof inputUrl !== 'string') return null;
+  const match = inputUrl.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([a-zA-Z0-9_-]{11})/
+  );
+  return match ? match[1] : null;
+}
+
+export function getVideoFrameUrl(videoId: string, timestamp: number, shotId?: number): string {
+  const params = new URLSearchParams();
+  params.set('timestamp', timestamp.toFixed(3));
+  if (shotId !== undefined && shotId !== null) {
+    params.set('shot_id', shotId.toString());
+  }
+  return `${API_BASE}/api/videos/${encodeURIComponent(videoId)}/frame?${params.toString()}`;
+}
+
 // ── Videos ───────────────────────────────────────────────────────────
+export interface PodcastRegion {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+}
+
 export interface SubmitYouTubeOptions {
   numClips?: number;
   clipsCount?: number;
@@ -35,6 +62,9 @@ export interface SubmitYouTubeOptions {
   channelId?: string;
   auto_clip?: boolean;
   clipMode?: string;
+  regions?: PodcastRegion[];
+  podcastComposition?: string;
+  shotSchedule?: any[];
 }
 
 export function submitYouTubeUrl(
@@ -73,6 +103,9 @@ export function submitYouTubeUrl(
     if (opts.segmentationStrategy) form.append('segmentation_strategy', opts.segmentationStrategy);
     if (opts.channelId) form.append('channel_id', opts.channelId);
     if (opts.auto_clip !== undefined) form.append('auto_clip', opts.auto_clip ? 'true' : 'false');
+    if (opts.regions !== undefined && opts.regions.length > 0) form.append('regions', JSON.stringify(opts.regions));
+    if (opts.podcastComposition) form.append('podcast_composition', opts.podcastComposition);
+    if (opts.shotSchedule !== undefined && opts.shotSchedule.length > 0) form.append('shot_schedule', JSON.stringify(opts.shotSchedule));
   } else {
     if (numClipsOrOptions !== undefined) form.append('num_clips', numClipsOrOptions.toString());
     if (maxClipDuration !== undefined) form.append('max_clip_duration', maxClipDuration.toString());
@@ -90,6 +123,124 @@ export function submitYouTubeUrl(
   }
 
   return fetch(`${API_BASE}/api/videos/url`, { method: 'POST', body: form }).then(r => r.json());
+}
+
+export async function getPodcastAnalysisStatus(taskId: string, signal?: AbortSignal): Promise<{
+  status: 'processing' | 'success' | 'failed';
+  progress?: number;
+  stage?: string;
+  message?: string;
+  result?: any;
+  error?: string;
+}> {
+  const res = await fetch(`${API_BASE}/api/videos/podcast/analysis-status/${taskId}`, { signal });
+  if (!res.ok) {
+    throw new Error('Failed to query analysis status');
+  }
+  return res.json();
+}
+
+export async function analyzePodcastShots(
+  url: string,
+  regions: PodcastRegion[],
+  refTimestamp: number = 0.0,
+  onProgress?: (stage: string, progress: number) => void,
+  composition?: string,
+  signal?: AbortSignal,
+  timeoutMs: number = 180000
+): Promise<{
+  status: string;
+  video_id: string;
+  ref_timestamp: number;
+  total_shots: number;
+  review_needed_count: number;
+  shots: Array<{
+    shot_id: number;
+    start_time: number;
+    end_time: number;
+    duration: number;
+    active_track_id: string;
+    confidence: number;
+    review_needed: boolean;
+    crop_rect: { x: number; y: number; w: number; h: number; norm_x: number; norm_y: number; norm_w: number; norm_h: number };
+    fallback_policy: string;
+  }>;
+}> {
+  if (signal?.aborted) {
+    throw new DOMException('Analysis polling aborted by user or component unmount', 'AbortError');
+  }
+
+  const form = new FormData();
+  form.append('url', url);
+  form.append('regions', JSON.stringify(regions));
+  form.append('ref_timestamp', refTimestamp.toString());
+  if (composition) {
+    form.append('composition', composition);
+  }
+  form.append('async_mode', 'true');
+  const res = await fetch(`${API_BASE}/api/videos/podcast/analyze-shots`, {
+    method: 'POST',
+    body: form,
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to analyze podcast shots' }));
+    throw new Error(err.detail || 'Failed to analyze podcast shots');
+  }
+  const data = await res.json();
+
+  // If backend processed asynchronously in Celery queue, poll until complete or wall-clock deadline
+  if (data.status === 'queued' && data.task_id) {
+    const taskId = data.task_id;
+    const startTime = Date.now();
+    const pollIntervalMs = 1200;
+
+    while (Date.now() - startTime < timeoutMs) {
+      if (signal?.aborted) {
+        throw new DOMException('Analysis polling aborted by user or component unmount', 'AbortError');
+      }
+
+      // Interruptible delay: resolves after pollIntervalMs or rejects immediately upon abort signal
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          return reject(new DOMException('Analysis polling aborted by user or component unmount', 'AbortError'));
+        }
+        let timer: ReturnType<typeof setTimeout>;
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new DOMException('Analysis polling aborted by user or component unmount', 'AbortError'));
+        };
+        timer = setTimeout(() => {
+          if (signal) {
+            signal.removeEventListener('abort', onAbort);
+          }
+          resolve();
+        }, pollIntervalMs);
+
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+
+      if (Date.now() - startTime >= timeoutMs) {
+        break;
+      }
+
+      const statusRes = await getPodcastAnalysisStatus(taskId, signal);
+      if (statusRes.status === 'processing') {
+        if (onProgress) {
+          onProgress(statusRes.stage || 'analyzing', statusRes.progress || 20);
+        }
+      } else if (statusRes.status === 'success' && statusRes.result) {
+        return statusRes.result;
+      } else if (statusRes.status === 'failed') {
+        throw new Error(statusRes.error || 'Shot analysis failed in worker');
+      }
+    }
+    throw new Error(`Shot analysis timed out in background worker after ${Math.round(timeoutMs / 1000)} seconds`);
+  }
+
+  return data;
 }
 
 export const uploadVideoFile = (
@@ -456,7 +607,7 @@ export interface ChannelProcessingProfile {
     | 'creative_transform'
     | string;
   segmentation_strategy?: 'hook_peak_fall' | 'equal_splits';
-  scoring_mode?: 'ai' | 'heuristic';
+  scoring_mode?: 'ai';
 }
 
 export interface VideoDecision {
@@ -1236,8 +1387,30 @@ export const triggerClipDubbing = (clipId: string, data: DubbingTriggerRequest) 
     method: 'POST',
     body: JSON.stringify(data),
   });
-
 export const getDubbingTaskStatus = (taskId: string) =>
   request<DubbingTaskStatusResponse>(`/api/dubbing/tasks/${taskId}`);
+
+export interface SourceSeoMetadataResponse {
+  source_video_id: string;
+  primary_category: string;
+  youtube_category_id: string;
+  secondary_topics: string[];
+  seo_tags: string[];
+  description_hashtags: string[];
+  summary: string;
+  source_title: string;
+  source_youtube_id: string;
+  source_youtube_url: string;
+  is_ai_generated: boolean;
+  analyzed_at: string;
+}
+
+export const getVideoSeoMetadata = (videoId: string) =>
+  request<SourceSeoMetadataResponse>(`/api/videos/${videoId}/seo-metadata`);
+
+export const refreshVideoSeoMetadata = (videoId: string) =>
+  request<SourceSeoMetadataResponse>(`/api/videos/${videoId}/seo-metadata/refresh`, {
+    method: 'POST',
+  });
 
 

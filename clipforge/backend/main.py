@@ -45,6 +45,16 @@ async def scheduled_tracker_check():
         print(f"[ScheduledTrackerCheck] Error: {e}")
 
 
+async def scheduled_queue_drain_check():
+    """Run every 30 seconds to drain pending manual video jobs."""
+    try:
+        from backend.services.queue_manager import dispatch_next_queued_manual_jobs_async
+        async with AsyncSessionLocal() as db:
+            await dispatch_next_queued_manual_jobs_async(db)
+    except Exception as e:
+        print(f"[ScheduledQueueDrainCheck] Error: {e}")
+
+
 
 # ── App Lifespan ────────────────────────────────────────────────────────────
 @asynccontextmanager
@@ -101,11 +111,20 @@ async def lifespan(app: FastAPI):
         id="realtime_tracker",
         replace_existing=True,
     )
+
+    scheduler.add_job(
+        scheduled_queue_drain_check,
+        "interval",
+        seconds=30,
+        id="manual_queue_drain",
+        replace_existing=True,
+    )
     
     scheduler.start()
     print(f"[ClipForge] Channel monitor scheduled every {settings.CHANNEL_CHECK_INTERVAL_MINUTES} min")
     print("[ClipForge] Auto-publisher scheduled every 1 min")
     print("[ClipForge] Real-time delayed tracker scheduled every 1 min")
+    print("[ClipForge] Manual video queue drain scheduled every 30 sec")
 
     yield
 

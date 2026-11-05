@@ -6,6 +6,7 @@ import subprocess
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
 from backend.core.config import settings
 
 
@@ -331,14 +332,110 @@ async def get_channel_videos(
     return videos[:fetch_limit]
 
 
+YOUTUBE_VIDEO_ID_REGEX = re.compile(r"^[a-zA-Z0-9_-]{11}$")
+YOUTUBE_STANDARD_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+}
+YOUTUBE_SHORT_HOSTS = {
+    "youtu.be",
+    "www.youtu.be",
+}
+
+
 def extract_youtube_id(url: str) -> str | None:
-    """Extract YouTube video ID from URL."""
-    patterns = [
-        r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_-]{11})',
-        r'youtube\.com/shorts/([a-zA-Z0-9_-]{11})',
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, url)
-        if match:
-            return match.group(1)
+    """Extract and validate YouTube video ID from supported URL structures.
+
+    Supported formats:
+    - YouTube watch URLs: https://www.youtube.com/watch?v=VIDEO_ID (supports arbitrary query param ordering)
+    - YouTube Shorts: https://www.youtube.com/shorts/VIDEO_ID
+    - YouTube embed URLs: https://www.youtube.com/embed/VIDEO_ID
+    - YouTube v URLs: https://www.youtube.com/v/VIDEO_ID
+    - YouTube live URLs: https://www.youtube.com/live/VIDEO_ID
+    - youtu.be short URLs: https://youtu.be/VIDEO_ID
+
+    Rejects:
+    - Lookalike domains (e.g. notyoutube.com, evil-youtube.com, youtube.com.evil.com)
+    - Unrecognized hostnames (e.g. vimeo.com, tiktok.com, google.com)
+    - Malformed video IDs (length != 11 or containing invalid characters)
+    - Unsupported URL structures (channel, user, playlist-only, or root URLs)
+    """
+    if not url or not isinstance(url, str):
+        return None
+
+    clean_url = url.strip()
+    if not clean_url:
+        return None
+
+    # Handle URLs without explicit scheme (e.g. "www.youtube.com/watch?v=...")
+    if "://" not in clean_url and not clean_url.startswith("//"):
+        clean_url = f"https://{clean_url}"
+
+    try:
+        parsed = urlsplit(clean_url)
+    except Exception:
+        return None
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None
+
+    # Authority hardening: reject userinfo (username / password in authority)
+    if parsed.username or parsed.password:
+        return None
+
+    # Authority hardening: validate port (reject non-numeric, out-of-range, or non-default ports)
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+
+    if port is not None and port not in (80, 443):
+        return None
+
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return None
+
+    # youtu.be short links: https://youtu.be/<video_id>
+    if hostname in YOUTUBE_SHORT_HOSTS:
+        segments = [s for s in parsed.path.split("/") if s]
+        if len(segments) == 1:
+            candidate = segments[0]
+            if YOUTUBE_VIDEO_ID_REGEX.fullmatch(candidate):
+                return candidate
+        return None
+
+    # youtube.com standard and subdomain URLs
+    if hostname in YOUTUBE_STANDARD_HOSTS:
+        segments = [s for s in parsed.path.split("/") if s]
+        if not segments:
+            return None
+
+        first = segments[0].lower()
+
+        # /watch?v=<video_id>
+        if first == "watch":
+            if len(segments) != 1:
+                return None
+            qs = parse_qs(parsed.query, keep_blank_values=True)
+            v_param = qs.get("v")
+            # Enforce exactly one 'v' parameter to reject ambiguous duplicate parameters
+            if v_param and len(v_param) == 1:
+                candidate = v_param[0]
+                if YOUTUBE_VIDEO_ID_REGEX.fullmatch(candidate):
+                    return candidate
+            return None
+
+        # /shorts/<video_id>, /embed/<video_id>, /v/<video_id>, /live/<video_id>
+        if first in {"shorts", "embed", "v", "live"}:
+            if len(segments) == 2:
+                candidate = segments[1]
+                if YOUTUBE_VIDEO_ID_REGEX.fullmatch(candidate):
+                    return candidate
+            return None
+
     return None
+

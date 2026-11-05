@@ -48,22 +48,30 @@ celery_app.conf.update(
             "task": "backend.tasks.orchestration.sweep_pending_decisions_task",
             "schedule": 15,  # runs every 15 seconds
         },
+        "drain-manual-queue": {
+            "task": "backend.services.queue_manager.drain_manual_queue",
+            "schedule": 30,  # runs every 30 seconds
+        },
     },
 )
 
-# Important: we should import the tasks so Celery worker can register them
-# Instead of importing here to avoid circular dependencies, we can use `include`
+# Important: we define task modules so Celery worker and app discover and register them
+TASK_MODULES = [
+    "backend.services.queue_manager",
+    "backend.tasks.orchestration",
+    "backend.tasks.video_tasks",
+    "backend.tasks.audio_tasks",
+    "backend.tasks.analysis_tasks",
+    "backend.tasks.clip_tasks",
+    "backend.tasks.scheduler",
+    "backend.tasks.storage_tasks",
+    "backend.tasks.hook_tasks",
+    "backend.tasks.dubbing_tasks",
+    "backend.tasks.studio_tasks",
+]
+
 celery_app.conf.update(
-    imports=[
-        "backend.tasks.orchestration",
-        "backend.tasks.video_tasks",
-        "backend.tasks.audio_tasks",
-        "backend.tasks.analysis_tasks",
-        "backend.tasks.clip_tasks",
-        "backend.tasks.scheduler", # if exists
-        "backend.tasks.storage_tasks",
-        "backend.tasks.hook_tasks",
-        "backend.tasks.dubbing_tasks",
-        "backend.tasks.studio_tasks",
-    ]
+    imports=TASK_MODULES,
+    include=TASK_MODULES,
 )
+

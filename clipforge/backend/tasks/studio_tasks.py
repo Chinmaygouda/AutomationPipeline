@@ -223,6 +223,17 @@ def process_studio_batch_sequential_task(self, batch_id: str, retry_video_id: Op
             "clips_count": 3,
             "num_clips": 3,
         }
+        dispatch_kwargs = {
+            "job_id": job_id,
+            "video_id": target_video.id,
+            "local_path": target_video.local_path,
+            "studio_batch_id": batch_id,
+            "num_clips": 3,
+            "clips_count": 3,
+            "clip_mode": "ai_highlights",
+        }
+        job_config["dispatch_kwargs"] = dispatch_kwargs
+
         job = Job(
             id=job_id,
             video_id=target_video.id,
@@ -240,28 +251,42 @@ def process_studio_batch_sequential_task(self, batch_id: str, retry_video_id: Op
 
         session.commit()
 
-        # Step 8: Dispatch video pipeline task
-        logger.info(f"[StudioBatch] Dispatched pipeline job {job_id} for video {target_video.id} (queue pos: {target_video.queue_position})")
-        start_video_processing_task.apply_async(
-            kwargs={
-                "job_id": job_id,
-                "video_id": target_video.id,
-                "local_path": target_video.local_path,
-                "studio_batch_id": batch_id,
-                "num_clips": 3,
-                "clips_count": 3,
-                "clip_mode": "ai_highlights",
-            },
-            task_id=job_id
+        # Step 8: Check manual concurrency limit (max 5 active)
+        from backend.services.queue_manager import (
+            get_active_manual_jobs_count_sync,
+            get_pending_queue_position_sync,
+            format_queue_step,
+            MAX_CONCURRENT_MANUAL_JOBS,
+            dispatch_celery_job,
         )
 
-        return {
-            "status": "processing_started",
-            "batch_id": batch_id,
-            "video_id": target_video.id,
-            "job_id": job_id,
-            "queue_position": target_video.queue_position
-        }
+        active_count = get_active_manual_jobs_count_sync(session)
+        if active_count < MAX_CONCURRENT_MANUAL_JOBS:
+            task_id = dispatch_celery_job(job_id, dispatch_kwargs)
+            job.celery_task_id = task_id
+            job.current_step = "Queued for sequential processing"
+            session.commit()
+            logger.info(f"[StudioBatch] Dispatched pipeline job {job_id} for video {target_video.id} (queue pos: {target_video.queue_position})")
+            return {
+                "status": "processing_started",
+                "batch_id": batch_id,
+                "video_id": target_video.id,
+                "job_id": job_id,
+                "queue_position": target_video.queue_position
+            }
+        else:
+            position = get_pending_queue_position_sync(session, job_id)
+            job.celery_task_id = None
+            job.current_step = format_queue_step(position)
+            session.commit()
+            logger.info(f"[StudioBatch] Queued pipeline job {job_id} (#{position} in line - limit {MAX_CONCURRENT_MANUAL_JOBS} reached)")
+            return {
+                "status": "queued",
+                "batch_id": batch_id,
+                "video_id": target_video.id,
+                "job_id": job_id,
+                "queue_position": position
+            }
 
 
 @celery_app.task(

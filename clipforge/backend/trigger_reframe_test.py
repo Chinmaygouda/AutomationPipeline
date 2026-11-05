@@ -66,6 +66,7 @@ def trigger_job(mode):
         except Exception as e:
             print(f"Polling error: {e}")
 
-# Trigger both crop and blur modes
-trigger_job("blur")
-trigger_job("crop")
+if __name__ == "__main__":
+    # Trigger both crop and blur modes
+    trigger_job("blur")
+    trigger_job("crop")

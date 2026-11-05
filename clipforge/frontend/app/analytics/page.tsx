@@ -200,7 +200,7 @@ export default function AnalyticsPage() {
   };
 
   return (
-    <div style={{ padding: '32px 24px', maxWidth: 1240, margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="animate-fade-up" style={{ maxWidth: 1240, margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Header Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 28, flexWrap: 'wrap', gap: 16 }}>
         <div>
@@ -247,7 +247,7 @@ export default function AnalyticsPage() {
       ) : (
         <>
           {/* Top Aggregate Summary Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 20, marginBottom: 28 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 20, marginBottom: 28 }}>
             {/* Card 1: Pipeline Health */}
             <div className="glass" style={{ borderRadius: 12, padding: 22 }}>
               <div style={{ fontSize: 13, color: '#38bdf8', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 8 }}>
@@ -335,7 +335,7 @@ export default function AnalyticsPage() {
               </div>
 
               {/* Clip Selector Dropdown */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 320 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', maxWidth: 420, minWidth: 0, flexWrap: 'wrap' }}>
                 <label htmlFor="select-clip" style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
                   Target Clip:
                 </label>
@@ -346,6 +346,9 @@ export default function AnalyticsPage() {
                   onChange={(e) => setSelectedClipId(e.target.value)}
                   style={{
                     flex: 1,
+                    minWidth: 0,
+                    width: '100%',
+                    maxWidth: '100%',
                     padding: '9px 14px',
                     borderRadius: 8,
                     background: 'rgba(15, 23, 42, 0.7)',
@@ -498,7 +501,7 @@ export default function AnalyticsPage() {
                 Loading granular metrics for selected clip...
               </div>
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 20 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 20 }}>
                 {/* 1. Video Performance Telemetry Card */}
                 <div data-testid="card-video-performance" className="glass" style={{ borderRadius: 12, padding: 20, background: 'rgba(255, 255, 255, 0.02)' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
@@ -520,7 +523,7 @@ export default function AnalyticsPage() {
                   </div>
 
                   {/* VSI Score & Key Metrics */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 16 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 80px), 1fr))', gap: 12, marginBottom: 16 }}>
                     <div style={{ padding: 12, borderRadius: 8, background: 'rgba(255, 255, 255, 0.03)', textAlign: 'center' }}>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>View Score</div>
                       <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8', marginTop: 4 }}>
@@ -797,7 +800,7 @@ export default function AnalyticsPage() {
             </div>
 
             {activeTrackers.length > 0 ? (
-              <div style={{ overflowX: 'auto' }}>
+              <div className="table-responsive-wrapper">
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}>
@@ -874,7 +877,7 @@ export default function AnalyticsPage() {
           </div>
 
           {/* Phase 14 — Reinforcement Learning Insights */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 20, marginBottom: 28 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 20, marginBottom: 28 }}>
             <div className="glass" style={{ borderRadius: 12, padding: 22 }}>
               <h3 style={{ fontSize: 16, fontWeight: 700, color: '#34d399', margin: '0 0 14px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span>🏆</span> Reinforcement Learning: Winning Patterns
@@ -929,7 +932,7 @@ export default function AnalyticsPage() {
             </h3>
 
             {abTests.length > 0 ? (
-              <div style={{ overflowX: 'auto' }}>
+              <div className="table-responsive-wrapper">
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, textAlign: 'left' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid #334155', color: '#94a3b8' }}>

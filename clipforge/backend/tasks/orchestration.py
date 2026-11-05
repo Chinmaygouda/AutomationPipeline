@@ -60,6 +60,13 @@ def handle_pipeline_failure_task(request, exc, traceback, job_id=None, clip_id=N
         except Exception as e:
             logger.error(f"Failed to notify studio batch or set completed_at for job failure: {e}")
 
+        # Trigger queue drain to let next queued manual job start
+        try:
+            from backend.services.queue_manager import trigger_queue_drain_background
+            trigger_queue_drain_background()
+        except Exception as q_err:
+            logger.warning(f"Failed to trigger queue drain on job failure: {q_err}")
+
 
 
 # --- ORCHESTRATION WORKFLOW ---
@@ -201,6 +208,13 @@ def job_completion_aggregation_task(results, job_id: str):
                 )
             except Exception as e:
                 logger.error(f"Failed to dispatch on_studio_video_finished_task: {e}")
+
+        # Trigger queue drain to let next queued manual job start
+        try:
+            from backend.services.queue_manager import trigger_queue_drain_background
+            trigger_queue_drain_background()
+        except Exception as q_err:
+            logger.warning(f"Failed to trigger queue drain on job completion: {q_err}")
 
 
 

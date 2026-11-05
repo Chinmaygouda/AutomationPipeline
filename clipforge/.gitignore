@@ -50,9 +50,20 @@ Gemini_Generated_Image_*.png
 storage_cleanup_journals/
 *.har
 eslint_output.json
+*.dump
+*.bak
+*.bak_*
+scratch_*.py
+cache/
+**/cache/
+tempppppppp/
+.user_uploaded/
+.agents/
+skills-lock.json
 
 # IDE / OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+

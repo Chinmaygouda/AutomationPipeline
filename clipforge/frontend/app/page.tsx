@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import LayoutThumbnailSelector from '@/components/LayoutThumbnailSelector';
 import ProcessVideoModal, { ProcessVideoConfig } from '@/components/ProcessVideoModal';
+import PodcastSelectionModal, { PodcastProcessingConfig } from '@/components/PodcastSelectionModal';
 
 // WebSocket base — ws:// equivalent of API_BASE
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -558,6 +559,10 @@ function RecentJobCard({
             <span style={{ color: '#94a3b8' }}>⏹️ Cancelled by user</span>
           ) : job.status === 'completed' ? (
             <span style={{ color: '#10b981' }}>✓ Completed successfully</span>
+          ) : job.current_step && job.current_step.includes('in line') ? (
+            <span style={{ color: '#f59e0b', fontWeight: 500 }}>
+              ⏳ {job.current_step}
+            </span>
           ) : (
             <span style={{ color: 'var(--text-muted)' }}>
               Stage: {job.current_step || job.status}
@@ -694,6 +699,9 @@ export default function DashboardPage() {
   const [clipMode, setClipMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
   const [maxClipDuration, setMaxClipDuration] = useState<number>(49);
   const [showModal, setShowModal] = useState(false);
+  const [showPodcastModal, setShowPodcastModal] = useState(false);
+  const [isSubmittingPodcastModal, setIsSubmittingPodcastModal] = useState(false);
+  const [podcastModalError, setPodcastModalError] = useState('');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingUrl, setPendingUrl] = useState('');
   const [reframeMode, setReframeMode] = useState('blur');
@@ -912,7 +920,9 @@ export default function DashboardPage() {
     if (isSubmittingModal) return;
 
     // Sync dashboard state with chosen modal config
-    setClipsCount(config.clipsCount);
+    if (config.clipsCount !== undefined) {
+      setClipsCount(config.clipsCount);
+    }
     setClipMode(config.clipMode);
     setMaxClipDuration(config.maxClipDuration);
     setReframeMode(config.reframeMode);
@@ -1008,6 +1018,42 @@ export default function DashboardPage() {
     }
   };
 
+  const confirmAndProcessPodcast = async (config: PodcastProcessingConfig) => {
+    setIsSubmittingPodcastModal(true);
+    setPodcastModalError('');
+    setError('');
+
+    try {
+      const res = await submitYouTubeUrl(config.url, {
+        numClips: config.clipsCount,
+        clipsCount: config.clipsCount,
+        maxClipDuration: config.targetDuration,
+        targetDuration: config.targetDuration,
+        clipMode: config.clipMode,
+        reframeMode: config.composition === 'stacked' ? 'stacked_16_9' : 'center_crop',
+        regions: config.regions,
+        podcastComposition: config.composition,
+      });
+
+      if (res.job_id) {
+        setShowPodcastModal(false);
+        setUrl('');
+        setPodcastModalError('');
+        setTimeout(refreshAll, 800);
+      } else {
+        const msg = res.detail || 'Failed to start podcast processing';
+        setPodcastModalError(msg);
+        setError(msg);
+      }
+    } catch (e: any) {
+      const msg = e.message || 'Failed to submit podcast video';
+      setPodcastModalError(msg);
+      setError(msg);
+    } finally {
+      setIsSubmittingPodcastModal(false);
+    }
+  };
+
   const handleFileDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault(); setDragOver(false);
     const file = e.dataTransfer.files[0];
@@ -1049,9 +1095,9 @@ export default function DashboardPage() {
       <div className="dashboard-main-grid">
         {/* Input Section */}
         <div className="glass" style={{ padding: 28 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
             <h2 style={{ fontSize: 18, fontWeight: 700 }}>🎬 Process Videos</h2>
-            <div style={{ display: 'flex', gap: 6, background: 'var(--bg-secondary)', padding: 4, borderRadius: 8, border: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', gap: 6, background: 'var(--bg-secondary)', padding: 4, borderRadius: 8, border: '1px solid var(--border)', flexWrap: 'wrap' }}>
               <button
                 onClick={() => setBatchMode(false)}
                 style={{
@@ -1072,20 +1118,39 @@ export default function DashboardPage() {
               >
                 Bulk / Batch
               </button>
+              <button
+                id="podcast-interview-mode-btn"
+                onClick={() => setShowPodcastModal(true)}
+                style={{
+                  padding: '4px 12px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+                  background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.25), rgba(139, 92, 246, 0.25))',
+                  color: '#93c5fd',
+                  fontWeight: 600,
+                  display: 'flex', alignItems: 'center', gap: 5,
+                  border: '1px solid rgba(59, 130, 246, 0.4)',
+                }}
+              >
+                <span>🎙️</span>
+                <span>Podcast / Interview</span>
+              </button>
             </div>
           </div>
 
           {!batchMode ? (
             <div style={{ marginBottom: 16 }}>
-              <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>YouTube URL</label>
-              <div style={{ display: 'flex', gap: 10 }}>
+              <label htmlFor="dashboard-youtube-url" style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>
+                YouTube URL
+              </label>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <input
+                  id="dashboard-youtube-url"
                   className="input-field"
                   placeholder="https://www.youtube.com/watch?v=..."
                   value={url}
                   onChange={e => setUrl(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleSubmitUrl()}
                   aria-invalid={url.trim().length > 0 && !extractYouTubeVideoId(url.trim())}
+                  aria-describedby={url.trim().length > 0 && !extractYouTubeVideoId(url.trim()) ? "dashboard-youtube-url-error" : undefined}
                 />
                 <button
                   className="btn-primary"
@@ -1096,8 +1161,29 @@ export default function DashboardPage() {
                   {loading ? '⏳' : '⚡ Generate'}
                 </button>
               </div>
+              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <button
+                  type="button"
+                  id="podcast-quick-launch-link"
+                  onClick={() => setShowPodcastModal(true)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#60a5fa',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: 0,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    textDecoration: 'underline',
+                  }}
+                >
+                  <span>🎙️ Podcast or Interview? Draw & select speaker areas</span>
+                </button>
+              </div>
               {url.trim().length > 0 && !extractYouTubeVideoId(url.trim()) && (
-                <p style={{ fontSize: 12, color: '#f87171', marginTop: 6, display: 'flex', alignItems: 'center', gap: 4 }}>
+                <p id="dashboard-youtube-url-error" role="alert" style={{ fontSize: 12, color: '#f87171', marginTop: 6, display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span>⚠️</span>
                   <span>Please enter a valid YouTube video or Shorts URL (e.g. https://www.youtube.com/watch?v=... or https://youtu.be/...)</span>
                 </p>
@@ -1185,7 +1271,7 @@ export default function DashboardPage() {
             <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
               {clipMode === 'ai_highlights'
                 ? 'AI detects and scores the most engaging viral moments.'
-                : `Splits the video into ${clipsCount} equal segments (Max 49s per clip for YouTube Shorts).`}
+                : 'Divides the entire video into equal-duration clips (≤ 49s max limit) with 100% timeline coverage.'}
             </p>
           </div>
 
@@ -1265,7 +1351,7 @@ export default function DashboardPage() {
           {/* ── Queue Breakdown Pills ── */}
           {queueStats && queueStats.queue && (
             <div style={{
-              display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6, marginBottom: 14,
+              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(52px, 1fr))', gap: 6, marginBottom: 14, minWidth: 0,
               padding: 8, background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)'
             }}>
               <div style={{ textAlign: 'center' }}>
@@ -1379,7 +1465,7 @@ export default function DashboardPage() {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))',
               gap: 16,
             }}
           >
@@ -1433,6 +1519,21 @@ export default function DashboardPage() {
         initialTargetLanguage={targetLanguage}
         isSubmitting={isSubmittingModal}
         errorMessage={modalError}
+      />
+
+      {/* ── Dedicated Podcast & Interview Area Selection Modal ── */}
+      <PodcastSelectionModal
+        isOpen={showPodcastModal}
+        onClose={() => {
+          if (!isSubmittingPodcastModal) {
+            setShowPodcastModal(false);
+            setPodcastModalError('');
+          }
+        }}
+        onConfirm={confirmAndProcessPodcast}
+        initialUrl={url.trim()}
+        isSubmitting={isSubmittingPodcastModal}
+        errorMessage={podcastModalError}
       />
     </>
   );

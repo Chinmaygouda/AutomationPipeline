@@ -42,7 +42,12 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
       })
       .catch((err: any) => {
         if (!ignore) {
-          setError(err.message || 'Failed to load retention data');
+          const msg = err?.message || '';
+          if (msg.includes('404') || msg.includes('not found') || msg.includes('Clip or video file not found')) {
+            setError('Retention data unavailable: clip media not yet rendered or processing.');
+          } else {
+            setError(err.message || 'Failed to load retention data');
+          }
           setLoading(false);
         }
       });

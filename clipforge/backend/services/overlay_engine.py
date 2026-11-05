@@ -56,6 +56,7 @@ async def apply_watermark(
             "-c:a", "aac",
             "-preset", "fast",
             "-crf", "18",
+            "-movflags", "+faststart",
             str(output_path)
         ])
         

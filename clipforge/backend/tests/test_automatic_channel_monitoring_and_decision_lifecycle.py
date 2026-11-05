@@ -86,13 +86,13 @@ def test_profile_enforces_shorts_duration_cap():
     assert p1.min_clip_duration == 15.0
     assert p1.max_clip_duration == 30.0
 
-    # 2. Reject duration > 30s (Shorts freeze contract)
-    with pytest.raises(ValueError, match="between 15.0 and 30.0"):
-        ChannelProcessingProfile(max_clip_duration=35.0)
+    # 2. Reject duration > 60s (Shorts ceiling contract)
+    with pytest.raises(ValueError, match="between 15.0 and 60.0"):
+        ChannelProcessingProfile(max_clip_duration=65.0)
 
-    # 3. Reject target duration > 30s for fixed mode
-    with pytest.raises(ValueError, match="between 15.0 and 30.0"):
-        ChannelProcessingProfile(duration_mode="fixed", target_duration=45.0)
+    # 3. Reject target duration > 60s for fixed mode
+    with pytest.raises(ValueError, match="between 15.0 and 60.0"):
+        ChannelProcessingProfile(duration_mode="fixed", target_duration=65.0)
 
     # 4. Fixed mode requires target_duration
     with pytest.raises(ValueError, match="target_duration is required"):
@@ -274,7 +274,9 @@ async def test_duplicate_decisions_prevented_by_monitor():
             channel_name="Duplicate Test Channel",
             channel_url="https://youtube.com/@DuplicateTest",
             auto_clip=True,
-            auto_publish=False
+            auto_publish=False,
+            last_checked_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+            processing_profile={"monitoring_baseline": {"baseline_at": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()}}
         )
         session.add(ch)
         session.commit()

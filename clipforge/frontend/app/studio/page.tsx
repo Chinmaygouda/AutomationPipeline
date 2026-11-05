@@ -79,7 +79,8 @@ export default function UploadStudioPage() {
   const [backendStatus, setBackendStatus] = useState<'checking' | 'connected' | 'not_deployed'>('checking');
 
   useEffect(() => {
-    fetch('http://localhost:8000/api/health')
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+    fetch(`${apiBase}/api/health`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && data.status === 'ok') {

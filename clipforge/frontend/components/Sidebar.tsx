@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 
 const nav = [
   { href: '/',                icon: '⚡', label: 'Dashboard' },
+  { href: '/podcasts',        icon: '🎙️', label: 'Podcasts / Interviews' },
   { href: '/studio',          icon: '🎞️', label: 'Upload Studio' },
   { href: '/clips',           icon: '🎬', label: 'Clips Library' },
   { href: '/analytics',       icon: '📊', label: 'Analytics' },
@@ -14,14 +15,17 @@ const nav = [
   { href: '/settings',        icon: '⚙️', label: 'Settings' },
 ];
 
-const StatusDot = ({ status }: { status: string }) => {
+const StatusDot = ({ status }: { status?: string }) => {
   const isOk = status === 'ok' || status === 'online';
+  const isChecking = !status || status === 'checking' || status === 'connecting';
+  const color = isOk ? '#10b981' : isChecking ? '#f59e0b' : '#ef4444';
+  const shadow = isOk ? '0 0 6px #10b981' : isChecking ? '0 0 6px #f59e0b' : 'none';
   return (
     <div style={{
       width: 6, height: 6, borderRadius: '50%', flexShrink: 0,
-      background: isOk ? '#10b981' : '#ef4444',
-      boxShadow: isOk ? '0 0 6px #10b981' : 'none',
-      transition: 'background 0.3s',
+      background: color,
+      boxShadow: shadow,
+      transition: 'background 0.3s, box-shadow 0.3s',
     }} />
   );
 };
@@ -50,7 +54,7 @@ export default function Sidebar() {
   }, [isOpen]);
 
   useEffect(() => {
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
     let isMounted = true;
     let timerId: NodeJS.Timeout;
 
@@ -61,20 +65,38 @@ export default function Sidebar() {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
         
-        // 1. Check health
-        const res = await fetch(`${apiBase}/api/health`, { signal: controller.signal });
+        // 1. Check health: try apiBase, then fallback to relative '/api/health' if needed
+        let res: Response | null = null;
+        try {
+          res = await fetch(`${apiBase}/api/health`, { signal: controller.signal });
+        } catch {
+          try {
+            res = await fetch('/api/health', { signal: controller.signal });
+          } catch {
+            res = null;
+          }
+        }
         clearTimeout(timeoutId);
         
-        if (res.ok) {
+        if (res && res.ok) {
           const data = await res.json();
           if (isMounted) setHealth(data.components || { api: 'ok', db: 'ok', redis: 'ok', worker: 'online' });
         } else {
           if (isMounted) setHealth({ api: 'offline', db: 'unknown', redis: 'unknown', worker: 'unknown' });
         }
 
-        // 2. Check stats
-        const statsRes = await fetch(`${apiBase}/api/jobs/stats`);
-        if (statsRes.ok) {
+        // 2. Check stats: try apiBase, then fallback to relative '/api/jobs/stats'
+        let statsRes: Response | null = null;
+        try {
+          statsRes = await fetch(`${apiBase}/api/jobs/stats`);
+        } catch {
+          try {
+            statsRes = await fetch('/api/jobs/stats');
+          } catch {
+            statsRes = null;
+          }
+        }
+        if (statsRes && statsRes.ok) {
           const statsData = await statsRes.json();
           if (isMounted && statsData?.queue) {
             setWorkerStats({
@@ -190,22 +212,22 @@ export default function Sidebar() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>API</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>{health?.api?.toUpperCase() || 'UNKNOWN'}</span>
-              <StatusDot status={health?.api || 'unknown'} />
+              <span>{health ? health.api.toUpperCase() : 'CONNECTING...'}</span>
+              <StatusDot status={health ? health.api : 'connecting'} />
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>Database</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>{health?.db?.toUpperCase() || 'UNKNOWN'}</span>
-              <StatusDot status={health?.db || 'unknown'} />
+              <span>{health ? health.db.toUpperCase() : 'CONNECTING...'}</span>
+              <StatusDot status={health ? health.db : 'connecting'} />
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span>Redis</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>{health?.redis?.toUpperCase() || 'UNKNOWN'}</span>
-              <StatusDot status={health?.redis || 'unknown'} />
+              <span>{health ? health.redis.toUpperCase() : 'CONNECTING...'}</span>
+              <StatusDot status={health ? health.redis : 'connecting'} />
             </div>
           </div>
         </div>
@@ -229,24 +251,24 @@ export default function Sidebar() {
       <div style={{ paddingTop: 16, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{
           padding: '10px 12px', borderRadius: 10,
-          background: isWorkerOk ? 'rgba(16,185,129,0.07)' : 'rgba(239,68,68,0.07)',
-          border: `1px solid ${isWorkerOk ? 'rgba(16,185,129,0.18)' : 'rgba(239,68,68,0.18)'}`,
+          background: !health ? 'rgba(99,102,241,0.06)' : isWorkerOk ? 'rgba(16,185,129,0.07)' : 'rgba(239,68,68,0.07)',
+          border: `1px solid ${!health ? 'rgba(99,102,241,0.18)' : isWorkerOk ? 'rgba(16,185,129,0.18)' : 'rgba(239,68,68,0.18)'}`,
           transition: 'all 0.3s',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
             <span style={{
               fontSize: 11, fontWeight: 700, letterSpacing: '0.06em',
-              color: isWorkerOk ? '#34d399' : '#f87171'
+              color: !health ? '#a5b4fc' : isWorkerOk ? '#34d399' : '#f87171'
             }}>
               ⚙️ WORKER
             </span>
             <span style={{
               fontSize: 9, fontWeight: 700, letterSpacing: '0.08em',
               padding: '2px 7px', borderRadius: 4,
-              background: isWorkerOk ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)',
-              color: isWorkerOk ? '#6ee7b7' : '#fca5a5',
+              background: !health ? 'rgba(245,158,11,0.15)' : isWorkerOk ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)',
+              color: !health ? '#fbbf24' : isWorkerOk ? '#6ee7b7' : '#fca5a5',
             }}>
-              {health?.worker?.toUpperCase() || 'OFFLINE'}
+              {!health ? 'CONNECTING...' : health.worker.toUpperCase()}
             </span>
           </div>
 

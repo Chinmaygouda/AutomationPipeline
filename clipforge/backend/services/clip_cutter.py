@@ -46,6 +46,7 @@ async def cut_clip(input_path: str, output_path: str, start: float, end: float) 
         "-i", str(input_path),
         "-t", str(duration),
         "-c", "copy",
+        "-movflags", "+faststart",
         "-f", "mp4",
         str(output_path)
     ])
@@ -90,6 +91,7 @@ async def burn_hook_title(input_path: Path, output_path: Path, title: str) -> Pa
         "-c:a", "copy",
         "-preset", "fast",
         "-crf", "18",
+        "-movflags", "+faststart",
         "-f", "mp4",
         str(output_path)
     ])
@@ -137,6 +139,7 @@ async def swap_clip_audio(video_path: Path, clean_audio_path: Path, output_path:
         "-map", "0:v:0",
         "-map", "1:a:0",
         "-shortest",
+        "-movflags", "+faststart",
         "-f", "mp4",
         str(output_path)
     ])

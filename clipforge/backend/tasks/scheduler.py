@@ -72,6 +72,12 @@ async def run_auto_publisher():
             clip_id = clip.id
             clip_title = clip.title
             clip_desc = clip.description or ""
+            clip_category = clip.category or "22"
+            try:
+                import json
+                clip_tags = json.loads(clip.tags) if (clip.tags and clip.tags.startswith("[")) else ([t.strip() for t in clip.tags.split(",") if t.strip()] if clip.tags else [])
+            except Exception:
+                clip_tags = []
             clip_output_path = str(clip.output_path)
             clip_thumb_path = str(clip.thumbnail_path) if clip.thumbnail_path else None
             clip_privacy = "private"
@@ -98,18 +104,24 @@ async def run_auto_publisher():
                             video_path=Path(vid_path),
                             title=clip_title,
                             description=clip_desc,
+                            tags=clip_tags,
+                            category=clip_category,
                             thumbnail_path=Path(th_path),
                             privacy=clip_privacy,
                             channel_id=youtube_channel_id,
+                            clip_id=clip_id,
                         )
                 else:
                     return upload_short(
                         video_path=Path(vid_path),
                         title=clip_title,
                         description=clip_desc,
+                        tags=clip_tags,
+                        category=clip_category,
                         thumbnail_path=None,
                         privacy=clip_privacy,
                         channel_id=youtube_channel_id,
+                        clip_id=clip_id,
                     )
 
         try:

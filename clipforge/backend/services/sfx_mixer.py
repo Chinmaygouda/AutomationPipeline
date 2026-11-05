@@ -33,7 +33,7 @@ class SFXMixer:
             # Fallback if no SFX, VO, or Dubbing
             return [
                 "ffmpeg", "-y", "-i", video_input_path, 
-                "-c:v", "copy", "-c:a", "copy", "-f", "mp4", output_path
+                "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", output_path
             ]
             
         cmd = ["ffmpeg", "-y", "-i", video_input_path]
@@ -127,6 +127,7 @@ class SFXMixer:
             "-c:v", "copy",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-movflags", "+faststart",
             "-f", "mp4",
             output_path
         ])

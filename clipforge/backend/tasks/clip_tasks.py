@@ -12,6 +12,7 @@ from backend.services.publisher import upload_short, check_external_youtube_stat
 from backend.core.task_execution import check_and_claim_execution
 
 logger = logging.getLogger(__name__)
+from celery.exceptions import Retry, Ignore
 
 from backend.tasks.retry_policy import DEFAULT_RETRY_KWARGS
 
@@ -120,13 +121,97 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                 os.close(fd)
                 
                 try:
-                    async def run_reframe(reframe_mode: str = None):
+                    async def run_reframe(reframe_mode: str = None, regions: list = None, podcast_comp: str = "stacked", shot_schedule: list = None):
+                        if podcast_comp == "fixed_two_person" and regions and len(regions) > 0:
+                            from backend.services.advanced_podcast_engine import (
+                                build_fixed_boundary_schedule,
+                                render_fixed_boundary_two_person_video,
+                            )
+                            outer_bound = next((r for r in regions if r.get("id") == "outer_boundary" or str(r.get("label", "")).lower().startswith("outer")), None)
+                            participants = [r for r in regions if r != outer_bound]
+                            if not outer_bound:
+                                outer_bound = {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+                            effective_schedule = shot_schedule
+                            if not effective_schedule:
+                                effective_schedule = build_fixed_boundary_schedule(
+                                    video_path=temp_video_path,
+                                    outer_boundary=outer_bound,
+                                    participant_regions=participants
+                                )
+                            await render_fixed_boundary_two_person_video(
+                                video_path=temp_video_path,
+                                output_path=reframed_path,
+                                schedule=effective_schedule,
+                                clip_start=start,
+                                clip_end=end,
+                                canvas_w=1080,
+                                canvas_h=1920
+                            )
+                            logger.info(f"Rendered fixed-boundary two-person podcast vertical clip {clip_id} ({len(effective_schedule)} shots)")
+                            return
+
+                        elif podcast_comp == "visibility_driven" and regions and len(regions) > 0:
+                            from backend.services.advanced_podcast_engine import (
+                                build_visibility_driven_schedule,
+                                render_visibility_driven_video,
+                            )
+                            reg_a = regions[0]
+                            reg_b = regions[1] if len(regions) > 1 else regions[0]
+                            effective_schedule = shot_schedule
+                            if not effective_schedule:
+                                effective_schedule = build_visibility_driven_schedule(
+                                    video_path=temp_video_path,
+                                    region_a=reg_a,
+                                    region_b=reg_b
+                                )
+                            await render_visibility_driven_video(
+                                video_path=temp_video_path,
+                                output_path=reframed_path,
+                                schedule=effective_schedule,
+                                clip_start=start,
+                                clip_end=end,
+                                canvas_w=1080,
+                                canvas_h=1920
+                            )
+                            logger.info(f"Rendered visibility-driven podcast vertical clip {clip_id} ({len(effective_schedule)} shots)")
+                            return
+
+                        elif (podcast_comp == "advanced_podcast" or shot_schedule) and regions and len(regions) > 0:
+                            from backend.services.advanced_podcast_engine import render_camera_following_video, build_shot_schedule
+                            effective_schedule = shot_schedule
+                            if not effective_schedule:
+                                effective_schedule = build_shot_schedule(temp_video_path, regions)
+                            await render_camera_following_video(
+                                video_path=temp_video_path,
+                                output_path=reframed_path,
+                                shot_schedule=effective_schedule,
+                                clip_start=start,
+                                clip_end=end,
+                                canvas_w=1080,
+                                canvas_h=1920
+                            )
+                            logger.info(f"Rendered camera-following advanced podcast vertical clip {clip_id} ({len(effective_schedule)} shots)")
+                            return
+
                         await cut_clip(temp_video_path, cut_path, start, end)
                         
                         plan = None
                         if layout_plan_dict:
                             from backend.models.layout import LayoutPlan
                             plan = LayoutPlan(**layout_plan_dict)
+                        elif regions and len(regions) > 0:
+                            from backend.services.clip_cutter import get_video_dimensions
+                            from backend.services.layout_engine import LayoutEngine
+                            src_w, src_h = await get_video_dimensions(cut_path)
+                            plan = LayoutEngine.create_podcast_plan(
+                                regions_normalized=regions,
+                                source_w=src_w,
+                                source_h=src_h,
+                                composition=podcast_comp,
+                                canvas_w=1080,
+                                canvas_h=1920
+                            )
+                            logger.info(f"Built podcast layout plan with {len(regions)} regions (comp={podcast_comp}) for clip {clip_id}")
                             
                         await reframe_to_vertical(cut_path, reframed_path, mode=reframe_mode, plan=plan)
                     
@@ -135,6 +220,9 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                         import asyncio
                         
                         reframe_mode = None
+                        podcast_regions = None
+                        podcast_comp = "stacked"
+                        podcast_shot_schedule = None
                         if job_id != "unknown_job":
                             from backend.models.models import Job
                             import json
@@ -143,6 +231,9 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                 if job and job.config:
                                     try:
                                         config_dict = json.loads(job.config)
+                                        podcast_regions = config_dict.get("regions")
+                                        podcast_comp = config_dict.get("podcast_composition") or "stacked"
+                                        podcast_shot_schedule = config_dict.get("shot_schedule")
                                         raw_layout = config_dict.get("video_layout") or config_dict.get("reframe_mode")
                                         layout_mapping = {
                                             "fill_blur": "blur_background",
@@ -161,7 +252,27 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                     except Exception as config_err:
                                         logger.warning(f"Failed to parse Job.config for job {job_id}: {config_err}")
                         
-                        asyncio.run(run_reframe(reframe_mode=reframe_mode))
+                        try:
+                            running_loop = asyncio.get_running_loop()
+                        except RuntimeError:
+                            running_loop = None
+
+                        if running_loop and running_loop.is_running():
+                            import concurrent.futures
+                            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                                pool.submit(asyncio.run, run_reframe(
+                                    reframe_mode=reframe_mode,
+                                    regions=podcast_regions,
+                                    podcast_comp=podcast_comp,
+                                    shot_schedule=podcast_shot_schedule
+                                )).result()
+                        else:
+                            asyncio.run(run_reframe(
+                                reframe_mode=reframe_mode,
+                                regions=podcast_regions,
+                                podcast_comp=podcast_comp,
+                                shot_schedule=podcast_shot_schedule
+                            ))
                 finally:
                     if os.path.exists(cut_path):
                         os.remove(cut_path)
@@ -528,10 +639,23 @@ def publish_task(self, *args, **kwargs):
 
             title = clip.title
             description = clip.description or ""
+            clip_category = clip.category or "22"
             try:
-                tags = json.loads(clip.tags or "[]")
+                tags = json.loads(clip.tags or "[]") if (clip.tags and clip.tags.startswith("[")) else ([t.strip() for t in clip.tags.split(",") if t.strip()] if clip.tags else [])
             except Exception:
                 tags = []
+
+            if clip.video_id:
+                try:
+                    from backend.services.source_metadata_engine import load_persisted_source_metadata
+                    source_meta = load_persisted_source_metadata(clip.video_id)
+                    if source_meta:
+                        if not tags and source_meta.seo_tags:
+                            tags = list(source_meta.seo_tags)
+                        if clip_category == "22" and source_meta.youtube_category_id:
+                            clip_category = source_meta.youtube_category_id
+                except Exception as meta_err:
+                    logger.warning(f"[Publish] Error inheriting source metadata in publish_task: {meta_err}")
 
             # Find PublishTarget rows for this clip
             targets = session.query(PublishTarget).filter_by(clip_id=clip_id).all()
@@ -672,6 +796,26 @@ def publish_task(self, *args, **kwargs):
                 target_kids = target.made_for_kids
                 idemp_key = f"{job_id}_{clip_id}_{target.destination_id}_v1"
 
+            # Destination-Scoped Cadence Check & Non-Blocking Worker Scheduling
+            from backend.services.publishing_cadence import check_and_reserve_destination_cadence, record_destination_published
+            dest_is_test = isinstance(getattr(dest_channel, "is_test", None), bool) and dest_channel.is_test
+            is_test_mode = (
+                os.environ.get("PUBLISH_MODE") == "test"
+                or getattr(settings, "PUBLISH_MODE", "prod") == "test"
+                or dest_is_test
+                or dest_yt_channel_id == "UC_dest"
+            )
+            if not is_test_mode and hasattr(self, "retry"):
+                wait_sec = check_and_reserve_destination_cadence(dest_yt_channel_id)
+                if wait_sec > 0.5:
+                    logger.info(
+                        f"[Publish Cadence] Destination {dest_yt_channel_id} requires {wait_sec:.1f}s gap. "
+                        f"Rescheduling publish_task via Celery queue countdown to free worker process immediately."
+                    )
+                    retry_exc = self.retry(countdown=int(wait_sec) + 1, max_retries=20)
+                    if isinstance(retry_exc, BaseException):
+                        raise retry_exc
+
             # Execute upload OUTSIDE database transaction
             logger.info(f"[Publish] Uploading clip {clip_id} to destination {dest_yt_channel_id}...")
             with managed_download_sync(storage_key=final_storage_key) as temp_path:
@@ -683,8 +827,10 @@ def publish_task(self, *args, **kwargs):
                         tags=tags,
                         privacy=target_privacy,
                         made_for_kids=target_kids,
+                        category=clip_category,
                         channel_id=dest_yt_channel_id,
-                        idempotency_key=idemp_key
+                        idempotency_key=idemp_key,
+                        clip_id=clip_id,
                     )
                     yt_id = yt_res.get("id") if isinstance(yt_res, dict) else str(yt_res)
                     confirmed_privacy = yt_res.get("privacy", "unconfirmed") if isinstance(yt_res, dict) else "unconfirmed"
@@ -757,6 +903,8 @@ def publish_task(self, *args, **kwargs):
         else:
             result["status"] = "in_progress"
 
+    except (Retry, Ignore):
+        raise
     except Exception as e:
         logger.error(f"Publish handling failed for {clip_id}: {e}")
         update_clip_status_sync(clip_id, "failed", str(e))
@@ -1067,6 +1215,7 @@ def apply_broll_task(self, clip_id: str, broll_plan_dict: dict):
                             "-map", "0:a?", # Keep original audio
                             "-c:v", "libx264",
                             "-c:a", "aac",
+                            "-movflags", "+faststart",
                             "-f", "mp4",
                             temp_out
                         ])
@@ -1421,6 +1570,39 @@ def publish_clip_task(self, *args, **kwargs):
             cat = c.category or "22"
             lic = c.license if c.license in ("youtube", "creativeCommon") else None
 
+            if c.video_id:
+                try:
+                    from backend.services.source_metadata_engine import load_persisted_source_metadata
+                    source_meta = load_persisted_source_metadata(c.video_id)
+                    if source_meta:
+                        if not tags and source_meta.seo_tags:
+                            tags = list(source_meta.seo_tags)
+                        if cat == "22" and source_meta.youtube_category_id:
+                            cat = source_meta.youtube_category_id
+                except Exception as meta_err:
+                    logger.warning(f"[Publish] Error inheriting source metadata in publish_clip_task: {meta_err}")
+
+        # Destination-Scoped Cadence Check & Non-Blocking Worker Scheduling
+        from backend.services.publishing_cadence import check_and_reserve_destination_cadence, record_destination_published
+        clip_is_test = isinstance(getattr(c, "is_test", None), bool) and c.is_test
+        is_test_mode = (
+            os.environ.get("PUBLISH_MODE") == "test"
+            or getattr(settings, "PUBLISH_MODE", "prod") == "test"
+            or clip_is_test
+            or channel_id == "UC_dest"
+        )
+        if not is_test_mode and hasattr(task_context, "retry"):
+            wait_sec = check_and_reserve_destination_cadence(channel_id)
+            if wait_sec > 0.5:
+                logger.info(
+                    f"[Publish Cadence] Destination {channel_id} requires {wait_sec:.1f}s gap. "
+                    f"Rescheduling publish_clip_task via Celery queue countdown to free worker process immediately."
+                )
+                retry_exc = task_context.retry(countdown=int(wait_sec) + 1, max_retries=20)
+                if isinstance(retry_exc, BaseException):
+                    raise retry_exc
+                return {"clip_id": clip_id, "status": "cadence_rescheduled", "wait_sec": wait_sec}
+
         upload_res = upload_short(
             video_path=video_path,
             title=title,
@@ -1518,6 +1700,9 @@ def publish_clip_task(self, *args, **kwargs):
             "url": upload_res.get("url"),
             "error": err_detail
         }
+
+    except (Retry, Ignore):
+        raise
 
     except PublishCancelledException:
         logger.info(f"[PublishTask] Publishing cancelled for clip {clip_id}.")
@@ -1680,6 +1865,7 @@ def apply_autofix_task(self, clip_id: str, layout_plan_dict: dict):
                         "-map", "0:a?",
                         "-c:v", "libx264", "-preset", "fast",
                         "-c:a", "aac",
+                        "-movflags", "+faststart",
                         "-f", "mp4",
                         str(temp_out)
                     ]

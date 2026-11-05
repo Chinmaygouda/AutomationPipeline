@@ -20,7 +20,7 @@
 |---|---|---|---|
 | **System & Health** | 2 | `backend/main.py` | Verified working (`/api/health`, `/api/stats`) |
 | **Documentation & OpenAPI** | 4 | `backend/main.py` | Verified working (`/openapi.json`, `/api/docs`, `/docs/oauth2-redirect`, `/api/redoc`) |
-| **Videos (Intake & Single)** | 5 | `backend/api/routes/videos.py` | Verified working (URL, batch, file upload, retrieval) |
+| **Videos (Intake & Single)** | 10 | `backend/api/routes/videos.py` | Verified working (URL, batch, file upload, retrieval, shots analysis, status, SEO, frame preview) |
 | **Clips (Lifecycle, Media & Cleanup)** | 25 | `backend/api/routes/clips.py` | Verified working (24 `/api/clips/*` + 1 legacy alias; listing, retention, B-roll, SFX, hook plans, cleanup preview & execute) |
 | **Jobs (State & Orchestration)** | 9 | `backend/api/routes/jobs.py` | Verified working (8 HTTP endpoints + 1 WebSocket endpoint) |
 | **Channels & Automation** | 14 | `backend/api/routes/channels.py` | Verified working (Monitoring, decisions, single & batch queueing) |
@@ -32,7 +32,7 @@
 | **Settings & Preferences** | 4 | `backend/api/routes/settings.py` | Verified working (`GET /api/settings`, `PUT /api/settings`, dynamic reload) |
 | **Quarantine-Blocking Protection** | 1 | `backend/main.py` | Verified working (`/outputs/.storage_quarantine/{rest:path}` -> HTTP 404) |
 | **Static File Mounts** | 2 | `backend/main.py` | Verified working (`/outputs`, `/uploads`) |
-| **Total Registered Route Objects** | **122** | System-wide | **100% Discoverability & Coverage (122 Route Objects, 116 API Endpoints [115 HTTP + 1 WS], 4 Docs, 2 Mounts)** |
+| **Total Registered Route Objects** | **127** | System-wide | **100% Discoverability & Coverage (127 Route Objects, 121 API Endpoints [120 HTTP + 1 WS], 4 Docs, 2 Mounts)** |
 
 ---
 
@@ -103,13 +103,13 @@
 #### `BE-VID-002` — Ingest Single YouTube URL
 - **Method & Path:** `POST /api/videos/url`
 - **Router / Handler:** `backend/api/routes/videos.py:53` (`process_youtube_url`)
-- **Purpose:** Ingests a single YouTube URL, creates a Video record, creates a Job record, and dispatches processing to Celery. Supports AI Highlights and Equal Split (`clip_mode == "equal_split"` mapping to `segmentation_strategy = "equal_splits"` and `target_duration = max_clip_duration`). Enforces `check_is_clipforge_short`: rejects ClipForge-generated output Shorts with HTTP 400 (`Self-ingestion blocked...`).
-- **Request Input:** Form Data / JSON: `url`, `max_clip_duration`, `clip_mode` (optional), `clips_count` (optional), `target_duration` (optional), `segmentation_strategy` (optional), `layout_preset`, `channel_id`, `config`.
-- **Response:** `200 OK` -> `{"video_id": str, "job_id": str, "status": "queued"}`.
-- **Dependencies:** Celery (`start_video_processing_task.apply_async`), PostgreSQL (`Video`, `Job`).
-- **Frontend Usage:** `submitYouTubeUrl()` / `submitVideoUrl()` in `frontend/lib/api.ts` -> Quick submit modal on Dashboard.
-- **Tests:** `backend/tests/test_channel_video_selection_workflow.py`, `backend/tests/test_equal_splits.py`, `backend/tests/test_monitoring_backend_audit.py`
-- **Current Status:** Verified working (CF-DEF-022 Hardened).
+- **Purpose:** Ingests a single YouTube URL, creates a Video record, creates a Job record, and dispatches processing to Celery. Supports AI Highlights, Equal Split (`clip_mode == "equal_split"`), Podcast / Interview Manual Area Selection (`mode == "podcast_interview"` with custom `regions` bounding boxes and `podcast_composition`), and Advanced Podcast Camera-Following Vertical Reframing (`mode == "advanced_podcast"` with dynamic `shot_schedule` intervals and identity tracking). Enforces `check_is_clipforge_short`: rejects ClipForge-generated output Shorts with HTTP 400 (`Self-ingestion blocked...`). Enforces 5-Video Concurrency Gate: if active manual jobs < 5, dispatches immediately (`queued: false`); if >= 5, places job into FIFO waiting queue (`queued: true`, `queue_position: N`).
+- **Request Input:** Form Data / JSON: `url`, `max_clip_duration`, `clip_mode` (optional), `clips_count` (optional), `target_duration` (optional), `segmentation_strategy` (optional), `regions` (optional JSON string of normalized `[0,1]` bounding boxes), `shot_schedule` (optional JSON string of detected/overridden shot intervals and active participants), `podcast_composition` (optional `"stacked"`, `"single_region"`, or `"advanced_podcast"`), `layout_preset`, `channel_id`, `config`.
+- **Response:** `200 OK` -> `{"job_id": str, "message": str, "url": str, "queued": bool, "queue_position": Optional[int]}`.
+- **Dependencies:** Celery (`start_video_processing_task.apply_async`), PostgreSQL (`Video`, `Job`), `LayoutEngine.create_podcast_plan`, `advanced_podcast_engine.render_camera_following_video`, `queue_manager`.
+- **Frontend Usage:** `submitYouTubeUrl()` / `submitVideoUrl()` in `frontend/lib/api.ts` -> Quick submit modal on Dashboard & `PodcastSelectionModal` on `/` and `/podcasts`.
+- **Tests:** `backend/tests/test_channel_video_selection_workflow.py`, `backend/tests/test_equal_splits.py`, `backend/tests/test_monitoring_backend_audit.py`, `backend/tests/test_podcast_layout_pipeline.py`, `backend/tests/test_advanced_podcast.py`, `backend/tests/test_manual_video_concurrency_gate.py`
+- **Current Status:** Verified working (CF-DEF-022 Hardened, 5-Video Concurrency Gate active, Podcast & Interview Manual Area Selection and Advanced Podcast Camera-Following enabled).
 
 #### `BE-VID-003` — Ingest YouTube URLs Batch
 - **Method & Path:** `POST /api/videos/batch`
@@ -135,7 +135,61 @@
 - **Response:** `200 OK` -> `VideoDetailResponse`, or `404 Not Found`.
 - **Current Status:** Verified working.
 
+#### `BE-VID-006` — Analyze Podcast Camera Cuts & Shots
+- **Method & Path:** `POST /api/videos/podcast/analyze-shots`
+- **Router / Handler:** `backend/api/routes/videos.py:304` (`analyze_podcast_shots`)
+- **Purpose:** Analyzes source video for camera cut boundaries and participant appearance signatures or face detections. Dispatches by `composition`: for `fixed_two_person`, invokes `build_fixed_boundary_schedule`; for `visibility_driven`, invokes `build_visibility_driven_schedule`; defaults to `build_shot_schedule`. Returns a deterministic time-based shot schedule with active speaker/composition classifications, confidence scores, 9:16 vertical crop coordinates, jitter-smoothed trajectories, and review-needed flags for cutaway or two-shots. Supports synchronous execution and asynchronous Celery queuing (`async_mode=True`).
+- **Request Input:** Form Data: `url` (str), `regions` (JSON string of participant reference areas), `composition` (str | None, e.g. `"fixed_two_person"` | `"visibility_driven"`), `ref_timestamp` (float, default 0.0), `async_mode` (bool, default False).
+- **Response:** `200 OK` -> Synchronous: `{"status": "success", "video_id": str, "ref_timestamp": float, "total_shots": int, "review_needed_count": int, "shots": List[dict]}`; Asynchronous: `{"status": "queued", "task_id": str, "video_id": str, "ref_timestamp": float}`.
+- **Dependencies:** `advanced_podcast_engine.build_shot_schedule`, `build_fixed_boundary_schedule`, `build_visibility_driven_schedule`, `detect_camera_cuts`, `compute_normalized_hsv_hist`, `detect_faces_in_frame`, `classify_shot_interval`, `CropTrajectorySmoother`, `analyze_podcast_shots_task`.
+- **Frontend Usage:** `analyzePodcastShots()` in `frontend/lib/api.ts` -> `PodcastSelectionModal.tsx` (`handleAnalyzeShots`).
+- **Tests:** `backend/tests/test_advanced_podcast.py`, `backend/tests/test_podcast_layout_features.py` (`TestPodcastProductionPipelineIntegration::test_api_analyze_shots_endpoint_dispatches_by_composition`).
+- **Current Status:** Verified working (Feature 1 & Feature 2 production integrated).
+
+#### `BE-VID-007` — Podcast Shot Analysis Background Status
+- **Method & Path:** `GET /api/videos/podcast/analysis-status/{task_id}`
+- **Router / Handler:** `backend/api/routes/videos.py:382` (`get_podcast_analysis_status`)
+- **Purpose:** Polls the execution status and progress of an asynchronous podcast shot analysis background Celery job.
+- **Request Input:** Path parameter: `task_id` (str).
+- **Response:** `200 OK` -> `{"status": "PENDING" | "PROGRESS" | "SUCCESS" | "FAILURE", "task_id": str, ...stage_progress, ...result}`.
+- **Dependencies:** Celery `AsyncResult`, `analyze_podcast_shots_task`.
+- **Frontend Usage:** `getPodcastAnalysisStatus()` in `frontend/lib/api.ts` -> `PodcastSelectionModal.tsx`.
+- **Tests:** `backend/tests/test_advanced_podcast.py` (`TestAdvancedPodcastEnhancedCapabilities::test_async_status_endpoint_returns_state`).
+- **Current Status:** Verified working.
+
+#### `BE-VID-008` — Get Source Video SEO Metadata
+- **Method & Path:** `GET /api/videos/{video_id}/seo-metadata`
+- **Router / Handler:** `backend/api/routes/videos.py:432` (`get_video_seo_metadata`)
+- **Purpose:** Retrieves the canonical source-level AI category analysis, official YouTube category ID (mapped from semantic topics), 4–6 search-oriented SEO tags (free of '#'), 3–5 description hashtags, summary, and original video provenance. Reuses persisted disk artifact (`uploads/{video_id}/source_seo_metadata.json`) with zero duplicate AI calls.
+- **Request Input:** Path parameter: `video_id` (str).
+- **Response:** `200 OK` -> `SourceSeoMetadataResponse` (`{"source_video_id": str, "primary_category": str, "youtube_category_id": str, "secondary_topics": List[str], "seo_tags": List[str], "description_hashtags": List[str], "summary": str, "source_title": str, "source_youtube_id": str, "source_youtube_url": str, "is_ai_generated": bool, "analyzed_at": str}`), or `404 Not Found`.
+- **Dependencies:** `get_or_analyze_source_seo_metadata`, `load_persisted_source_metadata`, PostgreSQL (`Video`, `VideoMetadata`).
+- **Tests:** `backend/tests/test_source_seo_and_attribution.py` (`TestApiRoutes::test_get_video_seo_metadata_endpoint`).
+- **Current Status:** Verified working.
+
+#### `BE-VID-009` — Refresh Source Video SEO Metadata
+- **Method & Path:** `POST /api/videos/{video_id}/seo-metadata/refresh`
+- **Router / Handler:** `backend/api/routes/videos.py:448` (`refresh_video_seo_metadata`)
+- **Purpose:** Triggers a fresh AI category analysis and SEO tag generation cycle for the specified source video (`force_refresh=True`), updating the disk artifact and database record.
+- **Request Input:** Path parameter: `video_id` (str).
+- **Response:** `200 OK` -> `SourceSeoMetadataResponse`.
+- **Dependencies:** `get_or_analyze_source_seo_metadata`, `analyze_source_content_ai`, `persist_source_metadata`.
+- **Tests:** `backend/tests/test_source_seo_and_attribution.py` (`TestApiRoutes::test_refresh_video_seo_metadata_endpoint`).
+- **Current Status:** Verified working.
+
+#### `BE-VID-010` — Extract Real Source Video Frame Preview
+- **Method & Path:** `GET /api/videos/{video_id}/frame`
+- **Router / Handler:** `backend/api/routes/videos.py` (`get_video_frame_preview`)
+- **Purpose:** Extracts and streams a high-fidelity JPEG frame directly from the source media asset (or cached frame) at a specified timestamp or detected shot midpoint. Prevents SSRF through strict ID sanitization (`^[a-zA-Z0-9_\-]{1,64}$`), FFmpeg protocol whitelisting (`-protocol_whitelist file`), local disk containment within uploads/project directory, and duration bounds checking against PostgreSQL media metadata.
+- **Request Input:** Path parameter: `video_id` (str). Query parameters: `timestamp` (float, default 0.0), `shot_id` (Optional[int]).
+- **Response:** `200 OK` (binary `image/jpeg` with `Cache-Control: public, max-age=86400`), or `400 Bad Request` (invalid ID or negative/excessive timestamp), or `404 Not Found` (asset not found).
+- **Dependencies:** FFmpeg (`ffmpeg -ss {ts} -i {local_path} -frames:v 1`), PostgreSQL (`Video`), disk cache (`uploads/frame_cache/{video_id}/`).
+- **Frontend Usage:** `getVideoFrameUrl()` in `frontend/lib/api.ts` -> `PodcastSelectionModal.tsx` (`#frame-preview-status-badge`, shot table preview, dual speaker visual alignment).
+- **Tests:** `backend/tests/test_podcast_frame_preview.py` (8 security, bounding, caching, and SSRF tests), `frontend/test/podcast_selection_modal.test.mjs`.
+- **Current Status:** Verified working (Delivered in PODCAST-PREVIEW-FRAME-002).
+
 ---
+
 
 ### Group 3: Clips (`backend/api/routes/clips.py`)
 

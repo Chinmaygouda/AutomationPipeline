@@ -678,16 +678,30 @@ body {
   }
 }
 
+@media (max-width: 640px) {
+  .dashboard-main-grid > .glass {
+    padding: 16px !important;
+  }
+}
+
+/* ── Responsive Table & Container Helpers ──────────────────────────── */
+.table-responsive-wrapper {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .publish-page-grid {
   display: grid;
-  grid-template-columns: 320px 1fr 340px;
+  grid-template-columns: minmax(280px, 360px) minmax(320px, 460px) minmax(280px, 380px);
   gap: 24px;
   align-items: start;
 }
 
 @media (max-width: 1200px) {
   .publish-page-grid {
-    grid-template-columns: 300px 1fr;
+    grid-template-columns: minmax(280px, 1fr) minmax(320px, 1fr);
   }
 }
 

@@ -339,6 +339,14 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
             video.processing_error = "Cancelled by user"
 
     await db.commit()
+
+    # Trigger queue drain to let next queued manual job start
+    try:
+        from backend.services.queue_manager import trigger_queue_drain_background
+        trigger_queue_drain_background()
+    except Exception as q_err:
+        print(f"[QueueManager] Trigger drain warning on cancel: {q_err}")
+
     return {"message": "Job cancelled successfully", "job_id": job_id, "status": "cancelled"}
 
 
@@ -523,20 +531,50 @@ async def retry_failed_job(job_id: str, db: AsyncSession = Depends(get_db)):
         else:
             kwargs["local_path"] = resolved_local_path
 
-        task = start_video_processing_task.apply_async(
-            kwargs=kwargs,
-            task_id=job.id
+        # Update config with dispatch kwargs
+        config["dispatch_kwargs"] = kwargs
+        job.config = json.dumps(config)
+
+        from backend.services.queue_manager import (
+            get_active_manual_jobs_count_async,
+            get_pending_queue_position_async,
+            format_queue_step,
+            MAX_CONCURRENT_MANUAL_JOBS,
+            dispatch_celery_job,
         )
-        job.celery_task_id = task.id
-        await db.commit()
+
+        active_count = await get_active_manual_jobs_count_async(db)
+        if active_count < MAX_CONCURRENT_MANUAL_JOBS:
+            task = start_video_processing_task.apply_async(
+                kwargs=kwargs,
+                task_id=job.id
+            )
+            job.celery_task_id = task.id
+            job.current_step = "Queued"
+            await db.commit()
+            return {
+                "status": "retried",
+                "job_id": job.id,
+                "source_type": "youtube" if is_youtube else "local",
+                "new_celery_task_id": task.id,
+                "source": raw_source if is_youtube else resolved_local_path,
+                "message": "Job re-queued successfully. Monitor progress at GET /api/jobs/{job_id}",
+                "queued": False
+            }
+        else:
+            position = await get_pending_queue_position_async(db, job.id)
+            job.celery_task_id = None
+            job.current_step = format_queue_step(position)
+            await db.commit()
+            return {
+                "status": "queued",
+                "job_id": job.id,
+                "source_type": "youtube" if is_youtube else "local",
+                "new_celery_task_id": None,
+                "source": raw_source if is_youtube else resolved_local_path,
+                "message": f"Job queued (#{position} in line - waiting for an active video to finish)",
+                "queued": True,
+                "queue_position": position
+            }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to re-queue job: {e}")
-
-    return {
-        "status": "retried",
-        "job_id": job.id,
-        "source_type": "youtube" if is_youtube else "local",
-        "new_celery_task_id": task.id,
-        "source": raw_source if is_youtube else resolved_local_path,
-        "message": "Job re-queued successfully. Monitor progress at GET /api/jobs/{job_id}",
-    }

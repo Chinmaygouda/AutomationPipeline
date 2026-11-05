@@ -183,6 +183,15 @@ class Video(Base):
     processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     processing_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    @property
+    def is_processed(self) -> bool:
+        return self.processing_status == VideoProcessingStatus.COMPLETED.value
+
+    @is_processed.setter
+    def is_processed(self, val: bool) -> None:
+        if val:
+            self.processing_status = VideoProcessingStatus.COMPLETED.value
+
 
 class StorageReservationCoordinator(Base):
     __tablename__ = "storage_reservation_coordinators"
@@ -337,7 +346,7 @@ class Channel(Base):
     channel_url: Mapped[str] = mapped_column(String(500), nullable=False)
     thumbnail_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    auto_clip: Mapped[bool] = mapped_column(Boolean, default=True)
+    auto_clip: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_pilot: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

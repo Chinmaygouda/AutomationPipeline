@@ -12,8 +12,9 @@ import {
   listClipVariants, downloadVariantUrl, ClipVariantItem
 } from '@/lib/api';
 import { RetentionHeatmap } from '@/components/RetentionHeatmap';
+import { useFocusTrap } from '@/lib/useFocusTrap';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 const STATUS_COLORS: Record<string, string> = {
   draft: 'badge-muted', queued: 'badge-warning',
@@ -28,9 +29,20 @@ const SCORE_LABEL = (s: number) =>
 
 function ScoreRing({ score }: { score: number }) {
   const { color } = SCORE_LABEL(score);
+  const boundedScore = Number(Number(score || 0).toFixed(1));
   return (
-    <div className="score-ring" style={{ background: `${color}22`, border: `2px solid ${color}` }}>
-      <span style={{ fontSize: 11, fontWeight: 700, color }}>{score.toFixed(1)}</span>
+    <div
+      role="meter"
+      aria-label={`Viral moment score: ${boundedScore} out of 10`}
+      aria-valuenow={boundedScore}
+      aria-valuemin={0}
+      aria-valuemax={10}
+      className="score-ring"
+      style={{ background: `${color}22`, border: `2px solid ${color}` }}
+    >
+      <span aria-hidden="true" style={{ fontSize: 11, fontWeight: 700, color }}>
+        {boundedScore.toFixed(1)}
+      </span>
     </div>
   );
 }
@@ -70,11 +82,8 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
       .finally(() => setLoadingVariants(false));
   };
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
+  const modalContainerRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(true, modalContainerRef, onClose);
 
   useEffect(() => {
     fetchVariants();
@@ -83,25 +92,29 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
       if (d && d.title) setMeta(d);
     }).catch(() => {});
 
-    // Pre-fetch existing hook plan if present
-    getHookPlan(clip.id).then(p => {
-      if (p && p.opportunities) setHookPlan(p);
-    }).catch(() => {});
+    // Only pre-fetch enhancement plans if the clip has rendered media
+    const hasMedia = Boolean(clip.output_path && clip.output_path.trim() !== '');
+    if (hasMedia) {
+      // Pre-fetch existing hook plan if present
+      getHookPlan(clip.id).then(p => {
+        if (p && p.opportunities) setHookPlan(p);
+      }).catch(() => {});
 
-    // Pre-fetch existing sfx plan if present
-    getSfxPlan(clip.id).then(p => {
-      if (p && p.placements) setSfxPlan(p);
-    }).catch(() => {});
+      // Pre-fetch existing sfx plan if present
+      getSfxPlan(clip.id).then(p => {
+        if (p && p.placements) setSfxPlan(p);
+      }).catch(() => {});
 
-    // Pre-fetch dubbing languages and existing plans
-    getDubbingLanguages().then(res => {
-      if (res && res.languages) setDubbingLanguages(res.languages);
-    }).catch(() => {});
+      // Pre-fetch dubbing languages and existing plans
+      getDubbingLanguages().then(res => {
+        if (res && res.languages) setDubbingLanguages(res.languages);
+      }).catch(() => {});
 
-    getClipDubbing(clip.id).then(res => {
-      if (res && res.plans) setDubbingPlans(res.plans);
-    }).catch(() => {});
-  }, [clip.id]);
+      getClipDubbing(clip.id).then(res => {
+        if (res && res.plans) setDubbingPlans(res.plans);
+      }).catch(() => {});
+    }
+  }, [clip.id, clip.output_path]);
 
   const handleTriggerDubbing = async () => {
     if (voiceProvider === 'elevenlabs' && !cloneConsent) {
@@ -310,6 +323,8 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
       }}
     >
       <div
+        ref={modalContainerRef}
+        tabIndex={-1}
         onClick={e => e.stopPropagation()}
         className="preview-modal-content"
         style={{
@@ -493,7 +508,18 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
           )}
 
           {/* Retention Heatmap & AutoFix */}
-          <RetentionHeatmap clipId={clip.id} />
+          {clip.output_path && clip.output_path.trim() !== '' ? (
+            <RetentionHeatmap clipId={clip.id} />
+          ) : (
+            <div style={{ background: 'rgba(255, 255, 255, 0.04)', border: '1px solid rgba(255, 255, 255, 0.1)', borderRadius: 12, padding: '14px', marginBottom: 16 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'rgba(255,255,255,0.7)', marginBottom: 4 }}>
+                Retention Heatmap & Creative Enhancements
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>
+                ⚠️ This clip has no rendered media file available. Retention analysis and creative enhancements require rendered media.
+              </div>
+            </div>
+          )}
 
           {/* ── AI Creative Enhancements (Phase 2.1 - B-roll, SFX, Hooks) ── */}
           <div
