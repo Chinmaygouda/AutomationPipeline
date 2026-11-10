@@ -1,0 +1,466 @@
+'use client';
+
+import React, { useRef, useEffect, useState, useCallback } from 'react';
+import {
+  NormalizedRect,
+  FacecamPreset,
+  ResizeHandle,
+  DEFAULT_CANVAS_WIDTH,
+  DEFAULT_CANVAS_HEIGHT,
+  MIN_ROI_SIZE,
+  applyDrag,
+  calculateResize,
+  clampNormalizedRect,
+  getFacecamPreset,
+  getDefaultFacecamOutputRect,
+  toEvenPixels,
+  toCanvasOverlay,
+  calculateGameplayFraming,
+} from '@/lib/gamingCoordinates';
+
+export interface GamingCompositeCanvasProps {
+  /** Reference to the active source <video> element */
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
+  /** Direct HTML5 <video> element instance (alternative to videoRef) */
+  videoElement?: HTMLVideoElement | null;
+  /** Normalized source ROI for Layer 1 gameplay */
+  gameplayRoi: NormalizedRect;
+  /** Normalized source ROI for Layer 2 facecam */
+  facecamRoi: NormalizedRect;
+  /** Current normalized canvas placement for facecam PiP overlay */
+  facecamOutputRect: NormalizedRect;
+  /** Current active preset or 'custom' if manually dragged/resized */
+  facecamPlacement: FacecamPreset | 'custom';
+  /** Callback fired when facecam overlay is dragged, resized, or preset selected */
+  onFacecamOutputRectChange?: (rect: NormalizedRect, placement?: FacecamPreset | 'custom') => void;
+  /** Callback fired when preset button is clicked */
+  onFacecamPlacementChange?: (preset: FacecamPreset) => void;
+  /** Dual-signature callback for placement and rect update */
+  onPlacementChange?: (preset: FacecamPreset | 'custom', rect: NormalizedRect) => void;
+  /** Callback fired when reset button is clicked */
+  onResetFacecamOutput?: () => void;
+  /** Callback fired when reset button is clicked (alternative name) */
+  onResetFacecam?: () => void;
+  /** Canvas width in virtual pixels (default 1080) */
+  canvasWidth?: number;
+  /** Canvas height in virtual pixels (default 1920) */
+  canvasHeight?: number;
+  /** Source video natural width */
+  videoWidth?: number;
+  /** Source video natural height */
+  videoHeight?: number;
+  /** Whether the video is currently playing */
+  isPlaying?: boolean;
+  /** Optional container CSS class */
+  className?: string;
+  /** Whether to show preset buttons (default true) */
+  showPresets?: boolean;
+  /** Whether to show reset button (default true) */
+  showReset?: boolean;
+  /** Whether controls are disabled */
+  disabled?: boolean;
+}
+
+export default function GamingCompositeCanvas({
+  videoRef,
+  videoElement,
+  gameplayRoi,
+  facecamRoi,
+  facecamOutputRect,
+  facecamPlacement,
+  onFacecamOutputRectChange,
+  onFacecamPlacementChange,
+  onPlacementChange,
+  onResetFacecamOutput,
+  onResetFacecam,
+  canvasWidth = DEFAULT_CANVAS_WIDTH,
+  canvasHeight = DEFAULT_CANVAS_HEIGHT,
+  videoWidth,
+  videoHeight,
+  isPlaying = false,
+  className = '',
+  showPresets = true,
+  showReset = true,
+  disabled = false,
+}: GamingCompositeCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Dragging state for Facecam PiP overlay
+  const [dragState, setDragState] = useState<{
+    type: 'move' | 'resize';
+    handle?: ResizeHandle;
+    startX: number;
+    startY: number;
+    initialRect: NormalizedRect;
+  } | null>(null);
+
+  // Helper to notify changes across both callback styles
+  const notifyChange = useCallback(
+    (nextRect: NormalizedRect, nextPlacement: FacecamPreset | 'custom') => {
+      onFacecamOutputRectChange?.(nextRect, nextPlacement);
+      onPlacementChange?.(nextPlacement, nextRect);
+    },
+    [onFacecamOutputRectChange, onPlacementChange]
+  );
+
+  // ── Core Frame Rendering Function ──
+  const renderFrame = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const activeVideo = (videoRef ? videoRef.current : videoElement) || null;
+    const isVideoReady =
+      activeVideo &&
+      activeVideo.readyState >= 2 &&
+      activeVideo.videoWidth > 0 &&
+      activeVideo.videoHeight > 0;
+
+    if (!isVideoReady) {
+      // High-contrast neutral background placeholder when video is not ready
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+      // Subtle 9:16 vertical guide
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(40, 40, canvasWidth - 80, canvasHeight - 80);
+
+      // Informative text placeholder
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 36px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('9:16 Composite Canvas', canvasWidth / 2, canvasHeight / 2 - 20);
+      ctx.font = '24px sans-serif';
+      ctx.fillText('Awaiting video playback...', canvasWidth / 2, canvasHeight / 2 + 30);
+      return;
+    }
+
+    const srcW = activeVideo.videoWidth || videoWidth || 1920;
+    const srcH = activeVideo.videoHeight || videoHeight || 1080;
+
+    // 1. Calculate Crops & Overlay Dest
+    const gCrop = toEvenPixels(gameplayRoi, srcW, srcH);
+    const fCrop = toEvenPixels(facecamRoi, srcW, srcH);
+    const fDest = toCanvasOverlay(facecamOutputRect, canvasWidth, canvasHeight);
+
+    // Calculate gameplay framing metadata for scale-to-fill
+    calculateGameplayFraming(gCrop, canvasWidth, canvasHeight);
+
+    // 2. Clear canvas
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+    // 3. Layer 1: Gameplay Scale-to-Fill Framing
+    // Draw gameplay crop filling 1080x1920 canvas
+    ctx.drawImage(
+      activeVideo,
+      gCrop.x,
+      gCrop.y,
+      gCrop.w,
+      gCrop.h,
+      0,
+      0,
+      canvasWidth,
+      canvasHeight
+    );
+
+    // 4. Layer 2: Facecam PiP Overlay (Bounded & Clipped)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
+    ctx.clip();
+    ctx.drawImage(
+      activeVideo,
+      fCrop.x,
+      fCrop.y,
+      fCrop.w,
+      fCrop.h,
+      fDest.x,
+      fDest.y,
+      fDest.w,
+      fDest.h
+    );
+    ctx.restore();
+  }, [videoRef, videoElement, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight]);
+
+  // ── 60fps Playback & Scrubbing Sync Loop ──
+  useEffect(() => {
+    let animId: number | null = null;
+    let rvfcId: number | null = null;
+    let isMounted = true;
+    const activeVideo = (videoRef ? videoRef.current : videoElement) || null;
+
+    const loop = () => {
+      if (!isMounted) return;
+      renderFrame();
+
+      if (activeVideo && !activeVideo.paused && !activeVideo.ended) {
+        if ('requestVideoFrameCallback' in activeVideo && typeof (activeVideo as any).requestVideoFrameCallback === 'function') {
+          rvfcId = (activeVideo as any).requestVideoFrameCallback(() => loop());
+        } else {
+          animId = requestAnimationFrame(loop);
+        }
+      }
+    };
+
+    // Render immediately on prop change
+    renderFrame();
+
+    // Event listeners for scrubbing, seeking, and playback state changes
+    if (activeVideo) {
+      const handleSeekedOrTimeUpdate = () => renderFrame();
+      const handlePlay = () => loop();
+
+      activeVideo.addEventListener('seeked', handleSeekedOrTimeUpdate);
+      activeVideo.addEventListener('timeupdate', handleSeekedOrTimeUpdate);
+      activeVideo.addEventListener('play', handlePlay);
+      activeVideo.addEventListener('pause', handleSeekedOrTimeUpdate);
+      activeVideo.addEventListener('loadeddata', handleSeekedOrTimeUpdate);
+
+      if (!activeVideo.paused && !activeVideo.ended) {
+        loop();
+      }
+
+      return () => {
+        isMounted = false;
+        if (animId !== null) cancelAnimationFrame(animId);
+        if (rvfcId !== null && 'cancelVideoFrameCallback' in activeVideo) {
+          (activeVideo as any).cancelVideoFrameCallback(rvfcId);
+        }
+        activeVideo.removeEventListener('seeked', handleSeekedOrTimeUpdate);
+        activeVideo.removeEventListener('timeupdate', handleSeekedOrTimeUpdate);
+        activeVideo.removeEventListener('play', handlePlay);
+        activeVideo.removeEventListener('pause', handleSeekedOrTimeUpdate);
+        activeVideo.removeEventListener('loadeddata', handleSeekedOrTimeUpdate);
+      };
+    }
+
+    return () => {
+      isMounted = false;
+      if (animId !== null) cancelAnimationFrame(animId);
+    };
+  }, [videoRef, videoElement, renderFrame]);
+
+  // ── Interactive Facecam Drag Handlers ──
+  const handlePointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
+    if (disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    setDragState({
+      type,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      initialRect: { ...facecamOutputRect },
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!dragState || !containerRef.current || disabled) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const deltaX = (e.clientX - dragState.startX) / rect.width;
+    const deltaY = (e.clientY - dragState.startY) / rect.height;
+
+    if (dragState.type === 'move') {
+      const nextRect = applyDrag(dragState.initialRect, deltaX, deltaY);
+      notifyChange(nextRect, 'custom');
+    } else if (dragState.type === 'resize' && dragState.handle) {
+      const resized = calculateResize(dragState.initialRect, dragState.handle, deltaX, deltaY, MIN_ROI_SIZE);
+      const clamped = clampNormalizedRect(resized, MIN_ROI_SIZE);
+      notifyChange(clamped, 'custom');
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (dragState) {
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch (_) {}
+      setDragState(null);
+    }
+  };
+
+  // ── Preset Selection ──
+  const handleSelectPreset = (preset: FacecamPreset) => {
+    if (disabled) return;
+    const nextRect = getFacecamPreset(preset, facecamOutputRect.width, facecamOutputRect.height);
+    notifyChange(nextRect, preset);
+    onFacecamPlacementChange?.(preset);
+  };
+
+  // ── Reset Handler ──
+  const handleReset = () => {
+    if (disabled) return;
+    const defaultRect = getDefaultFacecamOutputRect('top-right');
+    notifyChange(defaultRect, 'top-right');
+    onResetFacecamOutput?.();
+    onResetFacecam?.();
+  };
+
+  // Presets definition
+  const PRESET_BUTTONS: { key: FacecamPreset; label: string; icon: string }[] = [
+    { key: 'top-left', label: 'Top-Left', icon: '↖' },
+    { key: 'top-right', label: 'Top-Right', icon: '↗' },
+    { key: 'bottom-left', label: 'Bottom-Left', icon: '↙' },
+    { key: 'bottom-right', label: 'Bottom-Right', icon: '↘' },
+  ];
+
+  return (
+    <div className={`flex flex-col gap-3 ${className}`} id="gaming-composite-canvas-container">
+      {/* ── Preset Controls Bar ── */}
+      {showPresets && (
+        <div className="flex items-center justify-between gap-2 flex-wrap" id="facecam-placement-presets">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-semibold text-slate-300 mr-1">Facecam:</span>
+            {PRESET_BUTTONS.map(({ key, label, icon }) => {
+              const isActive = facecamPlacement === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  id={`preset-btn-${key}`}
+                  onClick={() => handleSelectPreset(key)}
+                  disabled={disabled}
+                  aria-pressed={isActive}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors flex items-center gap-1 border ${
+                    isActive
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
+                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{icon}</span>
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showReset && (
+            <button
+              type="button"
+              id="facecam-reset-btn"
+              onClick={handleReset}
+              disabled={disabled}
+              className="px-2 py-1 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 transition-colors"
+              title="Reset Facecam Placement to Default"
+            >
+              ↺ Reset
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ── 9:16 Canvas Monitor Viewport ── */}
+      <div className="flex justify-center w-full">
+        <div
+          ref={containerRef}
+          id="composite-canvas-9-16-viewport"
+          className="relative rounded-lg overflow-hidden border border-slate-700/80 bg-black shadow-2xl select-none"
+          style={{
+            width: '270px',
+            height: '480px',
+            aspectRatio: '9 / 16',
+          }}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+        >
+          {/* Real-time HTML5 9:16 Canvas */}
+          <canvas
+            ref={canvasRef}
+            id="gaming-composite-canvas"
+            width={canvasWidth}
+            height={canvasHeight}
+            className="w-full h-full object-contain block pointer-events-none"
+          />
+
+          {/* Interactive Facecam PiP Overlay Box */}
+          <div
+            id="facecam-pip-overlay-box"
+            tabIndex={disabled ? -1 : 0}
+            role="region"
+            aria-label="Facecam Picture-in-Picture overlay. Drag to reposition."
+            onPointerDown={(e) => handlePointerDown(e, 'move')}
+            style={{
+              position: 'absolute',
+              left: `${facecamOutputRect.x * 100}%`,
+              top: `${facecamOutputRect.y * 100}%`,
+              width: `${facecamOutputRect.width * 100}%`,
+              height: `${facecamOutputRect.height * 100}%`,
+              cursor: disabled ? 'default' : 'move',
+              boxSizing: 'border-box',
+            }}
+            className="border-2 border-amber-400/90 rounded-sm shadow-lg group hover:border-amber-300 transition-[border-color]"
+          >
+            {/* PiP Badge Label */}
+            <div className="absolute top-0 left-0 bg-amber-500/90 text-slate-950 font-bold text-[9px] px-1 py-0.5 rounded-br pointer-events-none tracking-tight">
+              Facecam PiP
+            </div>
+
+            {/* 4 Corner Resize Handles */}
+            {!disabled && (
+              <>
+                {/* Northwest (Top-Left) */}
+                <div
+                  id="handle-nw"
+                  data-handle="nw"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Resize facecam from top-left handle"
+                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'nw')}
+                  className="absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                />
+                {/* Northeast (Top-Right) */}
+                <div
+                  id="handle-ne"
+                  data-handle="ne"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Resize facecam from top-right handle"
+                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'ne')}
+                  className="absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                />
+                {/* Southeast (Bottom-Right) */}
+                <div
+                  id="handle-se"
+                  data-handle="se"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Resize facecam from bottom-right handle"
+                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'se')}
+                  className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                />
+                {/* Southwest (Bottom-Left) */}
+                <div
+                  id="handle-sw"
+                  data-handle="sw"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Resize facecam from bottom-left handle"
+                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'sw')}
+                  className="absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                />
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Telemetry info bar */}
+      <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 font-mono">
+        <span>Output: 1080×1920 (9:16)</span>
+        <span className="text-amber-400/90 font-sans font-medium">
+          Placement: {facecamPlacement === 'custom' ? 'Custom' : facecamPlacement}
+        </span>
+      </div>
+    </div>
+  );
+}

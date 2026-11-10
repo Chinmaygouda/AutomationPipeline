@@ -117,6 +117,7 @@ async def process_youtube_url(
     regions: str | None = Form(None),
     podcast_composition: str | None = Form(None),
     shot_schedule: str | None = Form(None),
+    gaming_layout: str | None = Form(None),
     is_test: bool = Form(False),
     db: AsyncSession = Depends(get_db)
 ):
@@ -134,6 +135,39 @@ async def process_youtube_url(
 
     if hasattr(shot_schedule, "default"):
         shot_schedule = shot_schedule.default
+    is_test_val = False
+    if is_test is not None:
+        if isinstance(is_test, bool):
+            is_test_val = is_test
+        elif isinstance(is_test, str):
+            is_test_val = is_test.lower() in ("true", "1", "yes")
+        elif hasattr(is_test, "default"):
+            is_test_val = bool(is_test.default)
+
+    if hasattr(gaming_layout, "default"):
+        gaming_layout = gaming_layout.default
+    if hasattr(reframe_mode, "default"):
+        reframe_mode = reframe_mode.default
+    if hasattr(hook_title, "default"):
+        hook_title = hook_title.default
+    if hasattr(num_clips, "default"):
+        num_clips = num_clips.default
+    if hasattr(clips_count, "default"):
+        clips_count = clips_count.default
+    if hasattr(enable_broll, "default"):
+        enable_broll = enable_broll.default
+    if hasattr(enable_hook, "default"):
+        enable_hook = enable_hook.default
+    if hasattr(target_language, "default"):
+        target_language = target_language.default
+    if hasattr(publish_destination_id, "default"):
+        publish_destination_id = publish_destination_id.default
+    if hasattr(max_clip_duration, "default"):
+        max_clip_duration = max_clip_duration.default
+    if hasattr(target_duration, "default"):
+        target_duration = target_duration.default
+    if hasattr(segmentation_strategy, "default"):
+        segmentation_strategy = segmentation_strategy.default
     if hasattr(regions, "default"):
         regions = regions.default
     if hasattr(podcast_composition, "default"):
@@ -266,6 +300,36 @@ async def process_youtube_url(
             publish_destination_id = source_ch.publish_destination_id
             if publish_destination_id and parsed_destination_ids is None:
                 parsed_destination_ids = [publish_destination_id]
+    # Validate gaming_layout if provided
+    parsed_gaming_layout = None
+    if gaming_layout is not None:
+        raw_gaming = None
+        if isinstance(gaming_layout, str):
+            trimmed = gaming_layout.strip()
+            if trimmed:
+                try:
+                    raw_gaming = json.loads(trimmed)
+                except Exception as e:
+                    raise HTTPException(status_code=422, detail=f"Invalid gaming_layout JSON: {str(e)}")
+            else:
+                raise HTTPException(status_code=422, detail="gaming_layout cannot be empty")
+        elif isinstance(gaming_layout, dict):
+            raw_gaming = gaming_layout
+        else:
+            raise HTTPException(status_code=422, detail="gaming_layout must be a JSON string or object")
+
+        if raw_gaming is not None:
+            from backend.services.gaming_geometry import validate_gaming_layout
+            try:
+                validate_gaming_layout(raw_gaming)
+                parsed_gaming_layout = raw_gaming
+            except ValueError as ve:
+                raise HTTPException(status_code=422, detail=f"Invalid gaming_layout configuration: {str(ve)}")
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"Invalid gaming_layout configuration: {str(e)}")
+        else:
+            raise HTTPException(status_code=422, detail="gaming_layout cannot be empty")
+
     # Auto-configure Equal Split strategy and target duration
     if clip_mode == "equal_split":
         if not segmentation_strategy:
@@ -274,9 +338,14 @@ async def process_youtube_url(
             target_duration = float(max_clip_duration)
 
     # Determine effective mode and composition
-    is_advanced = bool(parsed_shot_schedule or podcast_composition in ("advanced_podcast", "camera_following", "fixed_two_person", "visibility_driven"))
-    effective_podcast_comp = podcast_composition or ("advanced_podcast" if is_advanced else ("stacked" if parsed_regions and len(parsed_regions) > 1 else "single_region"))
-    effective_job_mode = "advanced_podcast" if is_advanced else ("podcast_interview" if parsed_regions else "standard")
+    if parsed_gaming_layout:
+        effective_job_mode = "gaming"
+        reframe_mode = "gaming"
+        effective_podcast_comp = None
+    else:
+        is_advanced = bool(parsed_shot_schedule or podcast_composition in ("advanced_podcast", "camera_following", "fixed_two_person", "visibility_driven"))
+        effective_podcast_comp = podcast_composition or ("advanced_podcast" if is_advanced else ("stacked" if parsed_regions and len(parsed_regions) > 1 else "single_region"))
+        effective_job_mode = "advanced_podcast" if is_advanced else ("podcast_interview" if parsed_regions else "standard")
 
     # Create job record
     job_id = str(uuid.uuid4())
@@ -299,6 +368,7 @@ async def process_youtube_url(
         "segmentation_strategy": segmentation_strategy,
         "regions": parsed_regions,
         "podcast_composition": effective_podcast_comp,
+        "gaming_layout": parsed_gaming_layout,
     }
 
     config_data = {
@@ -318,6 +388,7 @@ async def process_youtube_url(
         "regions": parsed_regions,
         "shot_schedule": parsed_shot_schedule,
         "podcast_composition": effective_podcast_comp,
+        "gaming_layout": parsed_gaming_layout,
         "mode": effective_job_mode,
         "dispatch_kwargs": dispatch_kwargs,
     }
@@ -699,10 +770,46 @@ async def upload_video_file(
     publish_destination_id: str | None = Form(None),
     target_duration: float | None = Form(None),
     segmentation_strategy: str | None = Form(None),
+    gaming_layout: str | None = Form(None),
+    is_test: bool = Form(False),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a local MP4/MOV file for processing."""
     from backend.tasks.orchestration import start_video_processing_task
+
+    is_test_val = False
+    if is_test is not None:
+        if isinstance(is_test, bool):
+            is_test_val = is_test
+        elif isinstance(is_test, str):
+            is_test_val = is_test.lower() in ("true", "1", "yes")
+        elif hasattr(is_test, "default"):
+            is_test_val = bool(is_test.default)
+
+    if hasattr(gaming_layout, "default"):
+        gaming_layout = gaming_layout.default
+    if hasattr(reframe_mode, "default"):
+        reframe_mode = reframe_mode.default
+    if hasattr(hook_title, "default"):
+        hook_title = hook_title.default
+    if hasattr(num_clips, "default"):
+        num_clips = num_clips.default
+    if hasattr(clips_count, "default"):
+        clips_count = clips_count.default
+    if hasattr(enable_broll, "default"):
+        enable_broll = enable_broll.default
+    if hasattr(enable_hook, "default"):
+        enable_hook = enable_hook.default
+    if hasattr(target_language, "default"):
+        target_language = target_language.default
+    if hasattr(publish_destination_id, "default"):
+        publish_destination_id = publish_destination_id.default
+    if hasattr(max_clip_duration, "default"):
+        max_clip_duration = max_clip_duration.default
+    if hasattr(target_duration, "default"):
+        target_duration = target_duration.default
+    if hasattr(segmentation_strategy, "default"):
+        segmentation_strategy = segmentation_strategy.default
 
     if not file.filename.lower().endswith((".mp4", ".mov", ".avi", ".mkv", ".webm")):
         raise HTTPException(status_code=400, detail="Unsupported file format. Use MP4, MOV, AVI, MKV, or WebM")
@@ -718,6 +825,57 @@ async def upload_video_file(
 
     with open(file_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
+
+    # Validate gaming_layout if provided
+    parsed_gaming_layout = None
+    if gaming_layout is not None:
+        raw_gaming = None
+        if isinstance(gaming_layout, str):
+            trimmed = gaming_layout.strip()
+            if trimmed:
+                try:
+                    raw_gaming = json.loads(trimmed)
+                except Exception as e:
+                    if file_path.exists():
+                        try: file_path.unlink()
+                        except Exception: pass
+                    raise HTTPException(status_code=422, detail=f"Invalid gaming_layout JSON: {str(e)}")
+            else:
+                if file_path.exists():
+                    try: file_path.unlink()
+                    except Exception: pass
+                raise HTTPException(status_code=422, detail="gaming_layout cannot be empty")
+        elif isinstance(gaming_layout, dict):
+            raw_gaming = gaming_layout
+        else:
+            if file_path.exists():
+                try: file_path.unlink()
+                except Exception: pass
+            raise HTTPException(status_code=422, detail="gaming_layout must be a JSON string or object")
+
+        if raw_gaming is not None:
+            from backend.services.gaming_geometry import validate_gaming_layout
+            try:
+                validate_gaming_layout(raw_gaming)
+                parsed_gaming_layout = raw_gaming
+            except ValueError as ve:
+                if file_path.exists():
+                    try: file_path.unlink()
+                    except Exception: pass
+                raise HTTPException(status_code=422, detail=f"Invalid gaming_layout configuration: {str(ve)}")
+            except Exception as e:
+                if file_path.exists():
+                    try: file_path.unlink()
+                    except Exception: pass
+                raise HTTPException(status_code=422, detail=f"Invalid gaming_layout configuration: {str(e)}")
+        else:
+            if file_path.exists():
+                try: file_path.unlink()
+                except Exception: pass
+            raise HTTPException(status_code=422, detail="gaming_layout cannot be empty")
+
+    if parsed_gaming_layout:
+        reframe_mode = "gaming"
 
     if clip_mode == "equal_split":
         if not segmentation_strategy:
@@ -740,6 +898,8 @@ async def upload_video_file(
         "segmentation_strategy": segmentation_strategy,
         "source_type": "local",
         "local_path": str(file_path),
+        "gaming_layout": parsed_gaming_layout,
+        "mode": "gaming" if parsed_gaming_layout else "standard",
     }
 
     dispatch_kwargs = {
@@ -757,6 +917,7 @@ async def upload_video_file(
         "publish_destination_id": publish_destination_id,
         "target_duration": target_duration,
         "segmentation_strategy": segmentation_strategy,
+        "gaming_layout": parsed_gaming_layout,
     }
     config_data["dispatch_kwargs"] = dispatch_kwargs
 
@@ -767,7 +928,8 @@ async def upload_video_file(
         current_step="Queued",
         source_url=file.filename,
         source_title=file.filename,
-        config=json.dumps(config_data)
+        config=json.dumps(config_data),
+        is_test=is_test_val,
     )
     db.add(job)
     await db.commit()

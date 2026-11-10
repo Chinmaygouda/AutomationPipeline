@@ -36,6 +36,9 @@ export function getVideoFrameUrl(videoId: string, timestamp: number, shotId?: nu
 }
 
 // ── Videos ───────────────────────────────────────────────────────────
+import type { GamingLayoutConfig } from './gamingCoordinates';
+export type { GamingLayoutConfig };
+
 export interface PodcastRegion {
   id: string;
   label: string;
@@ -65,6 +68,24 @@ export interface SubmitYouTubeOptions {
   regions?: PodcastRegion[];
   podcastComposition?: string;
   shotSchedule?: any[];
+  gamingLayout?: GamingLayoutConfig | string;
+}
+
+export interface UploadVideoOptions {
+  numClips?: number;
+  clipsCount?: number;
+  reframeMode?: string;
+  hookTitle?: boolean;
+  enableBroll?: boolean;
+  enableHook?: boolean;
+  targetLanguage?: string;
+  maxClipDuration?: number;
+  publishDestinationId?: string;
+  destinationIds?: string[];
+  targetDuration?: number;
+  segmentationStrategy?: string;
+  clipMode?: string;
+  gamingLayout?: GamingLayoutConfig | string;
 }
 
 export function submitYouTubeUrl(
@@ -106,6 +127,12 @@ export function submitYouTubeUrl(
     if (opts.regions !== undefined && opts.regions.length > 0) form.append('regions', JSON.stringify(opts.regions));
     if (opts.podcastComposition) form.append('podcast_composition', opts.podcastComposition);
     if (opts.shotSchedule !== undefined && opts.shotSchedule.length > 0) form.append('shot_schedule', JSON.stringify(opts.shotSchedule));
+    if (opts.gamingLayout !== undefined) {
+      const serialized = typeof opts.gamingLayout === 'string'
+        ? opts.gamingLayout
+        : JSON.stringify(opts.gamingLayout);
+      form.append('gaming_layout', serialized);
+    }
   } else {
     if (numClipsOrOptions !== undefined) form.append('num_clips', numClipsOrOptions.toString());
     if (maxClipDuration !== undefined) form.append('max_clip_duration', maxClipDuration.toString());
@@ -245,7 +272,7 @@ export async function analyzePodcastShots(
 
 export const uploadVideoFile = (
   file: File,
-  numClips?: number,
+  numClipsOrOptions?: number | UploadVideoOptions,
   reframeMode?: string,
   hookTitle?: boolean,
   enableBroll?: boolean,
@@ -258,35 +285,86 @@ export const uploadVideoFile = (
 ) => {
   const form = new FormData();
   form.append('file', file);
-  if (numClips !== undefined) {
-    form.append('num_clips', numClips.toString());
-    form.append('clips_count', numClips.toString());
-  }
-  if (maxClipDuration !== undefined) {
-    form.append('max_clip_duration', maxClipDuration.toString());
-  }
-  if (reframeMode !== undefined) {
-    form.append('reframe_mode', reframeMode);
-  }
-  if (hookTitle !== undefined) {
-    form.append('hook_title', hookTitle ? 'true' : 'false');
-  }
-  form.append('enable_broll', enableBroll ? 'true' : 'false');
-  form.append('enable_hook', enableHook ? 'true' : 'false');
-  if (targetLanguage) {
-    form.append('target_language', targetLanguage);
-  }
-  if (clipMode) {
-    form.append('clip_mode', clipMode);
-  }
-  if (targetDuration !== undefined) {
-    form.append('target_duration', targetDuration.toString());
-  }
-  if (segmentationStrategy) {
-    form.append('segmentation_strategy', segmentationStrategy);
+
+  if (typeof numClipsOrOptions === 'object' && numClipsOrOptions !== null) {
+    const opts = numClipsOrOptions;
+    if (opts.numClips !== undefined) {
+      form.append('num_clips', opts.numClips.toString());
+      form.append('clips_count', opts.numClips.toString());
+    } else if (opts.clipsCount !== undefined) {
+      form.append('num_clips', opts.clipsCount.toString());
+      form.append('clips_count', opts.clipsCount.toString());
+    }
+    if (opts.maxClipDuration !== undefined) form.append('max_clip_duration', opts.maxClipDuration.toString());
+    if (opts.reframeMode !== undefined) form.append('reframe_mode', opts.reframeMode);
+    if (opts.hookTitle !== undefined) form.append('hook_title', opts.hookTitle ? 'true' : 'false');
+    form.append('enable_broll', opts.enableBroll ? 'true' : 'false');
+    form.append('enable_hook', opts.enableHook ? 'true' : 'false');
+    if (opts.targetLanguage) form.append('target_language', opts.targetLanguage);
+    if (opts.clipMode) form.append('clip_mode', opts.clipMode);
+    if (opts.publishDestinationId) form.append('publish_destination_id', opts.publishDestinationId);
+    if (opts.destinationIds !== undefined) form.append('destination_ids', JSON.stringify(opts.destinationIds));
+    if (opts.targetDuration !== undefined) form.append('target_duration', opts.targetDuration.toString());
+    if (opts.segmentationStrategy) form.append('segmentation_strategy', opts.segmentationStrategy);
+    if (opts.gamingLayout !== undefined) {
+      const serialized = typeof opts.gamingLayout === 'string'
+        ? opts.gamingLayout
+        : JSON.stringify(opts.gamingLayout);
+      form.append('gaming_layout', serialized);
+    }
+  } else {
+    if (numClipsOrOptions !== undefined) {
+      form.append('num_clips', numClipsOrOptions.toString());
+      form.append('clips_count', numClipsOrOptions.toString());
+    }
+    if (maxClipDuration !== undefined) {
+      form.append('max_clip_duration', maxClipDuration.toString());
+    }
+    if (reframeMode !== undefined) {
+      form.append('reframe_mode', reframeMode);
+    }
+    if (hookTitle !== undefined) {
+      form.append('hook_title', hookTitle ? 'true' : 'false');
+    }
+    form.append('enable_broll', enableBroll ? 'true' : 'false');
+    form.append('enable_hook', enableHook ? 'true' : 'false');
+    if (targetLanguage) {
+      form.append('target_language', targetLanguage);
+    }
+    if (clipMode) {
+      form.append('clip_mode', clipMode);
+    }
+    if (targetDuration !== undefined) {
+      form.append('target_duration', targetDuration.toString());
+    }
+    if (segmentationStrategy) {
+      form.append('segmentation_strategy', segmentationStrategy);
+    }
   }
   return fetch(`${API_BASE}/api/videos/upload`, { method: 'POST', body: form }).then(r => r.json());
 };
+
+export const submitGamingUrl = (
+  url: string,
+  layout: GamingLayoutConfig,
+  options?: Omit<SubmitYouTubeOptions, 'gamingLayout' | 'reframeMode'>
+) =>
+  submitYouTubeUrl(url, {
+    ...options,
+    reframeMode: 'gaming',
+    gamingLayout: layout,
+  });
+
+export const submitGamingUpload = (
+  file: File,
+  layout: GamingLayoutConfig,
+  options?: Omit<UploadVideoOptions, 'gamingLayout' | 'reframeMode'>
+) =>
+  uploadVideoFile(file, {
+    ...options,
+    reframeMode: 'gaming',
+    gamingLayout: layout,
+  });
 
 export const submitBatchYouTubeUrls = (
   urls: string[],

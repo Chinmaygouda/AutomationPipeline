@@ -121,7 +121,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                 os.close(fd)
                 
                 try:
-                    async def run_reframe(reframe_mode: str = None, regions: list = None, podcast_comp: str = "stacked", shot_schedule: list = None):
+                    async def run_reframe(reframe_mode: str = None, regions: list = None, podcast_comp: str = "stacked", shot_schedule: list = None, gaming_layout: dict = None):
                         if podcast_comp == "fixed_two_person" and regions and len(regions) > 0:
                             from backend.services.advanced_podcast_engine import (
                                 build_fixed_boundary_schedule,
@@ -199,6 +199,13 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                         if layout_plan_dict:
                             from backend.models.layout import LayoutPlan
                             plan = LayoutPlan(**layout_plan_dict)
+                        elif gaming_layout or reframe_mode == "gaming":
+                            from backend.services.clip_cutter import get_video_dimensions
+                            from backend.services.layout_engine import LayoutEngine
+                            src_w, src_h = await get_video_dimensions(cut_path)
+                            plan = LayoutEngine().create_gaming_plan(config=gaming_layout or {}, source_w=src_w, source_h=src_h)
+                            reframe_mode = "gaming"
+                            logger.info(f"Built gaming layout plan for clip {clip_id}")
                         elif regions and len(regions) > 0:
                             from backend.services.clip_cutter import get_video_dimensions
                             from backend.services.layout_engine import LayoutEngine
@@ -223,6 +230,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                         podcast_regions = None
                         podcast_comp = "stacked"
                         podcast_shot_schedule = None
+                        gaming_layout = None
                         if job_id != "unknown_job":
                             from backend.models.models import Job
                             import json
@@ -234,6 +242,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                         podcast_regions = config_dict.get("regions")
                                         podcast_comp = config_dict.get("podcast_composition") or "stacked"
                                         podcast_shot_schedule = config_dict.get("shot_schedule")
+                                        gaming_layout = config_dict.get("gaming_layout")
                                         raw_layout = config_dict.get("video_layout") or config_dict.get("reframe_mode")
                                         layout_mapping = {
                                             "fill_blur": "blur_background",
@@ -247,8 +256,11 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                             "creative_transform": "creative_transform",
                                             "stacked": "stacked_16_9",
                                             "transform": "creative_transform",
+                                            "gaming": "gaming",
                                         }
                                         reframe_mode = layout_mapping.get(raw_layout, raw_layout)
+                                        if gaming_layout and not reframe_mode:
+                                            reframe_mode = "gaming"
                                     except Exception as config_err:
                                         logger.warning(f"Failed to parse Job.config for job {job_id}: {config_err}")
                         
@@ -264,14 +276,16 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                     reframe_mode=reframe_mode,
                                     regions=podcast_regions,
                                     podcast_comp=podcast_comp,
-                                    shot_schedule=podcast_shot_schedule
+                                    shot_schedule=podcast_shot_schedule,
+                                    gaming_layout=gaming_layout
                                 )).result()
                         else:
                             asyncio.run(run_reframe(
                                 reframe_mode=reframe_mode,
                                 regions=podcast_regions,
                                 podcast_comp=podcast_comp,
-                                shot_schedule=podcast_shot_schedule
+                                shot_schedule=podcast_shot_schedule,
+                                gaming_layout=gaming_layout
                             ))
                 finally:
                     if os.path.exists(cut_path):

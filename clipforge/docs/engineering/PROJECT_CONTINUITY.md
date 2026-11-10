@@ -118,6 +118,13 @@ Every agent must respect these immutable invariants:
    - Full Canonical Regression Gate: **150 / 150 passed** in 26.82s across C-10 (17), C-09 (15), C-08 (15), C-07 (16), C-06 (17), C-05 (18), C-04 (17), C-02 (12), SFX 1A (14), and SFX 1B (9).
    - Frontend validation: TypeScript check clean (`npx tsc --noEmit` exited 0), Next.js production build clean (`npm run build` compiled 11/11 static routes in 1669ms with 0 errors).
    - Docker container health: all 6 containers healthy (Postgres 5433, Redis 6379, Backend 8000, Worker, Beat, Flower 5555).
+9. **Dual-Region Gaming Mode Layout Pipeline & Interactive Canvas (Verified Implemented & VICTORY CONFIRMED):**
+   - Implemented dual-region layout engine for vertical 9:16 gaming Shorts: primary gameplay ROI crop filling canvas preserving aspect ratio without distortion + secondary facecam PiP overlay positioned and scaled from the same source video.
+   - Authoritative normalized coordinate engine in `frontend/lib/gamingCoordinates.ts` and `backend/services/gaming_geometry.py` with boundary clamping, letterbox offset compensation, anchored drag/resize handles, and 4 placement presets (top-left, top-right, bottom-left, bottom-right).
+   - Single-source FFmpeg rendering pipeline (`[input_path, input_path]`) preventing filter split FIFO queue starvation, with audio stream preservation, mobile `-pix_fmt yuv420p`, and explicit HTTP 422 boundary validation in `/api/videos/url` and `/api/videos/upload`.
+   - Lossless configuration round-trip stored directly in `Job.config` without database migrations.
+   - Interactive UI in `/gaming`, `GamingSelectionModal.tsx`, and `GamingCompositeCanvas.tsx` with live 9:16 composite canvas preview.
+   - Complete verification: 325/325 backend pytest tests (100%), 510/510 frontend tests (100%), 32/32 golden vectors (0px error), 7/7 Playwright browser stages verified with screenshots, `npx tsc` 0 errors, `npm run build` 13/13 static routes clean, and independent Victory Auditor `VICTORY CONFIRMED` rating. Strict `-sn` zero-caption mandate enforced.
 
 ---
 
