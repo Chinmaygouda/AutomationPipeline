@@ -69,6 +69,7 @@ export default function GamingSelectionModal({
   const [urlInput, setUrlInput] = useState<string>(initialUrl);
   const [selectedFile, setSelectedFile] = useState<File | null>(initialFile);
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string>('');
+  const [useIframeFallback, setUseIframeFallback] = useState<boolean>(false);
   const [sourceVideoType, setSourceVideoType] = useState<'url' | 'file'>(initialFile ? 'file' : 'url');
   const [videoDimensions, setVideoDimensions] = useState<{ width: number; height: number }>({
     width: 1920,
@@ -130,9 +131,10 @@ export default function GamingSelectionModal({
     } else if (initialUrl) {
       setUrlInput(initialUrl);
       setSourceVideoType('url');
+      setUseIframeFallback(false);
       const ytId = extractYouTubeVideoId(initialUrl);
       if (ytId) {
-        setSourceVideoUrl('');
+        setSourceVideoUrl(`/api/videos/preview-stream?url=${encodeURIComponent(initialUrl.trim())}`);
       } else {
         setSourceVideoUrl(initialUrl);
       }
@@ -191,7 +193,16 @@ export default function GamingSelectionModal({
       return;
     }
 
-    if (ytVideoId && iframeRef.current?.contentWindow) {
+    if (videoRef.current && !useIframeFallback) {
+      if (isPlaying) {
+        videoRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+      setShowPlayPulse(true);
+      setTimeout(() => setShowPlayPulse(false), 600);
+    } else if (ytVideoId && iframeRef.current?.contentWindow) {
       const nextPlaying = !isPlaying;
       const func = nextPlaying ? 'playVideo' : 'pauseVideo';
       iframeRef.current.contentWindow.postMessage(
@@ -199,15 +210,6 @@ export default function GamingSelectionModal({
         '*'
       );
       setIsPlaying(nextPlaying);
-      setShowPlayPulse(true);
-      setTimeout(() => setShowPlayPulse(false), 600);
-    } else if (videoRef.current) {
-      if (isPlaying) {
-        videoRef.current.pause();
-        setIsPlaying(false);
-      } else {
-        videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-      }
       setShowPlayPulse(true);
       setTimeout(() => setShowPlayPulse(false), 600);
     }
@@ -568,8 +570,29 @@ export default function GamingSelectionModal({
               }}
               onClick={handleVideoBackdropClick}
             >
-              {/* YouTube embed */}
-              {ytVideoId && (
+              {/* HTML5 video player (for local uploads and live-streamed YouTube URLs) */}
+              {sourceVideoUrl && !useIframeFallback && (
+                <video
+                  ref={videoRef}
+                  id="gaming-source-video-player"
+                  src={sourceVideoUrl}
+                  playsInline
+                  crossOrigin="anonymous"
+                  onLoadedMetadata={handleLoadedMetadata}
+                  onTimeUpdate={handleTimeUpdate}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => setIsPlaying(false)}
+                  onEnded={() => setIsPlaying(false)}
+                  onError={() => {
+                    console.warn('[Gaming Studio] Live stream fallback to YouTube iframe');
+                    setUseIframeFallback(true);
+                  }}
+                  className="w-full h-full object-contain pointer-events-none"
+                />
+              )}
+
+              {/* YouTube embed fallback (used if direct stream proxy is unavailable) */}
+              {(useIframeFallback || (!sourceVideoUrl && ytVideoId)) && (
                 <iframe
                   ref={iframeRef}
                   id="gaming-youtube-preview-frame"
@@ -583,20 +606,6 @@ export default function GamingSelectionModal({
                   }}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
-                />
-              )}
-
-              {/* HTML5 video */}
-              {sourceVideoUrl && !ytVideoId && (
-                <video
-                  ref={videoRef}
-                  id="gaming-source-video-player"
-                  src={sourceVideoUrl}
-                  playsInline
-                  onLoadedMetadata={handleLoadedMetadata}
-                  onTimeUpdate={handleTimeUpdate}
-                  onEnded={() => setIsPlaying(false)}
-                  className="w-full h-full object-contain pointer-events-none"
                 />
               )}
 

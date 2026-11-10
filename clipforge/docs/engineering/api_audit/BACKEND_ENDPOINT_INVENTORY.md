@@ -188,6 +188,17 @@
 - **Tests:** `backend/tests/test_podcast_frame_preview.py` (8 security, bounding, caching, and SSRF tests), `frontend/test/podcast_selection_modal.test.mjs`.
 - **Current Status:** Verified working (Delivered in PODCAST-PREVIEW-FRAME-002).
 
+#### `BE-VID-011` — Live Progressive Video Preview Stream Proxy
+- **Method & Path:** `GET /api/videos/preview-stream`
+- **Router / Handler:** `backend/api/routes/videos.py` (`stream_youtube_preview`)
+- **Purpose:** Resolves and proxies a live progressive MP4 stream for YouTube videos to the browser with full HTTP Range request support (`206 Partial Content`) and in-memory TTL caching. Enables HTML5 `<video>` elements to render YouTube videos with same-origin CORS compliance, powering real-time 60 FPS live video frame rendering into HTML5 Canvas in Gaming Studio.
+- **Request Input:** Query parameter: `url` (str, required YouTube video URL). Headers: `Range` (optional standard byte range).
+- **Response:** `200 OK` or `206 Partial Content` (streamed `video/mp4` with `Accept-Ranges: bytes`, `Content-Range`, `Content-Length`, `Access-Control-Allow-Origin: *`), or `400 Bad Request` (invalid URL), or `502 Bad Gateway` (stream extraction failure).
+- **Dependencies:** `yt-dlp` (`--extractor-args youtube:player_client=ios,android`), `httpx.AsyncClient`.
+- **Frontend Usage:** `GamingSelectionModal.tsx` (`#gaming-source-video-player`) -> `GamingCompositeCanvas.tsx` (`#gaming-composite-canvas`).
+- **Tests:** `frontend/test/verify_live_stream_canvas_sync.mjs`, `frontend/test/verify_gaming_click_play_drag.mjs`.
+- **Current Status:** Verified working.
+
 ---
 
 

@@ -286,6 +286,20 @@
 1. **`FINDING-P3-01`: Deprecation Warnings on Pydantic v1 `Config`**
    - **Impact:** Pydantic deprecation warnings on class-based `Config` in `backend/core/config.py` and `studio.py`. Non-breaking; recommend migration to `ConfigDict` in future refactoring pass.
 
+### Page 9: Gaming Studio (`/gaming`)
+- **Route:** `/gaming`
+- **Page Component:** `frontend/app/gaming/page.tsx`
+- **Modal Component:** `frontend/components/gaming/GamingSelectionModal.tsx`
+- **Preview Canvas Component:** `frontend/components/gaming/GamingCompositeCanvas.tsx`
+- **Key Interactive Controls & Endpoints:**
+  - YouTube URL Input & Open Studio -> validates URL and mounts `GamingSelectionModal`.
+  - Live Video Stream Proxy -> `GET /api/videos/preview-stream?url={url}`: streams progressive MP4 to HTML5 player with Range support.
+  - Video Container Backdrop Click -> toggles play/pause on video and live 9:16 composite canvas in lockstep.
+  - Direct ROI Drag & Resize (`#gameplay-roi-box`, `#facecam-roi-box`) -> updates normalized coordinates live while background video plays continuously.
+  - Live 9:16 Composite Canvas (`#gaming-composite-canvas`) -> renders real-time 60 FPS live video frames cropped to gameplay & facecam selections.
+  - Process Video -> `POST /api/videos/url` or `POST /api/videos/upload` with `gaming_layout` payload.
+  - Current Status: **Verified working**.
+
 ---
 
 ## 6. Recommended Next Deep Forensic Pass

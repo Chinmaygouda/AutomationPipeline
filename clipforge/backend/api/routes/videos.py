@@ -7,9 +7,12 @@ import os
 import math
 import re
 import tempfile
+import time
+import asyncio
+import httpx
 from pathlib import Path
-from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, BackgroundTasks
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, BackgroundTasks, Request
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 from backend.models.database import get_db
@@ -980,6 +983,124 @@ async def list_videos(db: AsyncSession = Depends(get_db)):
     ]
 
 
+# In-memory cache for resolved preview stream URLs: yt_id -> (stream_url, expire_timestamp)
+_PREVIEW_STREAM_CACHE: dict[str, tuple[str, float]] = {}
+
+
+async def resolve_youtube_stream_url(url: str) -> str:
+    """Resolve a progressive MP4 stream URL for a YouTube video using yt-dlp.
+    Cached for 1 hour to prevent repeated yt-dlp invocations during Range requests.
+    """
+    yt_id = extract_youtube_id(url)
+    if not yt_id:
+        raise HTTPException(status_code=400, detail="Invalid YouTube URL")
+
+    now = time.time()
+    if yt_id in _PREVIEW_STREAM_CACHE:
+        cached_url, expire_time = _PREVIEW_STREAM_CACHE[yt_id]
+        if now < expire_time:
+            return cached_url
+
+    cmd = [
+        "yt-dlp",
+        "--extractor-args", "youtube:player_client=ios,android",
+        "-g",
+        "-f", "18/best[ext=mp4]/best",
+        "--no-playlist",
+        "--quiet",
+    ]
+    # Add cookies if available
+    for path_str in ["/app/backend/cookies.txt", "/app/cookies.txt"]:
+        p = Path(path_str)
+        if p.exists():
+            cmd.extend(["--cookies", str(p)])
+            break
+
+    cmd.append(url)
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise HTTPException(status_code=504, detail="Resolving YouTube stream URL timed out")
+
+    if proc.returncode != 0:
+        err_msg = stderr.decode(errors="replace")[:300] if stderr else "Failed to extract stream"
+        raise HTTPException(status_code=502, detail=f"yt-dlp stream extraction failed: {err_msg}")
+
+    lines = stdout.decode().strip().splitlines()
+    direct_url = lines[0].strip() if lines else ""
+    if not direct_url.startswith("http"):
+        raise HTTPException(status_code=502, detail="No valid stream URL returned by yt-dlp")
+
+    # Cache for 1 hour
+    _PREVIEW_STREAM_CACHE[yt_id] = (direct_url, now + 3600.0)
+    return direct_url
+
+
+@router.api_route("/preview-stream", methods=["GET", "HEAD"])
+async def stream_youtube_preview(url: str, request: Request):
+    """
+    Proxies a live progressive MP4 stream of a YouTube video to the browser with Range header support.
+    Enables native HTML5 <video> playback and live 60fps <canvas> rendering in Gaming Studio.
+    """
+    stream_url = await resolve_youtube_stream_url(url)
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    }
+    range_header = request.headers.get("range")
+    if range_header:
+        headers["Range"] = range_header
+
+    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    try:
+        upstream_req = client.build_request(request.method, stream_url, headers=headers)
+        upstream_resp = await client.send(upstream_req, stream=True)
+    except Exception as e:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Failed to connect to video stream: {str(e)}")
+
+    response_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": upstream_resp.headers.get("Content-Type", "video/mp4"),
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Range, Content-Type",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
+    }
+    if "Content-Range" in upstream_resp.headers:
+        response_headers["Content-Range"] = upstream_resp.headers["Content-Range"]
+    if "Content-Length" in upstream_resp.headers:
+        response_headers["Content-Length"] = upstream_resp.headers["Content-Length"]
+
+    if request.method == "HEAD":
+        await upstream_resp.aclose()
+        await client.aclose()
+        from fastapi.responses import Response
+        return Response(status_code=upstream_resp.status_code, headers=response_headers, media_type=response_headers["Content-Type"])
+
+    async def stream_generator():
+        try:
+            async for chunk in upstream_resp.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream_resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        stream_generator(),
+        status_code=upstream_resp.status_code,
+        headers=response_headers,
+        media_type=response_headers["Content-Type"],
+    )
+
+
 @router.get("/{video_id}")
 async def get_video(video_id: str, db: AsyncSession = Depends(get_db)):
     """Get a specific video by ID."""
@@ -1245,3 +1366,4 @@ async def get_video_frame(
                 tmp_path.unlink()
             except Exception:
                 pass
+
