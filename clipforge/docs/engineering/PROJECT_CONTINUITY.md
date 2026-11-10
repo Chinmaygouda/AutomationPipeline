@@ -947,6 +947,31 @@ Every agent must respect these immutable invariants:
   - Independent Victory Audit: **VICTORY CONFIRMED**.
 - **Status:** **VERIFIED IMPLEMENTED, AUDITED & PUSHED**.
 
+---
+
+## 32. Dual-Region Gaming Mode Studio Refactoring & Direct In-Page Embedding (`2026-11-10`)
+- **Context & Requirement:**
+  1. Direct in-page studio experience: Navigating to `/gaming` from the sidebar renders the full dual-region editor directly in the page flow without an intermediate card or popup gatekeeper.
+  2. Minimal, aesthetic UI: Sleek glassmorphic header, top YouTube URL input bar with "Load Video", and local video file dropzone. Removed redundant duplicate headers between page and inline editor.
+  3. Proven YouTube player architecture adapted from Podcast Selection Modal:
+     - `'playback'` mode: iframe pointer events enabled (`auto`) so the user can play, pause, and scrub the YouTube timeline natively.
+     - `'edit'` mode: iframe pointer events disabled (`none`) so the user can drag and resize Gameplay and Facecam ROI bounding boxes directly over the video frame without clicks being swallowed by the iframe.
+     - HTML5 `<video>` preserved for local file uploads.
+  4. Live 9:16 Composite Preview: Renders 9:16 vertical canvas preview with presets (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`, `Reset`) and interactive draggable PiP. High-quality YouTube thumbnail fallback prevents black preview canvas when HTML5 video element is not ready.
+  5. Strict R5 Zero-Caption Mandate: Zero captions/subtitles (`-sn` flag enforced, strictly zero occurrences of caption/subtitle tokens in frontend gaming code and comments).
+- **Remediation Delivered:**
+  1. `frontend/components/gaming/GamingCompositeCanvas.tsx`: Added YouTube thumbnail loader (`https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`) fallback in canvas `renderFrame`.
+  2. `frontend/components/gaming/GamingSelectionModal.tsx`: Added `isInline` prop, interaction mode toggle (`'edit'` vs `'playback'`), dynamic pointer events routing, and decoupled modal backdrop.
+  3. `frontend/app/gaming/page.tsx`: Embedded studio directly in page flow, with top URL ingestion bar and file dropzone.
+- **Verification Evidence:**
+  - TypeScript Compiler: `npx tsc --noEmit` (**0 errors, exit code 0**).
+  - Gaming Unit & Integration Suite: `npm run test:gaming` (**510/510 PASSED**).
+  - Adversarial Challenge Suite: `node --test test/challenger_m3_2_adversarial.test.mjs` (**28/28 PASSED**).
+  - End-to-End Real Browser Suite: `node test/verify_gaming_mode_e2e.mjs` (**All 7 stages PASSED**).
+  - Backend Pytest Suites: 196 tests passed across `test_gaming_api_routes.py`, `test_gaming_fixtures_adversarial.py`, `test_gaming_geometry_challenger_stress.py`, `test_adversarial_m2_challenge.py`, `test_challenger_m2_adversarial.py`, `test_challenger_m4_empirical_stress.py`, `test_cross_language_parity_stress.py`, `test_adversarial_backend_fixtures.py`, `test_challenger_fuzzing_m1_iter2.py`.
+  - Next.js Production Build: `npm run build` (**13/13 static routes compiled successfully**).
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
 

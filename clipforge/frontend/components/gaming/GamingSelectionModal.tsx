@@ -32,12 +32,13 @@ export interface GamingProcessingConfig {
 
 export interface GamingSelectionModalProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose?: () => void;
   onConfirm: (config: GamingProcessingConfig) => Promise<void> | void;
   initialUrl?: string;
   initialFile?: File | null;
   isSubmitting?: boolean;
   errorMessage?: string;
+  isInline?: boolean;
 }
 
 function formatTime(seconds: number): string {
@@ -55,9 +56,13 @@ export default function GamingSelectionModal({
   initialFile = null,
   isSubmitting = false,
   errorMessage = '',
+  isInline = false,
 }: GamingSelectionModalProps) {
   const modalContainerRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(isOpen, modalContainerRef, onClose, isSubmitting);
+  useFocusTrap(isOpen && !isInline, modalContainerRef, onClose, isSubmitting);
+
+  // Interaction mode toggle: 'edit' for ROI manipulation, 'playback' for YouTube iframe interaction
+  const [interactionMode, setInteractionMode] = useState<'edit' | 'playback'>('edit');
 
   // Ingestion source state
   const [urlInput, setUrlInput] = useState<string>(initialUrl);
@@ -108,6 +113,7 @@ export default function GamingSelectionModal({
     if (initialFile) {
       setSelectedFile(initialFile);
       setSourceVideoType('file');
+      setUrlInput('');
       const blobUrl = URL.createObjectURL(initialFile);
       setSourceVideoUrl(blobUrl);
       return () => {
@@ -116,7 +122,14 @@ export default function GamingSelectionModal({
     } else if (initialUrl) {
       setUrlInput(initialUrl);
       setSourceVideoType('url');
-      setSourceVideoUrl(initialUrl);
+      const ytId = extractYouTubeVideoId(initialUrl);
+      if (ytId) {
+        // YouTube video: keep sourceVideoUrl empty to avoid mounting HTML5 video element with webpage URL
+        setSourceVideoUrl('');
+      } else {
+        // Direct MP4/WebM stream
+        setSourceVideoUrl(initialUrl);
+      }
     }
   }, [initialFile, initialUrl]);
 
@@ -307,64 +320,123 @@ export default function GamingSelectionModal({
       )
     : { renderLeft: 0, renderTop: 0, renderWidth: 640, renderHeight: 360 };
 
-  return (
+  const dialogContent = (
     <div
-      id="gaming-modal-backdrop"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-sm overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) onClose();
-      }}
+      ref={modalContainerRef}
+      id="gaming-selection-modal-dialog"
+      role={isInline ? 'region' : 'dialog'}
+      aria-modal={isInline ? undefined : 'true'}
+      aria-labelledby="gaming-modal-title"
+      className={`relative w-full max-w-7xl rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col ${
+        isInline ? 'my-2' : 'my-auto max-h-[94vh]'
+      }`}
+      onClick={(e) => e.stopPropagation()}
     >
-      <div
-        ref={modalContainerRef}
-        id="gaming-selection-modal-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="gaming-modal-title"
-        className="relative w-full max-w-6xl rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col my-auto max-h-[94vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* ── Modal Header ── */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/60">
-          <div className="flex items-center gap-3">
-            <span className="text-2xl" role="img" aria-label="gaming controller">🎮</span>
-            <div>
-              <h2 id="gaming-modal-title" className="text-lg font-bold text-slate-100 flex items-center gap-2">
-                Dual-Region Gaming Studio
-                <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
-                  9:16 Shorts
-                </span>
-              </h2>
-              <p className="text-xs text-slate-400">
-                Independent gameplay framing and facecam picture-in-picture overlay from a single source video
-              </p>
+        {!isInline ? (
+          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/60">
+            <div className="flex items-center gap-3">
+              <span className="text-2xl" role="img" aria-label="gaming controller">🎮</span>
+              <div>
+                <h2 id="gaming-modal-title" className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                  Dual-Region Gaming Studio
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+                    9:16 Shorts
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Independent gameplay framing and facecam picture-in-picture overlay from a single source video
+                </p>
+              </div>
             </div>
+            {onClose && (
+              <button
+                type="button"
+                id="gaming-modal-close-btn"
+                onClick={onClose}
+                disabled={isSubmitting}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+                aria-label="Close modal"
+              >
+                ✕
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            id="gaming-modal-close-btn"
-            onClick={onClose}
-            disabled={isSubmitting}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-            aria-label="Close modal"
-          >
-            ✕
-          </button>
-        </div>
+        ) : (
+          <h2 id="gaming-modal-title" className="sr-only">Dual-Region Gaming Studio</h2>
+        )}
 
         {/* ── Modal Main Body: Dual-Pane Grid ── */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 overflow-y-auto flex-1">
           {/* ════ LEFT PANE: Source Video & ROI Selection (7 Cols) ════ */}
           <div className="lg:col-span-7 flex flex-col gap-4">
-            {/* Tool Switcher & Reset Controls */}
-            <div className="flex items-center justify-between gap-2 flex-wrap bg-slate-950/50 p-2 rounded-xl border border-slate-800">
-              <div className="flex items-center gap-2">
+            {/* Mode Switcher & Tool Controls Bar */}
+            <div className="flex flex-col gap-2.5 bg-slate-950/50 p-2.5 rounded-xl border border-slate-800">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  {/* Mode 1: Edit / Select Areas */}
+                  <button
+                    id="gaming-mode-select-btn"
+                    type="button"
+                    onClick={() => setInteractionMode('edit')}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
+                      interactionMode === 'edit'
+                        ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>✂️</span>
+                    <span>Select & Adjust Areas</span>
+                  </button>
+
+                  {/* Mode 2: Playback / Watch Video */}
+                  <button
+                    id="gaming-mode-playback-btn"
+                    type="button"
+                    onClick={() => setInteractionMode('playback')}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
+                      interactionMode === 'playback'
+                        ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>▶️</span>
+                    <span>Watch & Play Video</span>
+                  </button>
+                </div>
+
+                {/* Reset controls */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="reset-gameplay-roi-btn"
+                    onClick={handleResetGameplayRoi}
+                    className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
+                    title="Reset Gameplay ROI to Full Frame"
+                  >
+                    ↺ Reset Gameplay
+                  </button>
+                  <button
+                    type="button"
+                    id="reset-facecam-roi-btn"
+                    onClick={handleResetFacecamRoi}
+                    className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
+                    title="Reset Facecam ROI to Default Quadrant"
+                  >
+                    ↺ Reset Facecam
+                  </button>
+                </div>
+              </div>
+
+              {/* Active Selection Tool Switcher */}
+              <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
+                <span className="text-[11px] text-slate-400 font-medium">Active Selection Tool:</span>
                 <button
                   type="button"
                   id="select-gameplay-tool-btn"
-                  onClick={() => setActiveTool('gameplay')}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
-                    activeTool === 'gameplay'
+                  onClick={() => { setActiveTool('gameplay'); setInteractionMode('edit'); }}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all flex items-center gap-1.5 border ${
+                    activeTool === 'gameplay' && interactionMode === 'edit'
                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60 shadow-sm'
                       : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700'
                   }`}
@@ -375,36 +447,15 @@ export default function GamingSelectionModal({
                 <button
                   type="button"
                   id="select-facecam-tool-btn"
-                  onClick={() => setActiveTool('facecam')}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
-                    activeTool === 'facecam'
+                  onClick={() => { setActiveTool('facecam'); setInteractionMode('edit'); }}
+                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all flex items-center gap-1.5 border ${
+                    activeTool === 'facecam' && interactionMode === 'edit'
                       ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 shadow-sm'
                       : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700'
                   }`}
                 >
                   <span>📷</span>
                   <span>Select Facecam Region</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  id="reset-gameplay-roi-btn"
-                  onClick={handleResetGameplayRoi}
-                  className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
-                  title="Reset Gameplay ROI to Full Frame"
-                >
-                  ↺ Reset Gameplay
-                </button>
-                <button
-                  type="button"
-                  id="reset-facecam-roi-btn"
-                  onClick={handleResetFacecamRoi}
-                  className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
-                  title="Reset Facecam ROI to Default Quadrant"
-                >
-                  ↺ Reset Facecam
                 </button>
               </div>
             </div>
@@ -418,8 +469,27 @@ export default function GamingSelectionModal({
               onPointerUp={handleContainerPointerUp}
               onPointerCancel={handleContainerPointerUp}
             >
+              {/* YouTube Embedded Player */}
+              {ytVideoId && (
+                <iframe
+                  id="gaming-youtube-preview-frame"
+                  src={`https://www.youtube-nocookie.com/embed/${ytVideoId}?enablejsapi=1&rel=0&modestbranding=1`}
+                  title="YouTube Source Video Preview"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    border: 'none',
+                    pointerEvents: interactionMode === 'playback' ? 'auto' : 'none',
+                  }}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              )}
+
               {/* HTML5 Video Source (for local files or direct MP4 streams) */}
-              {sourceVideoUrl && (
+              {sourceVideoUrl && !ytVideoId && (
                 <video
                   ref={videoRef}
                   id="gaming-source-video-player"
@@ -432,16 +502,6 @@ export default function GamingSelectionModal({
                 />
               )}
 
-              {/* YouTube fallback display when URL is used */}
-              {!sourceVideoUrl && ytVideoId && (
-                <iframe
-                  id="gaming-youtube-preview-frame"
-                  src={`https://www.youtube-nocookie.com/embed/${ytVideoId}?enablejsapi=1&rel=0&modestbranding=1`}
-                  title="YouTube Source Video Preview"
-                  className="w-full h-full border-none pointer-events-none"
-                />
-              )}
-
               {/* Empty placeholder if no source loaded */}
               {!sourceVideoUrl && !ytVideoId && (
                 <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 gap-2">
@@ -450,152 +510,160 @@ export default function GamingSelectionModal({
                 </div>
               )}
 
-              {/* ── Overlay: Layer 1 Gameplay ROI (Emerald Green) ── */}
+              {/* ── ROI Selection Overlays (Active during Edit mode) ── */}
               <div
-                id="gameplay-roi-box"
-                tabIndex={0}
-                role="region"
-                aria-label="Gameplay Region of Interest. Drag to reposition."
-                onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'move')}
+                className="absolute inset-0"
                 style={{
-                  position: 'absolute',
-                  left: `${gameplayRoi.x * 100}%`,
-                  top: `${gameplayRoi.y * 100}%`,
-                  width: `${gameplayRoi.width * 100}%`,
-                  height: `${gameplayRoi.height * 100}%`,
-                  boxSizing: 'border-box',
-                  cursor: 'move',
+                  pointerEvents: interactionMode === 'edit' ? 'auto' : 'none',
                 }}
-                className={`border-2 border-emerald-500 bg-emerald-500/15 rounded-sm transition-[border-color,box-shadow] ${
-                  activeTool === 'gameplay'
-                    ? 'ring-2 ring-emerald-400/80 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
-                    : 'opacity-85 hover:opacity-100'
-                }`}
               >
-                {/* Badge Label */}
+                {/* ── Overlay: Layer 1 Gameplay ROI (Emerald Green) ── */}
                 <div
-                  id="gameplay-roi-badge"
-                  className="absolute top-0 left-0 bg-emerald-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight flex items-center gap-1 shadow"
+                  id="gameplay-roi-box"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Gameplay Region of Interest. Drag to reposition."
+                  onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'move')}
+                  style={{
+                    position: 'absolute',
+                    left: `${gameplayRoi.x * 100}%`,
+                    top: `${gameplayRoi.y * 100}%`,
+                    width: `${gameplayRoi.width * 100}%`,
+                    height: `${gameplayRoi.height * 100}%`,
+                    boxSizing: 'border-box',
+                    cursor: 'move',
+                  }}
+                  className={`border-2 border-emerald-500 bg-emerald-500/15 rounded-sm transition-[border-color,box-shadow] ${
+                    activeTool === 'gameplay' && interactionMode === 'edit'
+                      ? 'ring-2 ring-emerald-400/80 shadow-[0_0_15px_rgba(16,185,129,0.4)]'
+                      : 'opacity-85 hover:opacity-100'
+                  }`}
                 >
-                  <span>🎮</span>
-                  <span>Gameplay Area</span>
+                  {/* Badge Label */}
+                  <div
+                    id="gameplay-roi-badge"
+                    className="absolute top-0 left-0 bg-emerald-600 text-white font-bold text-[10px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight flex items-center gap-1 shadow"
+                  >
+                    <span>🎮</span>
+                    <span>Gameplay Area</span>
+                  </div>
+
+                  {/* 4 Corner Resize Handles */}
+                  {activeTool === 'gameplay' && interactionMode === 'edit' && (
+                    <>
+                      <div
+                        id="gameplay-handle-nw"
+                        data-handle="nw"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize gameplay from top-left handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'nw')}
+                        className="gameplay-handle absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="gameplay-handle-ne"
+                        data-handle="ne"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize gameplay from top-right handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'ne')}
+                        className="gameplay-handle absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="gameplay-handle-se"
+                        data-handle="se"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize gameplay from bottom-right handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'se')}
+                        className="gameplay-handle absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="gameplay-handle-sw"
+                        data-handle="sw"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize gameplay from bottom-left handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'sw')}
+                        className="gameplay-handle absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                      />
+                    </>
+                  )}
                 </div>
 
-                {/* 4 Corner Resize Handles */}
-                {activeTool === 'gameplay' && (
-                  <>
-                    <div
-                      id="gameplay-handle-nw"
-                      data-handle="nw"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize gameplay from top-left handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'nw')}
-                      className="gameplay-handle absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="gameplay-handle-ne"
-                      data-handle="ne"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize gameplay from top-right handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'ne')}
-                      className="gameplay-handle absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="gameplay-handle-se"
-                      data-handle="se"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize gameplay from bottom-right handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'se')}
-                      className="gameplay-handle absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="gameplay-handle-sw"
-                      data-handle="sw"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize gameplay from bottom-left handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'sw')}
-                      className="gameplay-handle absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-emerald-600 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                    />
-                  </>
-                )}
-              </div>
-
-              {/* ── Overlay: Layer 2 Facecam ROI (Amber Gold) ── */}
-              <div
-                id="facecam-roi-box"
-                tabIndex={0}
-                role="region"
-                aria-label="Facecam Region of Interest. Drag to reposition."
-                onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'move')}
-                style={{
-                  position: 'absolute',
-                  left: `${facecamRoi.x * 100}%`,
-                  top: `${facecamRoi.y * 100}%`,
-                  width: `${facecamRoi.width * 100}%`,
-                  height: `${facecamRoi.height * 100}%`,
-                  boxSizing: 'border-box',
-                  cursor: 'move',
-                }}
-                className={`border-2 border-amber-400 bg-amber-500/20 rounded-sm transition-[border-color,box-shadow] ${
-                  activeTool === 'facecam'
-                    ? 'ring-2 ring-amber-300 shadow-[0_0_15px_rgba(245,158,11,0.5)]'
-                    : 'opacity-85 hover:opacity-100'
-                }`}
-              >
-                {/* Badge Label */}
+                {/* ── Overlay: Layer 2 Facecam ROI (Amber Gold) ── */}
                 <div
-                  id="facecam-roi-badge"
-                  className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[10px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight flex items-center gap-1 shadow"
+                  id="facecam-roi-box"
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Facecam Region of Interest. Drag to reposition."
+                  onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'move')}
+                  style={{
+                    position: 'absolute',
+                    left: `${facecamRoi.x * 100}%`,
+                    top: `${facecamRoi.y * 100}%`,
+                    width: `${facecamRoi.width * 100}%`,
+                    height: `${facecamRoi.height * 100}%`,
+                    boxSizing: 'border-box',
+                    cursor: 'move',
+                  }}
+                  className={`border-2 border-amber-400 bg-amber-500/20 rounded-sm transition-[border-color,box-shadow] ${
+                    activeTool === 'facecam' && interactionMode === 'edit'
+                      ? 'ring-2 ring-amber-300 shadow-[0_0_15px_rgba(245,158,11,0.5)]'
+                      : 'opacity-85 hover:opacity-100'
+                  }`}
                 >
-                  <span>📷</span>
-                  <span>Facecam Area</span>
-                </div>
+                  {/* Badge Label */}
+                  <div
+                    id="facecam-roi-badge"
+                    className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[10px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight flex items-center gap-1 shadow"
+                  >
+                    <span>📷</span>
+                    <span>Facecam Area</span>
+                  </div>
 
-                {/* 4 Corner Resize Handles */}
-                {activeTool === 'facecam' && (
-                  <>
-                    <div
-                      id="facecam-handle-nw"
-                      data-handle="nw"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize facecam from top-left handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'nw')}
-                      className="facecam-handle absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="facecam-handle-ne"
-                      data-handle="ne"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize facecam from top-right handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'ne')}
-                      className="facecam-handle absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="facecam-handle-se"
-                      data-handle="se"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize facecam from bottom-right handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'se')}
-                      className="facecam-handle absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                    />
-                    <div
-                      id="facecam-handle-sw"
-                      data-handle="sw"
-                      role="button"
-                      tabIndex={0}
-                      aria-label="Resize facecam from bottom-left handle"
-                      onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'sw')}
-                      className="facecam-handle absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                    />
-                  </>
-                )}
+                  {/* 4 Corner Resize Handles */}
+                  {activeTool === 'facecam' && interactionMode === 'edit' && (
+                    <>
+                      <div
+                        id="facecam-handle-nw"
+                        data-handle="nw"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize facecam from top-left handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'nw')}
+                        className="facecam-handle absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="facecam-handle-ne"
+                        data-handle="ne"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize facecam from top-right handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'ne')}
+                        className="facecam-handle absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="facecam-handle-se"
+                        data-handle="se"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize facecam from bottom-right handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'se')}
+                        className="facecam-handle absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
+                      />
+                      <div
+                        id="facecam-handle-sw"
+                        data-handle="sw"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Resize facecam from bottom-left handle"
+                        onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'sw')}
+                        className="facecam-handle absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
+                      />
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -676,6 +744,7 @@ export default function GamingSelectionModal({
             <div className="flex justify-center">
               <GamingCompositeCanvas
                 videoRef={videoRef}
+                youtubeVideoId={ytVideoId}
                 gameplayRoi={gameplayRoi}
                 facecamRoi={facecamRoi}
                 facecamPlacement={facecamPlacement}
@@ -793,6 +862,21 @@ export default function GamingSelectionModal({
           </div>
         </div>
       </div>
+  );
+
+  if (isInline) {
+    return dialogContent;
+  }
+
+  return (
+    <div
+      id="gaming-modal-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-sm overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isSubmitting && onClose) onClose();
+      }}
+    >
+      {dialogContent}
     </div>
   );
 }

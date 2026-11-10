@@ -45,6 +45,8 @@ export interface GamingCompositeCanvasProps {
   canvasWidth?: number;
   /** Canvas height in virtual pixels (default 1920) */
   canvasHeight?: number;
+  /** Optional YouTube video ID to render frame preview on canvas */
+  youtubeVideoId?: string | null;
   /** Source video natural width */
   videoWidth?: number;
   /** Source video natural height */
@@ -75,6 +77,7 @@ export default function GamingCompositeCanvas({
   onResetFacecam,
   canvasWidth = DEFAULT_CANVAS_WIDTH,
   canvasHeight = DEFAULT_CANVAS_HEIGHT,
+  youtubeVideoId = null,
   videoWidth,
   videoHeight,
   isPlaying = false,
@@ -85,6 +88,34 @@ export default function GamingCompositeCanvas({
 }: GamingCompositeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Optional frame preview image for YouTube videos
+  const ytImageRef = useRef<HTMLImageElement | null>(null);
+  const [ytImageLoaded, setYtImageLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!youtubeVideoId) {
+      ytImageRef.current = null;
+      setYtImageLoaded(false);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      ytImageRef.current = img;
+      setYtImageLoaded(true);
+    };
+    img.onerror = () => {
+      const fallbackImg = new Image();
+      fallbackImg.crossOrigin = 'anonymous';
+      fallbackImg.onload = () => {
+        ytImageRef.current = fallbackImg;
+        setYtImageLoaded(true);
+      };
+      fallbackImg.src = `https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`;
+    };
+    img.src = `https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`;
+  }, [youtubeVideoId]);
 
   // Dragging state for Facecam PiP overlay
   const [dragState, setDragState] = useState<{
@@ -118,7 +149,13 @@ export default function GamingCompositeCanvas({
       activeVideo.videoWidth > 0 &&
       activeVideo.videoHeight > 0;
 
-    if (!isVideoReady) {
+    const sourceDrawable: CanvasImageSource | null = isVideoReady
+      ? activeVideo
+      : ytImageRef.current && ytImageLoaded
+      ? ytImageRef.current
+      : null;
+
+    if (!sourceDrawable) {
       // High-contrast neutral background placeholder when video is not ready
       ctx.fillStyle = '#090d16';
       ctx.fillRect(0, 0, canvasWidth, canvasHeight);
@@ -138,8 +175,12 @@ export default function GamingCompositeCanvas({
       return;
     }
 
-    const srcW = activeVideo.videoWidth || videoWidth || 1920;
-    const srcH = activeVideo.videoHeight || videoHeight || 1080;
+    const srcW = isVideoReady
+      ? (activeVideo!.videoWidth || videoWidth || 1920)
+      : (ytImageRef.current?.naturalWidth || 1920);
+    const srcH = isVideoReady
+      ? (activeVideo!.videoHeight || videoHeight || 1080)
+      : (ytImageRef.current?.naturalHeight || 1080);
 
     // 1. Calculate Crops & Overlay Dest
     const gCrop = toEvenPixels(gameplayRoi, srcW, srcH);
@@ -155,7 +196,7 @@ export default function GamingCompositeCanvas({
     // 3. Layer 1: Gameplay Scale-to-Fill Framing
     // Draw gameplay crop filling 1080x1920 canvas
     ctx.drawImage(
-      activeVideo,
+      sourceDrawable,
       gCrop.x,
       gCrop.y,
       gCrop.w,
@@ -172,7 +213,7 @@ export default function GamingCompositeCanvas({
     ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
     ctx.clip();
     ctx.drawImage(
-      activeVideo,
+      sourceDrawable,
       fCrop.x,
       fCrop.y,
       fCrop.w,
@@ -183,7 +224,11 @@ export default function GamingCompositeCanvas({
       fDest.h
     );
     ctx.restore();
-  }, [videoRef, videoElement, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight]);
+  }, [videoRef, videoElement, ytImageLoaded, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight]);
+
+  useEffect(() => {
+    renderFrame();
+  }, [ytImageLoaded, renderFrame]);
 
   // ── 60fps Playback & Scrubbing Sync Loop ──
   useEffect(() => {
