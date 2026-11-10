@@ -359,16 +359,16 @@ export default function GamingCompositeCanvas({
   ];
 
   return (
-    <div className={`flex flex-col gap-3.5 w-full ${className}`} id="gaming-composite-canvas-container">
+    <div className={`flex flex-col gap-4 w-full ${className}`} id="gaming-composite-canvas-container">
       {/* ── Preset Controls Bar ── */}
       {showPresets && (
         <div
-          className="flex items-center justify-between gap-2 p-1.5 rounded-xl bg-slate-900/80 border border-slate-800/80 shadow-sm"
+          className="flex items-center justify-between gap-2 p-2 rounded-2xl bg-slate-900/90 border border-slate-800/80 shadow-md"
           id="facecam-placement-presets"
         >
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-medium text-slate-400 px-1">Facecam:</span>
-            <div className="inline-flex p-0.5 rounded-lg bg-slate-950/80 border border-slate-800/60 gap-1">
+          <div className="flex items-center gap-2 overflow-x-auto">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 px-1 whitespace-nowrap">Facecam:</span>
+            <div className="inline-flex p-0.5 rounded-xl bg-slate-950/90 border border-slate-800/80 gap-1 shadow-inner">
               {PRESET_BUTTONS.map(({ key, label, icon }) => {
                 const isActive = facecamPlacement === key;
                 return (
@@ -379,13 +379,13 @@ export default function GamingCompositeCanvas({
                     onClick={() => handleSelectPreset(key)}
                     disabled={disabled}
                     aria-pressed={isActive}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 border ${
+                    className={`h-8 px-2.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1 border whitespace-nowrap ${
                       isActive
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
-                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                        ? 'bg-amber-500/25 text-amber-300 border-amber-500/60 shadow-md shadow-amber-950/40 ring-1 ring-amber-400/40'
+                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                     }`}
                   >
-                    <span className="text-[10px] opacity-80">{icon}</span>
+                    <span className="text-[10px]">{icon}</span>
                     <span>{label}</span>
                   </button>
                 );
@@ -399,10 +399,11 @@ export default function GamingCompositeCanvas({
               id="facecam-reset-btn"
               onClick={handleReset}
               disabled={disabled}
-              className="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-transparent hover:border-slate-700/80 transition-all mr-0.5"
+              className="h-8 px-2.5 text-xs font-semibold rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-800/90 border border-slate-800/80 transition-all flex items-center gap-1 whitespace-nowrap"
               title="Reset Facecam Placement to Default"
             >
-              ↺ Reset
+              <span>↺</span>
+              <span>Reset</span>
             </button>
           )}
         </div>
