@@ -100,42 +100,47 @@ export default function GamingStudioPage() {
   };
 
   return (
-    <div className="min-h-screen py-4 px-3 sm:px-6 max-w-7xl mx-auto flex flex-col gap-4">
+    <div className="min-h-screen py-5 px-4 sm:px-6 max-w-7xl mx-auto flex flex-col gap-5">
       {/* ── Top Header & Minimal Ingestion Bar ── */}
       <div className="animate-fade-up">
-        <div className="glass p-4 sm:p-5 rounded-2xl border border-slate-800 shadow-xl flex flex-col gap-4">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="flex items-center gap-3">
-              <span className="text-3xl" role="img" aria-label="gaming controller">🎮</span>
+        <div className="glass p-5 sm:p-6 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-900/40 backdrop-blur-md flex flex-col gap-4">
+          <div className="flex items-center justify-between flex-wrap gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500/20 via-purple-500/20 to-pink-500/20 border border-indigo-500/30 flex items-center justify-center text-xl shadow-inner">
+                🎮
+              </div>
               <div>
-                <h1 className="text-xl font-extrabold text-slate-100 flex items-center gap-2">
+                <h1 className="text-xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
                   Dual-Region Gaming Studio
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">
+                  <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-semibold tracking-wide">
                     9:16 Shorts
                   </span>
                 </h1>
-                <p className="text-xs text-slate-400">
-                  Transform wide gameplay footage into viral 9:16 vertical shorts with independent gameplay framing and facecam picture-in-picture overlay.
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Frame high-energy gameplay and facecam overlays into vertical shorts.
                 </p>
               </div>
             </div>
 
             {/* Clean gameplay focus badge */}
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-semibold">
-              <span>✓</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-950/70 border border-slate-800 text-slate-300 text-xs font-medium">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>Clean Gameplay Focus · Verified Codec Parity</span>
             </div>
           </div>
 
           {/* Ingestion Mode Bar */}
-          <div className="flex items-center gap-3 flex-wrap pt-2 border-t border-slate-800/80">
-            <div className="flex items-center gap-1.5 bg-slate-950/60 p-1 rounded-lg border border-slate-800">
+          <div className="flex items-center gap-3 flex-wrap pt-3 border-t border-slate-800/60">
+            {/* Minimalist Segmented Tabs */}
+            <div className="inline-flex p-1 rounded-xl bg-slate-950/80 border border-slate-800 shadow-inner gap-1">
               <button
                 id="gaming-tab-url-btn"
                 type="button"
                 onClick={() => { setIngestMode('url'); setError(''); }}
-                className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
-                  ingestMode === 'url' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  ingestMode === 'url'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                 }`}
               >
                 YouTube URL
@@ -144,8 +149,10 @@ export default function GamingStudioPage() {
                 id="gaming-tab-upload-btn"
                 type="button"
                 onClick={() => { setIngestMode('upload'); setError(''); }}
-                className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
-                  ingestMode === 'upload' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  ingestMode === 'upload'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                 }`}
               >
                 Upload Local Video
@@ -154,19 +161,24 @@ export default function GamingStudioPage() {
 
             {ingestMode === 'url' ? (
               <div className="flex-1 min-w-[280px] flex items-center gap-2">
-                <input
-                  id="gaming-youtube-url-input"
-                  className="input-field flex-1 py-1.5 px-3 text-xs bg-slate-950/80 border border-slate-700/80 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
-                  placeholder="Paste YouTube video link (e.g., https://www.youtube.com/watch?v=...)"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleLaunchUrl(); }}
-                />
+                <div className="relative flex-1">
+                  <input
+                    id="gaming-youtube-url-input"
+                    className="w-full h-10 py-2 pl-3.5 pr-10 text-xs bg-slate-950/90 border border-slate-800 rounded-xl text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500/80 focus:ring-1 focus:ring-indigo-500/40 transition-all shadow-inner"
+                    placeholder="Paste YouTube video link (e.g., https://www.youtube.com/watch?v=...)"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleLaunchUrl(); }}
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500 font-mono pointer-events-none">
+                    ↵
+                  </span>
+                </div>
                 <button
                   id="open-gaming-studio-url-btn"
                   type="button"
                   onClick={handleLaunchUrl}
-                  className="btn-primary py-1.5 px-4 text-xs font-bold rounded-lg whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white shadow"
+                  className="h-10 px-4 text-xs font-semibold rounded-xl whitespace-nowrap bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-900/30 transition-all active:scale-[0.98]"
                 >
                   Load Video
                 </button>
@@ -178,14 +190,19 @@ export default function GamingStudioPage() {
                 onDragLeave={() => setDragOver(false)}
                 onDrop={handleFileDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className={`flex-1 min-w-[280px] py-1.5 px-3 text-xs rounded-lg border border-dashed cursor-pointer flex items-center justify-between transition-colors ${
-                  dragOver ? 'border-indigo-500 bg-indigo-500/10' : 'border-slate-700 bg-slate-950/60 hover:bg-slate-900'
+                className={`flex-1 min-w-[280px] h-10 px-4 text-xs rounded-xl border border-dashed cursor-pointer flex items-center justify-between transition-all ${
+                  dragOver
+                    ? 'border-indigo-500 bg-indigo-500/10'
+                    : 'border-slate-800 bg-slate-950/80 hover:bg-slate-900 hover:border-slate-700'
                 }`}
               >
-                <span className="text-slate-300 font-medium">
-                  {selectedFile ? `Selected: ${selectedFile.name}` : 'Click or drop MP4/MOV video here'}
-                </span>
-                <span className="text-[11px] text-slate-500">Max 2GB</span>
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span className="text-slate-400">📁</span>
+                  <span className="font-medium">
+                    {selectedFile ? `Selected: ${selectedFile.name}` : 'Click or drop video file here'}
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-500 font-medium">MP4 / MOV (Max 2GB)</span>
                 <input
                   ref={fileInputRef}
                   id="gaming-file-input"
@@ -199,8 +216,9 @@ export default function GamingStudioPage() {
           </div>
 
           {error && (
-            <div id="gaming-error-banner" className="py-2 px-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium">
-              ⚠️ {error}
+            <div id="gaming-error-banner" className="py-2 px-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs font-medium flex items-center gap-2">
+              <span>⚠️</span>
+              <span>{error}</span>
             </div>
           )}
         </div>

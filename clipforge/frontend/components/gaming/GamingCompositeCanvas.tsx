@@ -359,33 +359,38 @@ export default function GamingCompositeCanvas({
   ];
 
   return (
-    <div className={`flex flex-col gap-3 ${className}`} id="gaming-composite-canvas-container">
+    <div className={`flex flex-col gap-3.5 w-full ${className}`} id="gaming-composite-canvas-container">
       {/* ── Preset Controls Bar ── */}
       {showPresets && (
-        <div className="flex items-center justify-between gap-2 flex-wrap" id="facecam-placement-presets">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs font-semibold text-slate-300 mr-1">Facecam:</span>
-            {PRESET_BUTTONS.map(({ key, label, icon }) => {
-              const isActive = facecamPlacement === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  id={`preset-btn-${key}`}
-                  onClick={() => handleSelectPreset(key)}
-                  disabled={disabled}
-                  aria-pressed={isActive}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors flex items-center gap-1 border ${
-                    isActive
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
-                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
-                  }`}
-                >
-                  <span>{icon}</span>
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+        <div
+          className="flex items-center justify-between gap-2 p-1.5 rounded-xl bg-slate-900/80 border border-slate-800/80 shadow-sm"
+          id="facecam-placement-presets"
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-medium text-slate-400 px-1">Facecam:</span>
+            <div className="inline-flex p-0.5 rounded-lg bg-slate-950/80 border border-slate-800/60 gap-1">
+              {PRESET_BUTTONS.map(({ key, label, icon }) => {
+                const isActive = facecamPlacement === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    id={`preset-btn-${key}`}
+                    onClick={() => handleSelectPreset(key)}
+                    disabled={disabled}
+                    aria-pressed={isActive}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 border ${
+                      isActive
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
+                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <span className="text-[10px] opacity-80">{icon}</span>
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {showReset && (
@@ -394,7 +399,7 @@ export default function GamingCompositeCanvas({
               id="facecam-reset-btn"
               onClick={handleReset}
               disabled={disabled}
-              className="px-2 py-1 text-xs font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 border border-slate-700 transition-colors"
+              className="px-2.5 py-1 text-xs font-semibold rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-transparent hover:border-slate-700/80 transition-all mr-0.5"
               title="Reset Facecam Placement to Default"
             >
               ↺ Reset
@@ -404,11 +409,11 @@ export default function GamingCompositeCanvas({
       )}
 
       {/* ── 9:16 Canvas Monitor Viewport ── */}
-      <div className="flex justify-center w-full">
+      <div className="flex justify-center w-full py-1">
         <div
           ref={containerRef}
           id="composite-canvas-9-16-viewport"
-          className="relative rounded-lg overflow-hidden border border-slate-700/80 bg-black shadow-2xl select-none"
+          className="relative rounded-2xl overflow-hidden border border-slate-800/90 bg-slate-950 shadow-2xl shadow-black/90 ring-1 ring-white/10 select-none"
           style={{
             width: '270px',
             height: '480px',
@@ -443,10 +448,10 @@ export default function GamingCompositeCanvas({
               cursor: disabled ? 'default' : 'move',
               boxSizing: 'border-box',
             }}
-            className="border-2 border-amber-400/90 rounded-sm shadow-lg group hover:border-amber-300 transition-[border-color]"
+            className="border-2 border-amber-400/90 rounded-sm shadow-xl group hover:border-amber-300 transition-[border-color]"
           >
             {/* PiP Badge Label */}
-            <div className="absolute top-0 left-0 bg-amber-500/90 text-slate-950 font-bold text-[9px] px-1 py-0.5 rounded-br pointer-events-none tracking-tight">
+            <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight uppercase shadow-sm">
               Facecam PiP
             </div>
 
@@ -500,9 +505,9 @@ export default function GamingCompositeCanvas({
       </div>
 
       {/* Telemetry info bar */}
-      <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 font-mono">
+      <div className="flex items-center justify-between text-[11px] text-slate-400 px-3 py-1.5 font-mono bg-slate-900/60 rounded-xl border border-slate-800/60">
         <span>Output: 1080×1920 (9:16)</span>
-        <span className="text-amber-400/90 font-sans font-medium">
+        <span className="text-amber-400 font-sans font-medium">
           Placement: {facecamPlacement === 'custom' ? 'Custom' : facecamPlacement}
         </span>
       </div>

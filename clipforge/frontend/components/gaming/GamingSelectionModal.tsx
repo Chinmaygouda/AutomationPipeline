@@ -327,20 +327,20 @@ export default function GamingSelectionModal({
       role={isInline ? 'region' : 'dialog'}
       aria-modal={isInline ? undefined : 'true'}
       aria-labelledby="gaming-modal-title"
-      className={`relative w-full max-w-7xl rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col ${
+      className={`relative w-full max-w-7xl rounded-2xl bg-slate-950/90 backdrop-blur-xl border border-slate-800/80 shadow-2xl overflow-hidden flex flex-col ${
         isInline ? 'my-2' : 'my-auto max-h-[94vh]'
       }`}
       onClick={(e) => e.stopPropagation()}
     >
         {/* ── Modal Header ── */}
         {!isInline ? (
-          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/60">
+          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800/80 bg-slate-950/80">
             <div className="flex items-center gap-3">
               <span className="text-2xl" role="img" aria-label="gaming controller">🎮</span>
               <div>
-                <h2 id="gaming-modal-title" className="text-lg font-bold text-slate-100 flex items-center gap-2">
+                <h2 id="gaming-modal-title" className="text-base font-bold text-slate-100 flex items-center gap-2">
                   Dual-Region Gaming Studio
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
                     9:16 Shorts
                   </span>
                 </h2>
@@ -369,93 +369,101 @@ export default function GamingSelectionModal({
         {/* ── Modal Main Body: Dual-Pane Grid ── */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 overflow-y-auto flex-1">
           {/* ════ LEFT PANE: Source Video & ROI Selection (7 Cols) ════ */}
-          <div className="lg:col-span-7 flex flex-col gap-4">
-            {/* Mode Switcher & Tool Controls Bar */}
-            <div className="flex flex-col gap-2.5 bg-slate-950/50 p-2.5 rounded-xl border border-slate-800">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  {/* Mode 1: Edit / Select Areas */}
+          <div className="lg:col-span-7 flex flex-col gap-3.5 bg-slate-900/30 p-4 sm:p-5 rounded-2xl border border-slate-800/60 shadow-sm">
+            {/* Minimalist Top Control Bar */}
+            <div className="flex items-center justify-between gap-2 p-1.5 rounded-xl bg-slate-950/80 border border-slate-800/80 shadow-sm flex-wrap">
+              {/* Left Group: Mode Switcher & Tool Selectors */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {/* Mode Segmented Control */}
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-900/90 border border-slate-800/60 gap-0.5">
                   <button
                     id="gaming-mode-select-btn"
                     type="button"
                     onClick={() => setInteractionMode('edit')}
-                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
                       interactionMode === 'edit'
-                        ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
-                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                     }`}
                   >
                     <span>✂️</span>
-                    <span>Select & Adjust Areas</span>
+                    <span>Edit Areas</span>
+                    <span className="sr-only">Select & Adjust Areas</span>
                   </button>
 
-                  {/* Mode 2: Playback / Watch Video */}
                   <button
                     id="gaming-mode-playback-btn"
                     type="button"
                     onClick={() => setInteractionMode('playback')}
-                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 border ${
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
                       interactionMode === 'playback'
-                        ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:bg-slate-700 hover:text-slate-200'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
                     }`}
                   >
                     <span>▶️</span>
-                    <span>Watch & Play Video</span>
+                    <span>Preview</span>
+                    <span className="sr-only">Watch & Play Video</span>
                   </button>
                 </div>
 
-                {/* Reset controls */}
-                <div className="flex items-center gap-1.5">
+                <div className="w-px h-4 bg-slate-800 hidden sm:block" />
+
+                {/* Region Selector Pills */}
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-900/90 border border-slate-800/60 gap-0.5">
                   <button
                     type="button"
-                    id="reset-gameplay-roi-btn"
-                    onClick={handleResetGameplayRoi}
-                    className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
-                    title="Reset Gameplay ROI to Full Frame"
+                    id="select-gameplay-tool-btn"
+                    onClick={() => { setActiveTool('gameplay'); setInteractionMode('edit'); }}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 border ${
+                      activeTool === 'gameplay' && interactionMode === 'edit'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-sm'
+                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                    }`}
                   >
-                    ↺ Reset Gameplay
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.6)]" />
+                    <span>Gameplay</span>
+                    <span className="sr-only">Select Gameplay Region</span>
                   </button>
                   <button
                     type="button"
-                    id="reset-facecam-roi-btn"
-                    onClick={handleResetFacecamRoi}
-                    className="px-2 py-1 text-[11px] font-medium rounded bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-700 hover:bg-slate-700 transition-colors"
-                    title="Reset Facecam ROI to Default Quadrant"
+                    id="select-facecam-tool-btn"
+                    onClick={() => { setActiveTool('facecam'); setInteractionMode('edit'); }}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 border ${
+                      activeTool === 'facecam' && interactionMode === 'edit'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm'
+                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                    }`}
                   >
-                    ↺ Reset Facecam
+                    <span className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]" />
+                    <span>Facecam</span>
+                    <span className="sr-only">Select Facecam Region</span>
                   </button>
                 </div>
               </div>
 
-              {/* Active Selection Tool Switcher */}
-              <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
-                <span className="text-[11px] text-slate-400 font-medium">Active Selection Tool:</span>
+              {/* Right Group: Subtle Reset Actions */}
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  id="select-gameplay-tool-btn"
-                  onClick={() => { setActiveTool('gameplay'); setInteractionMode('edit'); }}
-                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all flex items-center gap-1.5 border ${
-                    activeTool === 'gameplay' && interactionMode === 'edit'
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60 shadow-sm'
-                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700'
-                  }`}
+                  id="reset-gameplay-roi-btn"
+                  onClick={handleResetGameplayRoi}
+                  className="px-2 py-1 text-xs font-medium rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition-colors"
+                  title="Reset Gameplay ROI to Full Frame"
                 >
-                  <span>🎮</span>
-                  <span>Select Gameplay Region</span>
+                  ↺ Gameplay
+                  <span className="sr-only">Reset Gameplay</span>
                 </button>
+                <span className="text-slate-700 text-xs">·</span>
                 <button
                   type="button"
-                  id="select-facecam-tool-btn"
-                  onClick={() => { setActiveTool('facecam'); setInteractionMode('edit'); }}
-                  className={`px-2.5 py-1 text-xs font-bold rounded-md transition-all flex items-center gap-1.5 border ${
-                    activeTool === 'facecam' && interactionMode === 'edit'
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 shadow-sm'
-                      : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:bg-slate-700'
-                  }`}
+                  id="reset-facecam-roi-btn"
+                  onClick={handleResetFacecamRoi}
+                  className="px-2 py-1 text-xs font-medium rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition-colors"
+                  title="Reset Facecam ROI to Default Quadrant"
                 >
-                  <span>📷</span>
-                  <span>Select Facecam Region</span>
+                  ↺ Facecam
+                  <span className="sr-only">Reset Facecam</span>
                 </button>
               </div>
             </div>
@@ -464,7 +472,7 @@ export default function GamingSelectionModal({
             <div
               ref={videoContainerRef}
               id="gaming-source-video-container"
-              className="relative w-full aspect-video rounded-xl bg-black border border-slate-800 overflow-hidden shadow-inner select-none"
+              className="relative w-full aspect-video rounded-2xl bg-black border border-slate-800/90 overflow-hidden shadow-2xl select-none"
               onPointerMove={handleContainerPointerMove}
               onPointerUp={handleContainerPointerUp}
               onPointerCancel={handleContainerPointerUp}
@@ -668,13 +676,13 @@ export default function GamingSelectionModal({
             </div>
 
             {/* Video Player Timeline Controls */}
-            <div className="flex flex-col gap-2 bg-slate-950/70 p-3 rounded-xl border border-slate-800">
+            <div className="flex flex-col gap-2 bg-slate-950/80 p-3 rounded-xl border border-slate-800/80 shadow-sm">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   id="gaming-play-pause-btn"
                   onClick={togglePlayPause}
-                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 transition-colors"
+                  className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
                 >
                   <span>{isPlaying ? '⏸' : '▶'}</span>
                   <span>{isPlaying ? 'Pause' : 'Play'}</span>
@@ -684,7 +692,7 @@ export default function GamingSelectionModal({
                   type="button"
                   id="gaming-step-back-btn"
                   onClick={() => handleStep(-1)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition-colors"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-medium border border-slate-800 transition-colors"
                   title="Step 1 second backward"
                 >
                   ⏪ -1s
@@ -694,7 +702,7 @@ export default function GamingSelectionModal({
                   type="button"
                   id="gaming-step-fwd-btn"
                   onClick={() => handleStep(1)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition-colors"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-medium border border-slate-800 transition-colors"
                   title="Step 1 second forward"
                 >
                   ⏩ +1s
@@ -716,7 +724,7 @@ export default function GamingSelectionModal({
                 {/* Timestamp display */}
                 <span
                   id="gaming-timestamp-display"
-                  className="text-xs font-mono font-medium text-slate-300 min-w-[90px] text-right"
+                  className="text-xs font-mono font-medium text-slate-400 min-w-[90px] text-right"
                 >
                   {formatTime(currentTime)} / {formatTime(duration)}
                 </span>
@@ -725,13 +733,13 @@ export default function GamingSelectionModal({
           </div>
 
           {/* ════ RIGHT PANE: Live 9:16 Composite Canvas Preview (5 Cols) ════ */}
-          <div className="lg:col-span-5 flex flex-col gap-3 bg-slate-950/40 p-4 rounded-xl border border-slate-800/80">
+          <div className="lg:col-span-5 flex flex-col gap-3.5 bg-slate-900/30 p-4 sm:p-5 rounded-2xl border border-slate-800/60 shadow-sm">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
                 <span>📱</span>
                 <span>Live 9:16 Composite Preview</span>
               </h3>
-              <span className="text-[11px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 font-mono">
+              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 font-mono">
                 1080×1920
               </span>
             </div>
@@ -741,7 +749,7 @@ export default function GamingSelectionModal({
             </p>
 
             {/* Mount Real-time HTML5 9:16 Canvas */}
-            <div className="flex justify-center">
+            <div className="flex justify-center w-full">
               <GamingCompositeCanvas
                 videoRef={videoRef}
                 youtubeVideoId={ytVideoId}
@@ -765,71 +773,106 @@ export default function GamingSelectionModal({
         </div>
 
         {/* ── Modal Footer: Clip Generation Controls & Confirmation ── */}
-        <div className="px-6 py-4 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between gap-4 flex-wrap">
+        <div className="px-6 py-4 border-t border-slate-800/80 bg-slate-950/95 flex items-center justify-between gap-6 flex-wrap">
           {/* Clip Options */}
-          <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-4 sm:gap-6 flex-wrap">
             {/* Target Duration */}
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400">Duration:</span>
-              {[15, 30, 45, 49, 60].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  id={`duration-btn-${d}`}
-                  onClick={() => setClipDuration(d)}
-                  className={`px-2 py-1 text-xs font-bold rounded transition-colors ${
-                    clipDuration === d
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {d}s {d === 49 ? '(Optimal)' : ''}
-                </button>
-              ))}
+              <span className="text-xs font-medium text-slate-400">Duration:</span>
+              <div className="inline-flex p-0.5 rounded-xl bg-slate-900/90 border border-slate-800/80 gap-1 shadow-inner">
+                {[15, 30, 45, 49, 60].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    id={`duration-btn-${d}`}
+                    onClick={() => setClipDuration(d)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all flex items-center gap-1 ${
+                      clipDuration === d
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <span>{d}s</span>
+                    {d === 49 && (
+                      <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
+                        Opt
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            {/* Subtle Divider */}
+            <div className="hidden sm:block w-px h-5 bg-slate-800" />
 
             {/* Mode selection */}
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-semibold text-slate-400">Mode:</span>
-              <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="radio"
-                  name="gamingClipMode"
-                  value="ai_highlights"
-                  checked={clipMode === 'ai_highlights'}
-                  onChange={() => setClipMode('ai_highlights')}
-                  className="accent-indigo-500"
-                />
-                AI Highlights
-              </label>
-              <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                <input
-                  type="radio"
-                  name="gamingClipMode"
-                  value="equal_split"
-                  checked={clipMode === 'equal_split'}
-                  onChange={() => setClipMode('equal_split')}
-                  className="accent-indigo-500"
-                />
-                Equal Split
-              </label>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-400">Mode:</span>
+              <div className="inline-flex p-0.5 rounded-xl bg-slate-900/90 border border-slate-800/80 gap-1 shadow-inner">
+                <label
+                  className={`px-3 py-1 text-xs font-semibold rounded-lg cursor-pointer transition-all flex items-center gap-1.5 ${
+                    clipMode === 'ai_highlights'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="gamingClipMode"
+                    value="ai_highlights"
+                    checked={clipMode === 'ai_highlights'}
+                    onChange={() => setClipMode('ai_highlights')}
+                    className="sr-only"
+                  />
+                  <span>✨</span>
+                  <span>AI Highlights</span>
+                </label>
+
+                <label
+                  className={`px-3 py-1 text-xs font-semibold rounded-lg cursor-pointer transition-all flex items-center gap-1.5 ${
+                    clipMode === 'equal_split'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="gamingClipMode"
+                    value="equal_split"
+                    checked={clipMode === 'equal_split'}
+                    onChange={() => setClipMode('equal_split')}
+                    className="sr-only"
+                  />
+                  <span>✂️</span>
+                  <span>Equal Split</span>
+                </label>
+              </div>
             </div>
 
+            {/* Subtle Divider */}
+            <div className="hidden sm:block w-px h-5 bg-slate-800" />
+
             {/* Clips count */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-slate-400">Clips:</span>
-              <select
-                id="gaming-clips-count-select"
-                value={clipsCount}
-                onChange={(e) => setClipsCount(parseInt(e.target.value, 10))}
-                className="bg-slate-800 border border-slate-700 rounded text-xs text-slate-200 px-2 py-1"
-              >
-                {[1, 2, 3, 5, 10].map((num) => (
-                  <option key={num} value={num}>
-                    {num}
-                  </option>
-                ))}
-              </select>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-400">Clips:</span>
+              <div className="relative">
+                <select
+                  id="gaming-clips-count-select"
+                  value={clipsCount}
+                  onChange={(e) => setClipsCount(parseInt(e.target.value, 10))}
+                  className="w-24 bg-slate-900/90 border border-slate-800/80 rounded-xl text-xs font-semibold text-slate-200 pl-3 pr-7 py-1.5 appearance-none focus:outline-none focus:border-indigo-500/80 cursor-pointer shadow-sm hover:border-slate-700 transition-colors"
+                >
+                  {[1, 2, 3, 5, 10].map((num) => (
+                    <option key={num} value={num}>
+                      {num} {num === 1 ? 'clip' : 'clips'}
+                    </option>
+                  ))}
+                </select>
+                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[9px] text-slate-400 pointer-events-none">
+                  ▼
+                </span>
+              </div>
             </div>
           </div>
 
@@ -845,7 +888,7 @@ export default function GamingSelectionModal({
               id="gaming-modal-cancel-btn"
               onClick={onClose}
               disabled={isSubmitting}
-              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors border border-slate-700"
+              className="px-4 py-2 rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-900/80 text-xs font-semibold transition-colors"
             >
               Cancel
             </button>
@@ -854,7 +897,7 @@ export default function GamingSelectionModal({
               id="gaming-modal-confirm-btn"
               onClick={handleConfirmClick}
               disabled={isSubmitting}
-              className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white text-xs font-extrabold shadow-lg shadow-emerald-950/50 transition-all flex items-center gap-2"
+              className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-indigo-600 hover:from-emerald-400 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 hover:shadow-emerald-900/40 transition-all flex items-center gap-2 active:scale-[0.98]"
             >
               <span>⚡</span>
               <span>{isSubmitting ? 'Processing...' : 'Confirm & Process Video'}</span>
