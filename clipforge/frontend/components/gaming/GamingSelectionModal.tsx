@@ -83,7 +83,6 @@ export default function GamingSelectionModal({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const justDraggedRef = useRef<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const isPlayingRef = useRef<boolean>(false);
   const [showPlayPulse, setShowPlayPulse] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
@@ -186,31 +185,21 @@ export default function GamingSelectionModal({
         const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
         if (!data) return;
 
-        // Handle playerState from infoDelivery or onStateChange
-        let incomingState: number | null = null;
-        if (data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number') {
-          incomingState = data.info.playerState;
-        } else if (data.event === 'onStateChange' && typeof data.info === 'number') {
-          incomingState = data.info;
-        }
-
-        if (incomingState !== null) {
-          if (incomingState === 1) {
-            isPlayingRef.current = true;
-            setIsPlaying(true);
-            if (videoRef.current && videoRef.current.paused) {
-              videoRef.current.play().catch(() => {});
-            }
-          } else if (incomingState === 2 || incomingState === 0) {
-            isPlayingRef.current = false;
-            setIsPlaying(false);
-            if (videoRef.current && !videoRef.current.paused) {
-              videoRef.current.pause();
+        if (data.event === 'infoDelivery' && data.info) {
+          if (typeof data.info.playerState === 'number') {
+            const state = data.info.playerState;
+            if (state === 1) {
+              setIsPlaying(true);
+              if (videoRef.current && videoRef.current.paused) {
+                videoRef.current.play().catch(() => {});
+              }
+            } else if (state === 2 || state === 0) {
+              setIsPlaying(false);
+              if (videoRef.current && !videoRef.current.paused) {
+                videoRef.current.pause();
+              }
             }
           }
-        }
-
-        if (data.event === 'infoDelivery' && data.info) {
           if (typeof data.info.currentTime === 'number') {
             const ytTime = data.info.currentTime;
             setCurrentTime(ytTime);
@@ -218,10 +207,8 @@ export default function GamingSelectionModal({
               if (Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
                 videoRef.current.currentTime = ytTime;
               }
-              if (isPlayingRef.current) {
-                if (videoRef.current.paused) videoRef.current.play().catch(() => {});
-              } else {
-                if (!videoRef.current.paused) videoRef.current.pause();
+              if (isPlaying && videoRef.current.paused) {
+                videoRef.current.play().catch(() => {});
               }
             }
           }
@@ -233,7 +220,7 @@ export default function GamingSelectionModal({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, []);
+  }, [isPlaying]);
 
   // ── Active playback query to keep background video in exact sync with YouTube ──
   useEffect(() => {
@@ -272,25 +259,22 @@ export default function GamingSelectionModal({
     }
 
     if (ytVideoId && iframeRef.current?.contentWindow) {
-      const nextPlaying = !isPlayingRef.current;
-      isPlayingRef.current = nextPlaying;
-      setIsPlaying(nextPlaying);
+      const nextPlaying = !isPlaying;
       const func = nextPlaying ? 'playVideo' : 'pauseVideo';
       iframeRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func, args: [] }),
         '*'
       );
+      setIsPlaying(nextPlaying);
       if (videoRef.current) {
         if (nextPlaying) videoRef.current.play().catch(() => {});
         else videoRef.current.pause();
       }
     } else if (videoRef.current) {
-      if (isPlayingRef.current) {
-        isPlayingRef.current = false;
+      if (isPlaying) {
         videoRef.current.pause();
         setIsPlaying(false);
       } else {
-        isPlayingRef.current = true;
         videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
       }
     }
@@ -298,27 +282,23 @@ export default function GamingSelectionModal({
 
   const togglePlayPause = () => {
     if (ytVideoId && iframeRef.current?.contentWindow) {
-      const nextPlaying = !isPlayingRef.current;
-      isPlayingRef.current = nextPlaying;
-      setIsPlaying(nextPlaying);
+      const nextPlaying = !isPlaying;
       const func = nextPlaying ? 'playVideo' : 'pauseVideo';
       iframeRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func, args: [] }),
         '*'
       );
+      setIsPlaying(nextPlaying);
       if (videoRef.current) {
         if (nextPlaying) videoRef.current.play().catch(() => {});
         else videoRef.current.pause();
       }
     } else if (videoRef.current) {
       if (videoRef.current.paused || videoRef.current.ended) {
-        isPlayingRef.current = true;
-        setIsPlaying(true);
         videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
       } else {
-        isPlayingRef.current = false;
-        setIsPlaying(false);
         videoRef.current.pause();
+        setIsPlaying(false);
       }
     }
   };
@@ -335,9 +315,6 @@ export default function GamingSelectionModal({
     }
     if (videoRef.current) {
       videoRef.current.currentTime = targetTime;
-      if (!isPlayingRef.current) {
-        videoRef.current.pause();
-      }
     }
   };
 
@@ -353,9 +330,6 @@ export default function GamingSelectionModal({
     }
     if (videoRef.current) {
       videoRef.current.currentTime = newTime;
-      if (!isPlayingRef.current) {
-        videoRef.current.pause();
-      }
     }
   };
 
@@ -660,14 +634,14 @@ export default function GamingSelectionModal({
       {/* ═══════════════════════════════════════════════════════════
           ZONE MIDDLE: Source Editor (left) + 9:16 Preview (right)
       ═══════════════════════════════════════════════════════════ */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[1fr_360px] overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-[1fr_350px] gap-6 p-4 sm:p-6 overflow-hidden" style={{ background: '#06070c' }}>
 
         {/* ───────────────────────────────────────────
             LEFT: Source Video Editor
         ─────────────────────────────────────────── */}
         <div
-          className={`flex flex-col min-h-0 overflow-hidden ${mobileView === 'preview' ? 'hidden xl:flex' : 'flex'}`}
-          style={{ borderRight: '1px solid rgba(255,255,255,0.05)' }}
+          className={`flex flex-col min-h-0 overflow-hidden rounded-2xl border border-white/[0.06] ${mobileView === 'preview' ? 'hidden xl:flex' : 'flex'}`}
+          style={{ background: '#0a0b12', boxShadow: '0 12px 36px rgba(0,0,0,0.45)' }}
         >
           {/* Panel label */}
           <div
@@ -710,17 +684,17 @@ export default function GamingSelectionModal({
           </div>
 
           {/* ── Video viewport ── */}
-          <div className="flex-1 min-h-0 relative flex items-center justify-center p-5" style={{ background: '#070810' }}>
+          <div className="flex-1 min-h-0 relative flex items-center justify-center p-6 sm:p-8" style={{ background: '#070810' }}>
             <div
               ref={videoContainerRef}
               id="gaming-source-video-container"
-              className="relative w-full max-h-full select-none cursor-pointer"
+              className="relative w-full max-w-[740px] max-h-full select-none cursor-pointer"
               style={{
                 aspectRatio: '16/9',
                 background: '#000',
                 borderRadius: '12px',
                 overflow: 'hidden',
-                boxShadow: '0 0 0 1px rgba(255,255,255,0.08), 0 24px 60px rgba(0,0,0,0.9)',
+                boxShadow: '0 0 0 1px rgba(255,255,255,0.08), 0 20px 50px rgba(0,0,0,0.85)',
               }}
               onClick={handleVideoBackdropClick}
             >
@@ -1137,8 +1111,8 @@ export default function GamingSelectionModal({
             RIGHT: 9:16 Live Composite Preview
         ─────────────────────────────────────────── */}
         <div
-          className={`flex flex-col min-h-0 overflow-y-auto overflow-x-hidden ${mobileView === 'source' ? 'hidden xl:flex' : 'flex'}`}
-          style={{ background: '#08090d' }}
+          className={`flex flex-col min-h-0 overflow-hidden rounded-2xl border border-white/[0.06] ${mobileView === 'source' ? 'hidden xl:flex' : 'flex'}`}
+          style={{ background: '#0a0b12', boxShadow: '0 12px 36px rgba(0,0,0,0.45)' }}
         >
           {/* Panel label */}
           <div
