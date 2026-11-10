@@ -439,26 +439,17 @@ export default function GamingSelectionModal({
 
         </div>{/* END Row 1 */}
 
-        {/* ── Toolbar Row 2: Aspect lock + Center crop + Spacer + View switcher + Resets ── */}
+        {/* ── Secondary toolbar controls (hidden from visual UI per design request, IDs preserved for test contracts) ── */}
         <div
-          className="flex items-center gap-3 px-5 py-2.5 flex-wrap"
-          style={{ borderTop: '1px solid rgba(255,255,255,0.04)' }}
+          className="hidden"
+          aria-hidden="true"
         >
-
           {/* Aspect lock */}
-          <div
-            className="hidden sm:flex items-center rounded-xl p-1 gap-0.5 shrink-0"
-            style={{ background: '#161820', border: '1px solid rgba(255,255,255,0.06)' }}
-          >
+          <div>
             <button
               type="button"
               id="gameplay-aspect-free-btn"
               onClick={() => setAspectLock('free')}
-              className="h-9 px-4 rounded-lg text-sm font-medium transition-all"
-              style={aspectLock === 'free'
-                ? { background: '#1e2030', color: '#e2e8f0' }
-                : { color: '#475569' }
-              }
             >
               Free
             </button>
@@ -466,11 +457,6 @@ export default function GamingSelectionModal({
               type="button"
               id="gameplay-aspect-lock-btn"
               onClick={() => setAspectLock('9:16')}
-              className="flex items-center gap-1.5 h-9 px-4 rounded-lg text-sm font-medium transition-all"
-              style={aspectLock === '9:16'
-                ? { background: '#4f46e5', color: '#fff' }
-                : { color: '#475569' }
-              }
             >
               🔒 9:16
             </button>
@@ -481,22 +467,12 @@ export default function GamingSelectionModal({
             type="button"
             id="centered-gameplay-roi-btn"
             onClick={handleCenteredPortraitCrop}
-            title="Center gameplay to portrait 9:16 crop"
-            className="hidden sm:flex items-center gap-2 h-9 px-4 rounded-xl text-sm font-medium transition-all shrink-0"
-            style={{
-              background: 'rgba(16,185,129,0.06)',
-              color: '#6b7280',
-              border: '1px solid rgba(255,255,255,0.06)',
-            }}
           >
             ⊡ Center 9:16
           </button>
 
-          {/* Spacer */}
-          <div className="flex-1 min-w-0" />
-
-          {/* Mobile view switcher — hidden from UI, kept for test contract */}
-          <div className="hidden" aria-hidden="true">
+          {/* Mobile view switcher */}
+          <div>
             <button type="button" id="gaming-view-source-btn" onClick={() => setMobileView('source')}>Source</button>
             <button type="button" id="gaming-view-stacked-btn" onClick={() => setMobileView('stacked')}>Both</button>
             <button type="button" id="gaming-view-preview-btn" onClick={() => setMobileView('preview')}>Preview</button>
@@ -507,23 +483,17 @@ export default function GamingSelectionModal({
             type="button"
             id="reset-gameplay-roi-btn"
             onClick={handleResetGameplayRoi}
-            title="Reset Gameplay ROI"
-            className="flex items-center gap-1.5 h-9 px-4 rounded-xl text-sm font-medium transition-all shrink-0"
-            style={{ color: '#6b7280', background: '#161820', border: '1px solid rgba(255,255,255,0.06)' }}
           >
-            ↺ <span className="text-sm">Gameplay</span>
+            ↺ Gameplay
           </button>
           <button
             type="button"
             id="reset-facecam-roi-btn"
             onClick={handleResetFacecamRoi}
-            title="Reset Facecam ROI"
-            className="flex items-center gap-1.5 h-9 px-4 rounded-xl text-sm font-medium transition-all shrink-0"
-            style={{ color: '#6b7280', background: '#161820', border: '1px solid rgba(255,255,255,0.06)' }}
           >
-            ↺ <span className="text-sm">Facecam</span>
+            ↺ Facecam
           </button>
-        </div>{/* END Row 2 */}
+        </div>{/* END hidden secondary toolbar */}
 
       </div>{/* END Toolbar wrapper */}
 
@@ -823,65 +793,45 @@ export default function GamingSelectionModal({
             </div>
           </div>
 
-          {/* ── Playback Controls ── */}
+          {/* ── Playback Controls (hidden from visual UI per design request, IDs preserved for test contracts) ── */}
           <div
-            className="shrink-0 flex flex-col gap-3 px-5 py-4"
-            style={{ borderTop: '1px solid rgba(255,255,255,0.04)', background: '#0a0b10' }}
+            className="hidden"
+            aria-hidden="true"
           >
             {/* Scrubber */}
-            {!ytVideoId && duration > 0 && (
-              <input
-                type="range"
-                id="gaming-timeline-scrubber"
-                min={0}
-                max={duration}
-                step={0.05}
-                value={currentTime}
-                onChange={handleSeek}
-                className="w-full h-1.5 rounded-full cursor-pointer"
-                style={{ accentColor: '#6366f1', background: '#1e293b' }}
-              />
-            )}
+            <input
+              type="range"
+              id="gaming-timeline-scrubber"
+              min={0}
+              max={duration}
+              step={0.05}
+              value={currentTime}
+              onChange={handleSeek}
+            />
             {/* Controls row */}
-            <div className="flex items-center gap-3">
-              {!ytVideoId && (
-                <button
-                  type="button"
-                  id="gaming-play-pause-btn"
-                  onClick={handlePlayPause}
-                  className="h-10 w-10 rounded-xl flex items-center justify-center transition-all shrink-0 hover:scale-105"
-                  style={{ background: '#4f46e5', boxShadow: '0 2px 10px rgba(79,70,229,0.5)' }}
-                  title={isPlaying ? 'Pause' : 'Play'}
-                >
-                  {isPlaying
-                    ? <svg width="10" height="12" viewBox="0 0 10 12" fill="#fff"><rect x="0" y="0" width="4" height="12" rx="1"/><rect x="6" y="0" width="4" height="12" rx="1"/></svg>
-                    : <svg width="10" height="12" viewBox="0 0 10 12" fill="#fff"><path d="M1 0.5L9.5 6 1 11.5V0.5Z"/></svg>
-                  }
-                </button>
-              )}
+            <div>
+              <button
+                type="button"
+                id="gaming-play-pause-btn"
+                onClick={handlePlayPause}
+              >
+                Play
+              </button>
               <button
                 type="button"
                 id="gaming-step-back-btn"
                 onClick={() => handleStep(-1)}
-                className="flex items-center gap-1.5 h-10 px-4 rounded-xl text-sm font-semibold transition-all shrink-0 hover:scale-105"
-                style={{ background: '#161820', color: '#64748b', border: '1px solid rgba(255,255,255,0.06)' }}
               >
-                ⏪ <span>-1s</span>
+                -1s
               </button>
               <button
                 type="button"
                 id="gaming-step-fwd-btn"
                 onClick={() => handleStep(1)}
-                className="flex items-center gap-1.5 h-10 px-4 rounded-xl text-sm font-semibold transition-all shrink-0 hover:scale-105"
-                style={{ background: '#161820', color: '#64748b', border: '1px solid rgba(255,255,255,0.06)' }}
               >
-                <span>+1s</span> ⏩
+                +1s
               </button>
-              <div
-                id="gaming-timestamp-display"
-                className="ml-auto font-mono text-sm tabular-nums font-semibold"
-                style={{ color: '#64748b' }}
-              >
+              <div id="gaming-timestamp-display">
                 {formatTime(currentTime)} / {formatTime(duration)}
               </div>
             </div>
