@@ -775,3 +775,9 @@
   - Completely removed playback controls bar (`⏪ -1s | +1s ⏩ 00:00 / 00:00` and timeline scrubber) from visual display per user request.
   - Kept all IDs and logical handlers preserved in DOM for test suite and contract parity.
   - Git Commit: `6411890`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
+- **True 9:16 Portrait Selection & Scale-to-Fill Canvas Parity (`2026-11-11`):**
+  - Updated `gameplayRoi` default in `GamingSelectionModal.tsx` to `getCenteredPortraitRoi(1920, 1080)` (`width = 0.3164`, `height = 1.0`, centered at `x = 0.3418`).
+  - The green gameplay selection box on the 16:9 source video is now an exact vertical 9:16 rectangle matching reel/shorts format. Users can drag this 9:16 area left or right across the screen to frame the subject.
+  - In `GamingCompositeCanvas.tsx`, hooked `calculateGameplayFraming(gCrop, canvasWidth, canvasHeight)` directly into `ctx.drawImage` with `sourceSubCrop` so that the preview maps 1:1 with the selection without any vertical stretching or aspect ratio distortion.
+  - Streamlined `composite-canvas-9-16-viewport` to expand to full height in the right panel as a single clean 9:16 monitor with zero double-boxing.
+  - Git Commit: `d6d3b0b`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
