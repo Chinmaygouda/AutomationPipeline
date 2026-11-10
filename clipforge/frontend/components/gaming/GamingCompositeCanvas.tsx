@@ -236,15 +236,20 @@ export default function GamingCompositeCanvas({
     let animId: number | null = null;
     let rvfcId: number | null = null;
     let isMounted = true;
-    const activeVideo = (videoRef ? videoRef.current : videoElement) || null;
+
+    const getActiveVideo = (): HTMLVideoElement | null => {
+      return (videoElement || (videoRef ? videoRef.current : null) || null);
+    };
 
     const loop = () => {
       if (!isMounted) return;
       renderFrame();
 
-      if (activeVideo && !activeVideo.paused && !activeVideo.ended) {
-        if ('requestVideoFrameCallback' in activeVideo && typeof (activeVideo as any).requestVideoFrameCallback === 'function') {
-          rvfcId = (activeVideo as any).requestVideoFrameCallback(() => loop());
+      const vid = getActiveVideo();
+      const isVideoPlaying = (vid && !vid.paused && !vid.ended);
+      if (isVideoPlaying || isPlaying) {
+        if (vid && 'requestVideoFrameCallback' in vid && typeof (vid as any).requestVideoFrameCallback === 'function') {
+          rvfcId = (vid as any).requestVideoFrameCallback(() => loop());
         } else {
           animId = requestAnimationFrame(loop);
         }
@@ -254,6 +259,7 @@ export default function GamingCompositeCanvas({
     // Render immediately on prop change
     renderFrame();
 
+    const activeVideo = getActiveVideo();
     // Event listeners for scrubbing, seeking, and playback state changes
     if (activeVideo) {
       const handleSeekedOrTimeUpdate = () => renderFrame();
@@ -264,8 +270,9 @@ export default function GamingCompositeCanvas({
       activeVideo.addEventListener('play', handlePlay);
       activeVideo.addEventListener('pause', handleSeekedOrTimeUpdate);
       activeVideo.addEventListener('loadeddata', handleSeekedOrTimeUpdate);
+      activeVideo.addEventListener('canplay', handleSeekedOrTimeUpdate);
 
-      if (!activeVideo.paused && !activeVideo.ended) {
+      if (isPlaying || (!activeVideo.paused && !activeVideo.ended)) {
         loop();
       }
 
@@ -280,6 +287,13 @@ export default function GamingCompositeCanvas({
         activeVideo.removeEventListener('play', handlePlay);
         activeVideo.removeEventListener('pause', handleSeekedOrTimeUpdate);
         activeVideo.removeEventListener('loadeddata', handleSeekedOrTimeUpdate);
+        activeVideo.removeEventListener('canplay', handleSeekedOrTimeUpdate);
+      };
+    } else if (isPlaying) {
+      loop();
+      return () => {
+        isMounted = false;
+        if (animId !== null) cancelAnimationFrame(animId);
       };
     }
 
@@ -287,7 +301,7 @@ export default function GamingCompositeCanvas({
       isMounted = false;
       if (animId !== null) cancelAnimationFrame(animId);
     };
-  }, [videoRef, videoElement, renderFrame]);
+  }, [videoRef, videoElement, isPlaying, renderFrame]);
 
   // ── Interactive Facecam Drag Handlers ──
   const handlePointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
