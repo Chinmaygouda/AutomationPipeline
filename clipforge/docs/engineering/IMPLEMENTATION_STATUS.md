@@ -819,3 +819,27 @@
      - Verified yt-dlp now extracts full 1080p60 and 4K60 master streams (formats 399/401).
      - Restarted `clipforge_worker` container.
   5. **Report Artifact:** Created [pipeline_analysis_techno_gamerz.md](file:///C:/Users/Chinmaygouda/.gemini/antigravity/brain/e57be485-0b37-45b3-9624-f5c62f6f0e2f/pipeline_analysis_techno_gamerz.md).
+
+---
+
+## 35. Milestone 2: Pipeline Execution Verification & Root-Cause Documentation (`2026-11-11`)
+- **Context & Requirement:** Implement Milestone 2: verify job `1d417770` and output clips, author production-grade root-cause analysis documentation in `docs/engineering/pipeline_errors_and_root_cause_analysis.md`, update continuity records, and verify backend test suites.
+- **Execution & Deliverables:**
+  1. **Job & Media Forensic Verification:**
+     - Verified Job `1d417770-e43c-44f4-9fb1-3faf0915b474` in PostgreSQL: status `completed`, progress `100`, current_step `All clips processed successfully`, 0 errors.
+     - Verified Clip 1: `2a27d18d-5512-480a-acdf-8125c5997489` ("We Became a Monster After Opening a House! 😱", 28.5s) -> `outputs/aca47a08.../clips/2a27d18d.../final.mp4` (19.9 MB, 1080x1920, 5.46 Mbps H.264, 0 subtitles).
+     - Verified Clip 2: `836e95e7-9a67-4f63-b45a-122125604d61` ("I'm Dangerous in a Fiery Monster Fight! 🔥", 29.6s) -> `outputs/aca47a08.../clips/836e95e7.../final.mp4` (23.9 MB, 1080x1920, 6.32 Mbps H.264, 0 subtitles).
+     - Verified Thumbnails `thumb_a.jpg`, `thumb_b.jpg` for both clips (1080x1920).
+     - Confirmed R5 Zero-Caption Mandate (`-sn`) with `ffprobe -select_streams s` returning 0 subtitle streams on all clips.
+  2. **Comprehensive Root-Cause Documentation:**
+     - Authored [pipeline_errors_and_root_cause_analysis.md](file:///d:/automation%20video%20clips/clipforge/docs/engineering/pipeline_errors_and_root_cause_analysis.md) covering:
+       - Queue backlog & ~274 stale job accumulation due to unisolated test runs on port 5433/6379, lack of `is_test` exclusion in `queue_manager.py`, and missing reaper.
+       - Downloader SABR 360p fallback caused by `--extractor-args youtube:player_client=ios,android` skipping HD/4K streams missing direct URLs and falling back to format 18 (360p), causing 5.34× stretching and severe macroblock pixel breakage (ITU-R BT.500 blockiness 1.25–1.51).
+       - Complete 13-stage pipeline execution tracing for job `1d417770`.
+       - R5 Zero-Caption Mandate multi-layer enforcement.
+       - Even-pixel geometry quantization (`to_even_pixel`, `to_even_span`) preventing YUV420p chroma misalignment.
+  3. **Backend Test Suites & Parity Verification:**
+     - `pytest tests/test_youtube_url_validation.py tests/test_gaming_api_routes.py tests/test_gaming_geometry_parity.py -v`: **112/112 PASSED**.
+     - `pytest tests/test_manual_video_concurrency_gate.py tests/test_queue_drain_orchestration.py -v`: **13/13 PASSED**.
+     - Total: **125/125 PASSED**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
