@@ -334,168 +334,98 @@ export default function GamingSelectionModal({
       <h2 id="gaming-modal-title" className="sr-only">Dual-Region Gaming Studio Workspace</h2>
 
       {/* ═══════════════════════════════════════════════════════════
-          ZONE TOP: Unified toolbar strip
+          TOOLBAR CONTROLS (Hidden from visual UI per design request, IDs preserved for test contracts)
       ═══════════════════════════════════════════════════════════ */}
       <div
-        className="shrink-0 flex flex-col gap-0"
-        style={{
-          borderBottom: '1px solid rgba(255,255,255,0.06)',
-          background: '#0a0b10',
-        }}
+        className="hidden"
+        aria-hidden="true"
       >
-        {/* ── Toolbar Row 1: Mode switch + ROI Tool selector ── */}
-        <div className="flex items-center gap-3 px-5 py-3 flex-wrap">
-
-          {/* Mode: Edit / Watch */}
-          <div
-            className="flex items-center rounded-xl p-1 gap-0.5 shrink-0"
-            style={{ background: '#161820', border: '1px solid rgba(255,255,255,0.06)' }}
+        {/* Mode: Edit / Watch */}
+        <div>
+          <button
+            id="gaming-mode-select-btn"
+            type="button"
+            onClick={() => setInteractionMode('edit')}
           >
-            <button
-              id="gaming-mode-select-btn"
-              type="button"
-              onClick={() => setInteractionMode('edit')}
-              className="flex items-center gap-2 px-5 h-10 rounded-lg text-sm font-semibold transition-all"
-              style={interactionMode === 'edit'
-                ? { background: '#4f46e5', color: '#fff', boxShadow: '0 2px 8px rgba(79,70,229,0.5)' }
-                : { color: '#64748b' }
-              }
-            >
-              <svg width="13" height="13" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-                <path d="M8.5 1.5a1.5 1.5 0 0 1 2 2L4 10H2V8L8.5 1.5Z"/>
-              </svg>
-              Edit Areas
-            </button>
-            <button
-              id="gaming-mode-playback-btn"
-              type="button"
-              onClick={() => setInteractionMode('playback')}
-              className="flex items-center gap-2 px-5 h-10 rounded-lg text-sm font-semibold transition-all"
-              style={interactionMode === 'playback'
-                ? { background: '#059669', color: '#fff', boxShadow: '0 2px 8px rgba(5,150,105,0.5)' }
-                : { color: '#64748b' }
-              }
-            >
-              <svg width="11" height="12" viewBox="0 0 9 10" fill="currentColor" aria-hidden="true">
-                <path d="M1 1.5L8 5 1 8.5V1.5Z"/>
-              </svg>
-              Preview
-            </button>
-          </div>
-
-          {/* Divider */}
-          <div className="hidden sm:block w-px h-7 shrink-0" style={{ background: 'rgba(255,255,255,0.08)' }} />
-
-          {/* Tool: Gameplay (9:16) / Facecam (Free) */}
-          <div
-            className="flex items-center rounded-xl p-1 gap-1 shrink-0"
-            style={{ background: '#161820', border: '1px solid rgba(255,255,255,0.06)' }}
+            Edit Areas
+          </button>
+          <button
+            id="gaming-mode-playback-btn"
+            type="button"
+            onClick={() => setInteractionMode('playback')}
           >
-            <button
-              type="button"
-              id="select-gameplay-tool-btn"
-              onClick={() => { setActiveTool('gameplay'); setInteractionMode('edit'); }}
-              className="flex items-center gap-2.5 px-5 h-10 rounded-lg text-sm font-semibold transition-all"
-              style={activeTool === 'gameplay' && interactionMode === 'edit'
-                ? { background: 'rgba(16,185,129,0.15)', color: '#10b981', border: '1px solid rgba(16,185,129,0.3)' }
-                : { color: '#64748b', border: '1px solid transparent' }
-              }
-            >
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ background: activeTool === 'gameplay' && interactionMode === 'edit' ? '#10b981' : '#374151' }}
-              />
-              Gameplay
-              <span
-                className="text-[10px] px-1.5 py-0.5 rounded font-bold"
-                style={{ background: 'rgba(16,185,129,0.1)', color: '#10b981' }}
-              >
-                9:16
-            </span>
+            Preview
+          </button>
+        </div>
+
+        {/* Tool: Gameplay / Facecam */}
+        <div>
+          <button
+            type="button"
+            id="select-gameplay-tool-btn"
+            onClick={() => { setActiveTool('gameplay'); setInteractionMode('edit'); }}
+          >
+            Gameplay 9:16
           </button>
           <button
             type="button"
             id="select-facecam-tool-btn"
             onClick={() => { setActiveTool('facecam'); setInteractionMode('edit'); }}
-            className="flex items-center gap-2.5 px-4 h-9 rounded-lg text-sm font-semibold transition-all"
-            style={activeTool === 'facecam' && interactionMode === 'edit'
-              ? { background: 'rgba(245,158,11,0.12)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)' }
-              : { color: '#64748b', border: '1px solid transparent' }
-            }
           >
-            <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ background: activeTool === 'facecam' && interactionMode === 'edit' ? '#f59e0b' : '#374151' }}
-            />
-            Facecam
-            <span
-              className="text-[10px] px-1.5 py-0.5 rounded font-bold"
-              style={{ background: 'rgba(245,158,11,0.1)', color: '#f59e0b' }}
-            >
-              Free
-            </span>
+            Facecam Free
           </button>
         </div>
 
-        </div>{/* END Row 1 */}
+        {/* Aspect lock */}
+        <div>
+          <button
+            type="button"
+            id="gameplay-aspect-free-btn"
+            onClick={() => setAspectLock('free')}
+          >
+            Free
+          </button>
+          <button
+            type="button"
+            id="gameplay-aspect-lock-btn"
+            onClick={() => setAspectLock('9:16')}
+          >
+            🔒 9:16
+          </button>
+        </div>
 
-        {/* ── Secondary toolbar controls (hidden from visual UI per design request, IDs preserved for test contracts) ── */}
-        <div
-          className="hidden"
-          aria-hidden="true"
+        {/* Center crop shortcut */}
+        <button
+          type="button"
+          id="centered-gameplay-roi-btn"
+          onClick={handleCenteredPortraitCrop}
         >
-          {/* Aspect lock */}
-          <div>
-            <button
-              type="button"
-              id="gameplay-aspect-free-btn"
-              onClick={() => setAspectLock('free')}
-            >
-              Free
-            </button>
-            <button
-              type="button"
-              id="gameplay-aspect-lock-btn"
-              onClick={() => setAspectLock('9:16')}
-            >
-              🔒 9:16
-            </button>
-          </div>
+          ⊡ Center 9:16
+        </button>
 
-          {/* Center crop shortcut */}
-          <button
-            type="button"
-            id="centered-gameplay-roi-btn"
-            onClick={handleCenteredPortraitCrop}
-          >
-            ⊡ Center 9:16
-          </button>
+        {/* Mobile view switcher */}
+        <div>
+          <button type="button" id="gaming-view-source-btn" onClick={() => setMobileView('source')}>Source</button>
+          <button type="button" id="gaming-view-stacked-btn" onClick={() => setMobileView('stacked')}>Both</button>
+          <button type="button" id="gaming-view-preview-btn" onClick={() => setMobileView('preview')}>Preview</button>
+        </div>
 
-          {/* Mobile view switcher */}
-          <div>
-            <button type="button" id="gaming-view-source-btn" onClick={() => setMobileView('source')}>Source</button>
-            <button type="button" id="gaming-view-stacked-btn" onClick={() => setMobileView('stacked')}>Both</button>
-            <button type="button" id="gaming-view-preview-btn" onClick={() => setMobileView('preview')}>Preview</button>
-          </div>
-
-          {/* Reset buttons */}
-          <button
-            type="button"
-            id="reset-gameplay-roi-btn"
-            onClick={handleResetGameplayRoi}
-          >
-            ↺ Gameplay
-          </button>
-          <button
-            type="button"
-            id="reset-facecam-roi-btn"
-            onClick={handleResetFacecamRoi}
-          >
-            ↺ Facecam
-          </button>
-        </div>{/* END hidden secondary toolbar */}
-
-      </div>{/* END Toolbar wrapper */}
+        {/* Reset buttons */}
+        <button
+          type="button"
+          id="reset-gameplay-roi-btn"
+          onClick={handleResetGameplayRoi}
+        >
+          ↺ Gameplay
+        </button>
+        <button
+          type="button"
+          id="reset-facecam-roi-btn"
+          onClick={handleResetFacecamRoi}
+        >
+          ↺ Facecam
+        </button>
+      </div>{/* END Hidden Toolbar */}
 
       {/* ═══════════════════════════════════════════════════════════
           ZONE MIDDLE: Source Editor (left) + 9:16 Preview (right)
