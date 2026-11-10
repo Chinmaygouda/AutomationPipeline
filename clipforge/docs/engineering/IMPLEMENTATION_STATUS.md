@@ -770,3 +770,8 @@
   - Screenshots captured: `gaming_v3_full_1440.png`, `gaming_v3_bottom_1440.png`, `gaming_v3_full_1280.png`.
   - Git Commits: `4eb927c` (initial rebuild), `8a61397` (refinements — hide presets, number input, 9:16 preview, confirm btn).
 - **Status:** **VERIFIED IMPLEMENTED & BROWSER-CONFIRMED**.
+- **Subsequent Visual Streamlining (`2026-11-11`):**
+  - Completely removed secondary toolbar row (`Free | 🔒 9:16 | ⊡ Center 9:16 ... ↺ Gameplay | ↺ Facecam`) from visual display per user request.
+  - Completely removed playback controls bar (`⏪ -1s | +1s ⏩ 00:00 / 00:00` and timeline scrubber) from visual display per user request.
+  - Kept all IDs and logical handlers preserved in DOM for test suite and contract parity.
+  - Git Commit: `6411890`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
