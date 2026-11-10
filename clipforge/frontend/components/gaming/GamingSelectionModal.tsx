@@ -83,6 +83,7 @@ export default function GamingSelectionModal({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const justDraggedRef = useRef<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const isPlayingRef = useRef<boolean>(false);
   const [showPlayPulse, setShowPlayPulse] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
@@ -185,21 +186,31 @@ export default function GamingSelectionModal({
         const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
         if (!data) return;
 
-        if (data.event === 'infoDelivery' && data.info) {
-          if (typeof data.info.playerState === 'number') {
-            const state = data.info.playerState;
-            if (state === 1) {
-              setIsPlaying(true);
-              if (videoRef.current && videoRef.current.paused) {
-                videoRef.current.play().catch(() => {});
-              }
-            } else if (state === 2 || state === 0) {
-              setIsPlaying(false);
-              if (videoRef.current && !videoRef.current.paused) {
-                videoRef.current.pause();
-              }
+        // Handle playerState from infoDelivery or onStateChange
+        let incomingState: number | null = null;
+        if (data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number') {
+          incomingState = data.info.playerState;
+        } else if (data.event === 'onStateChange' && typeof data.info === 'number') {
+          incomingState = data.info;
+        }
+
+        if (incomingState !== null) {
+          if (incomingState === 1) {
+            isPlayingRef.current = true;
+            setIsPlaying(true);
+            if (videoRef.current && videoRef.current.paused) {
+              videoRef.current.play().catch(() => {});
+            }
+          } else if (incomingState === 2 || incomingState === 0) {
+            isPlayingRef.current = false;
+            setIsPlaying(false);
+            if (videoRef.current && !videoRef.current.paused) {
+              videoRef.current.pause();
             }
           }
+        }
+
+        if (data.event === 'infoDelivery' && data.info) {
           if (typeof data.info.currentTime === 'number') {
             const ytTime = data.info.currentTime;
             setCurrentTime(ytTime);
@@ -207,8 +218,10 @@ export default function GamingSelectionModal({
               if (Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
                 videoRef.current.currentTime = ytTime;
               }
-              if (isPlaying && videoRef.current.paused) {
-                videoRef.current.play().catch(() => {});
+              if (isPlayingRef.current) {
+                if (videoRef.current.paused) videoRef.current.play().catch(() => {});
+              } else {
+                if (!videoRef.current.paused) videoRef.current.pause();
               }
             }
           }
@@ -220,7 +233,7 @@ export default function GamingSelectionModal({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [isPlaying]);
+  }, []);
 
   // ── Active playback query to keep background video in exact sync with YouTube ──
   useEffect(() => {
@@ -259,22 +272,25 @@ export default function GamingSelectionModal({
     }
 
     if (ytVideoId && iframeRef.current?.contentWindow) {
-      const nextPlaying = !isPlaying;
+      const nextPlaying = !isPlayingRef.current;
+      isPlayingRef.current = nextPlaying;
+      setIsPlaying(nextPlaying);
       const func = nextPlaying ? 'playVideo' : 'pauseVideo';
       iframeRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func, args: [] }),
         '*'
       );
-      setIsPlaying(nextPlaying);
       if (videoRef.current) {
         if (nextPlaying) videoRef.current.play().catch(() => {});
         else videoRef.current.pause();
       }
     } else if (videoRef.current) {
-      if (isPlaying) {
+      if (isPlayingRef.current) {
+        isPlayingRef.current = false;
         videoRef.current.pause();
         setIsPlaying(false);
       } else {
+        isPlayingRef.current = true;
         videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
       }
     }
@@ -282,23 +298,27 @@ export default function GamingSelectionModal({
 
   const togglePlayPause = () => {
     if (ytVideoId && iframeRef.current?.contentWindow) {
-      const nextPlaying = !isPlaying;
+      const nextPlaying = !isPlayingRef.current;
+      isPlayingRef.current = nextPlaying;
+      setIsPlaying(nextPlaying);
       const func = nextPlaying ? 'playVideo' : 'pauseVideo';
       iframeRef.current.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func, args: [] }),
         '*'
       );
-      setIsPlaying(nextPlaying);
       if (videoRef.current) {
         if (nextPlaying) videoRef.current.play().catch(() => {});
         else videoRef.current.pause();
       }
     } else if (videoRef.current) {
       if (videoRef.current.paused || videoRef.current.ended) {
+        isPlayingRef.current = true;
+        setIsPlaying(true);
         videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
       } else {
-        videoRef.current.pause();
+        isPlayingRef.current = false;
         setIsPlaying(false);
+        videoRef.current.pause();
       }
     }
   };
@@ -315,6 +335,9 @@ export default function GamingSelectionModal({
     }
     if (videoRef.current) {
       videoRef.current.currentTime = targetTime;
+      if (!isPlayingRef.current) {
+        videoRef.current.pause();
+      }
     }
   };
 
@@ -330,6 +353,9 @@ export default function GamingSelectionModal({
     }
     if (videoRef.current) {
       videoRef.current.currentTime = newTime;
+      if (!isPlayingRef.current) {
+        videoRef.current.pause();
+      }
     }
   };
 
