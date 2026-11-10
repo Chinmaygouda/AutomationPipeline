@@ -82,8 +82,8 @@ export default function GamingSelectionModal({
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
 
-  // ── Dual-ROI geometry ──
-  const [gameplayRoi, setGameplayRoi] = useState<NormalizedRect>(getDefaultGameplayRoi());
+  // ── Dual-ROI geometry — Gameplay ROI defaults to 9:16 centered portrait ──
+  const [gameplayRoi, setGameplayRoi] = useState<NormalizedRect>(getCenteredPortraitRoi(1920, 1080));
   const [facecamRoi, setFacecamRoi] = useState<NormalizedRect>(getDefaultFacecamRoi());
   const [activeTool, setActiveTool] = useState<'gameplay' | 'facecam'>('gameplay');
 
@@ -860,39 +860,28 @@ export default function GamingSelectionModal({
           </div>
 
           {/* Canvas — 9:16 portrait display, fills right panel */}
-          <div className="flex-1 min-h-0 flex items-center justify-center p-4" style={{ background: '#06070c' }}>
-            <div
-              className="relative h-full"
-              style={{
-                aspectRatio: '9 / 16',
-                maxHeight: '100%',
-                maxWidth: '100%',
-                borderRadius: '12px',
-                overflow: 'hidden',
-                boxShadow: '0 0 0 1px rgba(79,70,229,0.2), 0 20px 60px rgba(0,0,0,0.8)',
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden" style={{ background: '#06070c' }}>
+            <GamingCompositeCanvas
+              className="h-full w-full flex items-center justify-center"
+              videoRef={videoRef}
+              youtubeVideoId={ytVideoId}
+              gameplayRoi={gameplayRoi}
+              facecamRoi={facecamRoi}
+              facecamPlacement={facecamPlacement}
+              facecamOutputRect={facecamOutputRect}
+              onFacecamOutputRectChange={(rect, placement) => {
+                setFacecamOutputRect(rect);
+                if (placement) setFacecamPlacement(placement);
               }}
-            >
-              <GamingCompositeCanvas
-                videoRef={videoRef}
-                youtubeVideoId={ytVideoId}
-                gameplayRoi={gameplayRoi}
-                facecamRoi={facecamRoi}
-                facecamPlacement={facecamPlacement}
-                facecamOutputRect={facecamOutputRect}
-                onFacecamOutputRectChange={(rect, placement) => {
-                  setFacecamOutputRect(rect);
-                  if (placement) setFacecamPlacement(placement);
-                }}
-                onFacecamPlacementChange={(preset) => setFacecamPlacement(preset)}
-                onResetFacecamOutput={() => {
-                  setFacecamPlacement('top-right');
-                  setFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
-                }}
-                isPlaying={isPlaying}
-                showPresets={false}
-                showReset={false}
-              />
-            </div>
+              onFacecamPlacementChange={(preset) => setFacecamPlacement(preset)}
+              onResetFacecamOutput={() => {
+                setFacecamPlacement('top-right');
+                setFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
+              }}
+              isPlaying={isPlaying}
+              showPresets={false}
+              showReset={false}
+            />
           </div>
 
           {/* ── Facecam PiP Position Controls — hidden from UI, preset logic + IDs preserved for test contract ── */}

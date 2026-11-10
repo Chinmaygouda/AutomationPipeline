@@ -188,19 +188,20 @@ export default function GamingCompositeCanvas({
     const fDest = toCanvasOverlay(facecamOutputRect, canvasWidth, canvasHeight);
 
     // Calculate gameplay framing metadata for scale-to-fill
-    calculateGameplayFraming(gCrop, canvasWidth, canvasHeight);
+    const framing = calculateGameplayFraming(gCrop, canvasWidth, canvasHeight);
+    const subCrop = framing.sourceSubCrop || gCrop;
 
     // 2. Clear canvas
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
     // 3. Layer 1: Gameplay Scale-to-Fill Framing
-    // Draw gameplay crop filling 1080x1920 canvas
+    // Draw gameplay crop filling 1080x1920 canvas without stretching
     ctx.drawImage(
       sourceDrawable,
-      gCrop.x,
-      gCrop.y,
-      gCrop.w,
-      gCrop.h,
+      subCrop.x,
+      subCrop.y,
+      subCrop.w,
+      subCrop.h,
       0,
       0,
       canvasWidth,
@@ -359,38 +360,38 @@ export default function GamingCompositeCanvas({
   ];
 
   return (
-    <div className={`flex flex-col gap-4 w-full ${className}`} id="gaming-composite-canvas-container">
-      {/* ── Preset Controls Bar ── */}
+    <div className={`flex flex-col gap-3 w-full ${className}`} id="gaming-composite-canvas-container">
+      {/* ── Facecam Preset Controls: Compact 2×2 grid + Reset ── */}
       {showPresets && (
         <div
-          className="flex items-center justify-between gap-2 p-2 rounded-2xl bg-slate-900/90 border border-slate-800/80 shadow-md"
+          className="flex items-center gap-2 p-2 rounded-2xl bg-slate-900/90 border border-slate-800/80 shadow-md"
           id="facecam-placement-presets"
         >
-          <div className="flex items-center gap-2 overflow-x-auto">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400 px-1 whitespace-nowrap">Facecam:</span>
-            <div className="inline-flex p-0.5 rounded-xl bg-slate-950/90 border border-slate-800/80 gap-1 shadow-inner">
-              {PRESET_BUTTONS.map(({ key, label, icon }) => {
-                const isActive = facecamPlacement === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    id={`preset-btn-${key}`}
-                    onClick={() => handleSelectPreset(key)}
-                    disabled={disabled}
-                    aria-pressed={isActive}
-                    className={`h-8 px-2.5 text-xs font-semibold rounded-lg transition-all flex items-center gap-1 border whitespace-nowrap ${
-                      isActive
-                        ? 'bg-amber-500/25 text-amber-300 border-amber-500/60 shadow-md shadow-amber-950/40 ring-1 ring-amber-400/40'
-                        : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <span className="text-[10px]">{icon}</span>
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1 shrink-0">PiP:</span>
+          {/* 2×2 grid of preset buttons */}
+          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-950/90 border border-slate-800/80 shadow-inner">
+            {PRESET_BUTTONS.map(({ key, label, icon }) => {
+              const isActive = facecamPlacement === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  id={`preset-btn-${key}`}
+                  onClick={() => handleSelectPreset(key)}
+                  disabled={disabled}
+                  aria-pressed={isActive}
+                  title={label}
+                  className={`h-8 px-2.5 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5 border ${
+                    isActive
+                      ? 'bg-amber-500/25 text-amber-300 border-amber-500/60 shadow ring-1 ring-amber-400/40'
+                      : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span className="text-sm leading-none">{icon}</span>
+                  <span className="hidden sm:inline text-[11px]">{label}</span>
+                </button>
+              );
+            })}
           </div>
 
           {showReset && (
@@ -399,25 +400,25 @@ export default function GamingCompositeCanvas({
               id="facecam-reset-btn"
               onClick={handleReset}
               disabled={disabled}
-              className="h-8 px-2.5 text-xs font-semibold rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-800/90 border border-slate-800/80 transition-all flex items-center gap-1 whitespace-nowrap"
+              className="h-8 w-8 ml-auto rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-800/90 border border-slate-800/80 transition-all flex items-center justify-center shrink-0"
               title="Reset Facecam Placement to Default"
             >
               <span>↺</span>
-              <span>Reset</span>
             </button>
           )}
         </div>
       )}
 
       {/* ── 9:16 Canvas Monitor Viewport ── */}
-      <div className="flex justify-center w-full py-1">
+      <div className="flex justify-center items-center w-full h-full py-1">
         <div
           ref={containerRef}
           id="composite-canvas-9-16-viewport"
-          className="relative rounded-2xl overflow-hidden border border-slate-800/90 bg-slate-950 shadow-2xl shadow-black/90 ring-1 ring-white/10 select-none"
+          className="relative rounded-2xl overflow-hidden border border-slate-700/80 bg-black shadow-2xl shadow-black ring-1 ring-white/10 select-none"
           style={{
-            width: '270px',
-            height: '480px',
+            maxHeight: '100%',
+            maxWidth: '100%',
+            height: '100%',
             aspectRatio: '9 / 16',
           }}
           onPointerMove={handlePointerMove}
