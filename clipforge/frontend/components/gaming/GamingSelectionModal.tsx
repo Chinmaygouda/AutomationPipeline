@@ -643,46 +643,6 @@ export default function GamingSelectionModal({
           className={`flex flex-col min-h-0 overflow-hidden rounded-2xl border border-white/[0.06] ${mobileView === 'preview' ? 'hidden xl:flex' : 'flex'}`}
           style={{ background: '#0a0b12', boxShadow: '0 12px 36px rgba(0,0,0,0.45)' }}
         >
-          {/* Panel label */}
-          <div
-            className="shrink-0 flex items-center justify-between px-6 py-3"
-            style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', background: '#0a0b10' }}
-          >
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-bold uppercase tracking-widest" style={{ color: '#475569' }}>
-                Source Video
-              </span>
-              {(ytVideoId || sourceVideoUrl) && (
-                <span
-                  className="text-xs font-semibold px-2.5 py-1 rounded-full flex items-center gap-1.5"
-                  style={{
-                    background: isPlaying ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.06)',
-                    color: isPlaying ? '#10b981' : '#94a3b8',
-                    border: `1px solid ${isPlaying ? 'rgba(16,185,129,0.3)' : 'rgba(255,255,255,0.1)'}`,
-                  }}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                  {isPlaying ? 'Playing' : 'Paused'}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-500 hidden sm:inline">
-                Click video to {isPlaying ? 'pause' : 'play'} · Click area to frame
-              </span>
-              <span
-                className="text-xs font-semibold px-2.5 py-1 rounded-full"
-                style={{
-                  background: activeTool === 'gameplay' ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
-                  color: activeTool === 'gameplay' ? '#10b981' : '#f59e0b',
-                  border: `1px solid ${activeTool === 'gameplay' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'}`,
-                }}
-              >
-                {activeTool === 'gameplay' ? '🎮 Gameplay (Active)' : '📷 Facecam (Active)'}
-              </span>
-            </div>
-          </div>
-
           {/* ── Video viewport ── */}
           <div className="flex-1 min-h-0 relative flex items-center justify-center p-6 sm:p-8" style={{ background: '#070810' }}>
             <div
@@ -1114,20 +1074,6 @@ export default function GamingSelectionModal({
           className={`flex flex-col min-h-0 overflow-hidden rounded-2xl border border-white/[0.06] ${mobileView === 'source' ? 'hidden xl:flex' : 'flex'}`}
           style={{ background: '#0a0b12', boxShadow: '0 12px 36px rgba(0,0,0,0.45)' }}
         >
-          {/* Panel label */}
-          <div
-            className="shrink-0 flex items-center justify-between px-6 py-3"
-            style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', background: '#0a0b10' }}
-          >
-            <span className="text-xs font-bold uppercase tracking-widest" style={{ color: '#475569' }}>
-              Live 9:16 Preview
-            </span>
-            <span
-              className="font-mono text-xs font-semibold px-2.5 py-1 rounded-full"
-              style={{ color: '#4f46e5', background: 'rgba(79,70,229,0.08)', border: '1px solid rgba(79,70,229,0.15)' }}
-            >1080×1920</span>
-          </div>
-
           {/* Canvas — 9:16 portrait display, fills right panel */}
           <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden" style={{ background: '#06070c' }}>
             <GamingCompositeCanvas
