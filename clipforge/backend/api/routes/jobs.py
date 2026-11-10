@@ -350,6 +350,41 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
     return {"message": "Job cancelled successfully", "job_id": job_id, "status": "cancelled"}
 
 
+@router.post("/cancel-all-failed")
+async def cancel_all_failed_jobs(include_test: bool = True, db: AsyncSession = Depends(get_db)):
+    """
+    Cancel all jobs currently in FAILED state.
+    Transitions their status to CANCELLED and marks error_message as 'Cancelled by user'.
+    """
+    now = datetime.now(timezone.utc)
+    query = select(Job).where(Job.status == JobStatus.FAILED.value)
+    if not include_test:
+        query = query.where(Job.is_test == False)
+
+    result = await db.execute(query)
+    failed_jobs = result.scalars().all()
+
+    cancelled_count = 0
+    for job in failed_jobs:
+        job.status = JobStatus.CANCELLED.value
+        job.current_step = "Cancelled"
+        job.error_message = "Cancelled by user"
+        job.completed_at = now
+        job.updated_at = now
+        cancelled_count += 1
+
+        if job.video_id:
+            from backend.models.models import Video, VideoProcessingStatus
+            v_res = await db.execute(select(Video).where(Video.id == job.video_id))
+            video = v_res.scalar_one_or_none()
+            if video and video.processing_status in (VideoProcessingStatus.FAILED.value, VideoProcessingStatus.PROCESSING.value):
+                video.processing_status = VideoProcessingStatus.CANCELLED.value
+                video.processing_error = "Cancelled by user"
+
+    await db.commit()
+    return {"message": f"Successfully cancelled {cancelled_count} failed job(s)", "cancelled_count": cancelled_count}
+
+
 @router.websocket("/ws/{job_id}")
 async def job_status_ws(websocket: WebSocket, job_id: str):
     """

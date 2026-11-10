@@ -10,6 +10,7 @@ import {
   getJobHistory,
   getJob,
   cancelJob,
+  cancelAllFailedJobs,
   getJobStats,
   retryJob,
   type QueueStats,
@@ -848,6 +849,20 @@ export default function DashboardPage() {
     }
   };
 
+  const [isCancellingFailed, setIsCancellingFailed] = useState(false);
+  const handleCancelAllFailed = async () => {
+    if (!confirm('Cancel all failed processes? They will be permanently marked as cancelled.')) return;
+    setIsCancellingFailed(true);
+    try {
+      await cancelAllFailedJobs();
+      setTimeout(refreshAll, 400);
+    } catch (e: any) {
+      alert(`Failed to cancel failed processes: ${e.message}`);
+    } finally {
+      setIsCancellingFailed(false);
+    }
+  };
+
   const handleDeleteJob = async (id: string) => {
     if (!confirm('Delete this job record from the list?')) return;
     try {
@@ -1351,30 +1366,50 @@ export default function DashboardPage() {
 
           {/* ── Queue Breakdown Pills ── */}
           {queueStats && queueStats.queue && (
-            <div style={{
-              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(52px, 1fr))', gap: 6, marginBottom: 14, minWidth: 0,
-              padding: 8, background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)'
-            }}>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>ACTIVE</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#6366f1' }}>{queueStats.queue.active}</div>
+            <div style={{ marginBottom: 14 }}>
+              <div style={{
+                display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(52px, 1fr))', gap: 6, marginBottom: queueStats.queue.failed > 0 ? 8 : 0, minWidth: 0,
+                padding: 8, background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)'
+              }}>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>ACTIVE</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#6366f1' }}>{queueStats.queue.active}</div>
+                </div>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>PENDING</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#f59e0b' }}>{queueStats.queue.pending}</div>
+                </div>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>DONE</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>{queueStats.queue.done}</div>
+                </div>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>FAILED</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#ef4444' }}>{queueStats.queue.failed}</div>
+                </div>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>CANCELLED</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#94a3b8' }}>{queueStats.queue.cancelled ?? 0}</div>
+                </div>
               </div>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>PENDING</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#f59e0b' }}>{queueStats.queue.pending}</div>
-              </div>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>DONE</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>{queueStats.queue.done}</div>
-              </div>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>FAILED</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#ef4444' }}>{queueStats.queue.failed}</div>
-              </div>
-              <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>CANCELLED</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#94a3b8' }}>{queueStats.queue.cancelled ?? 0}</div>
-              </div>
+
+              {queueStats.queue.failed > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
+                  <button
+                    onClick={handleCancelAllFailed}
+                    disabled={isCancellingFailed}
+                    style={{
+                      background: 'rgba(239,68,68,0.1)', color: '#ef4444',
+                      border: '1px solid rgba(239,68,68,0.3)', borderRadius: 6,
+                      padding: '3px 8px', fontSize: 10, fontWeight: 600, cursor: 'pointer',
+                      display: 'inline-flex', alignItems: 'center', gap: 4,
+                    }}
+                    title="Cancel all failed processes and clear failure status"
+                  >
+                    {isCancellingFailed ? 'Cancelling...' : '✕ Cancel All Failed'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1383,25 +1418,42 @@ export default function DashboardPage() {
             <div style={{
               marginBottom: 14, padding: '10px 12px', borderRadius: 10,
               background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.25)',
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center'
+              display: 'flex', flexDirection: 'column', gap: 6,
             }}>
-              <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>
-                  ⚠️ Last Fail: {queueStats.last_failure.source_title?.slice(0, 30)}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0, flex: 1, paddingRight: 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#ef4444' }}>
+                    ⚠️ Failed: {queueStats.last_failure.source_title?.slice(0, 30)}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {queueStats.last_failure.error}
+                  </div>
                 </div>
-                <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {queueStats.last_failure.error}
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    onClick={() => handleCancelJob(queueStats.last_failure!.job_id)}
+                    style={{
+                      background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)', border: '1px solid var(--border)', borderRadius: 6,
+                      padding: '4px 8px', fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap'
+                    }}
+                    title="Dismiss and cancel this failure"
+                  >
+                    ✕ Cancel
+                  </button>
+                  <button
+                    onClick={() => handleManualRetry(queueStats.last_failure!.job_id)}
+                    style={{
+                      background: '#ef4444', color: '#fff', border: 'none', borderRadius: 6,
+                      padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap'
+                    }}
+                  >
+                    🔄 Retry
+                  </button>
                 </div>
               </div>
-              <button
-                onClick={() => handleManualRetry(queueStats.last_failure!.job_id)}
-                style={{
-                  background: '#ef4444', color: '#fff', border: 'none', borderRadius: 6,
-                  padding: '4px 10px', fontSize: 11, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap'
-                }}
-              >
-                🔄 Retry
-              </button>
+              <div style={{ fontSize: 10, color: '#94a3b8', fontStyle: 'italic' }}>
+                ℹ️ Not retried automatically · User manual action required
+              </div>
             </div>
           )}
 

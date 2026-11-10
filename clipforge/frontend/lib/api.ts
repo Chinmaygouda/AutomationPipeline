@@ -662,6 +662,8 @@ export const listJobs = (params?: { filter_type?: 'active' | 'history'; limit?: 
 export const getActiveJobs = () => request<Job[]>('/api/jobs/active');
 export const getJobHistory = (limit: number = 24) => request<Job[]>(`/api/jobs/history?limit=${limit}`);
 export const cancelJob = (id: string) => request<any>(`/api/jobs/${id}`, { method: 'DELETE' });
+export const cancelAllFailedJobs = (includeTest: boolean = false) =>
+  request<{ message: string; cancelled_count: number }>(`/api/jobs/cancel-all-failed${includeTest ? '?include_test=true' : ''}`, { method: 'POST' });
 export const getJobStats = (includeTest: boolean = false) =>
   request<QueueStats>(`/api/jobs/stats${includeTest ? '?include_test=true' : ''}`);
 export const retryJob = (id: string) => request<any>(`/api/jobs/${id}/retry`, { method: 'POST' });

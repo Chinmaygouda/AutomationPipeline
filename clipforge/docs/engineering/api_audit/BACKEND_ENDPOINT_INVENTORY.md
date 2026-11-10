@@ -370,6 +370,12 @@
 - **Purpose:** Bidirectional WebSocket stream pushing granular pipeline progress events (downloading -> transcription -> scoring -> rendering -> output validation).
 - **Current Status:** Verified working.
 
+#### `BE-JOB-010` — Cancel All Failed Jobs
+- **Method & Path:** `POST /api/jobs/cancel-all-failed`
+- **Router / Handler:** `backend/api/routes/jobs.py:353` (`cancel_all_failed_jobs`)
+- **Purpose:** Bulk cancels all jobs in `failed` state, transitioning their status to `cancelled` with `error_message = 'Cancelled by user'` and releasing locks. Clears failed queue count and error banners.
+- **Current Status:** Verified working.
+
 ---
 
 ### Group 5: Channels & Autonomous Monitoring (`backend/api/routes/channels.py`)
