@@ -60,9 +60,9 @@ export interface RenderOffsets {
 export type FacecamPreset = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 /**
- * Corner resize handles for interactive bounding boxes.
+ * Corner and edge resize handles for interactive bounding boxes.
  */
-export type ResizeHandle = 'nw' | 'ne' | 'se' | 'sw';
+export type ResizeHandle = 'nw' | 'ne' | 'se' | 'sw' | 'n' | 's' | 'e' | 'w';
 
 /**
  * Display pixel coordinates for CSS positioning.
@@ -369,6 +369,42 @@ export function calculateResize(
       height = (y0 + h0) - newY;
       break;
     }
+    case 'n': {
+      // Anchor: Bottom edge (y0 + h0). x and width remain constant.
+      const newY = Math.max(0.0, Math.min(y0 + h0 - minSize, y0 + deltaNormY));
+      x = x0;
+      y = newY;
+      width = w0;
+      height = (y0 + h0) - newY;
+      break;
+    }
+    case 's': {
+      // Anchor: Top edge (y0). x and width remain constant.
+      const b = Math.max(y0 + minSize, Math.min(1.0, y0 + h0 + deltaNormY));
+      x = x0;
+      y = y0;
+      width = w0;
+      height = b - y0;
+      break;
+    }
+    case 'w': {
+      // Anchor: Right edge (x0 + w0). y and height remain constant.
+      const newX = Math.max(0.0, Math.min(x0 + w0 - minSize, x0 + deltaNormX));
+      x = newX;
+      y = y0;
+      width = (x0 + w0) - newX;
+      height = h0;
+      break;
+    }
+    case 'e': {
+      // Anchor: Left edge (x0). y and height remain constant.
+      const r = Math.max(x0 + minSize, Math.min(1.0, x0 + w0 + deltaNormX));
+      x = x0;
+      y = y0;
+      width = r - x0;
+      height = h0;
+      break;
+    }
   }
 
   return {
@@ -457,6 +493,48 @@ export function getDefaultGameplayRoi(): NormalizedRect {
     y: 0.0,
     width: 1.0,
     height: 1.0,
+  };
+}
+
+/**
+ * Calculates a centered 9:16 portrait crop in normalized coordinate space [0.0, 1.0]
+ * for a source video of dimensions srcW x srcH.
+ * For standard 16:9 landscape (1920x1080), normalized height is 1.0,
+ * normalized width is (1080 * 9/16) / 1920 = 607.5 / 1920 ≈ 0.3164, centered at x ≈ 0.3418.
+ */
+export function getCenteredPortraitRoi(
+  srcW: number = 1920,
+  srcH: number = 1080,
+  targetAspect: number = 9 / 16
+): NormalizedRect {
+  const w = srcW > 0 ? srcW : 1920;
+  const h = srcH > 0 ? srcH : 1080;
+  const srcAspect = w / h;
+
+  let normW: number;
+  let normH: number;
+  let x: number;
+  let y: number;
+
+  if (srcAspect >= targetAspect) {
+    // Landscape or wider than 9:16: Full height, crop width
+    normH = 1.0;
+    normW = Math.min(1.0, (h * targetAspect) / w);
+    x = Math.max(0.0, (1.0 - normW) / 2);
+    y = 0.0;
+  } else {
+    // Taller than 9:16: Full width, crop height
+    normW = 1.0;
+    normH = Math.min(1.0, (w / targetAspect) / h);
+    x = 0.0;
+    y = Math.max(0.0, (1.0 - normH) / 2);
+  }
+
+  return {
+    x: Math.round(x * 10000) / 10000,
+    y: Math.round(y * 10000) / 10000,
+    width: Math.round(normW * 10000) / 10000,
+    height: Math.round(normH * 10000) / 10000,
   };
 }
 

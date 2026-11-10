@@ -78,7 +78,10 @@ export default function GamingSelectionModal({
   // ── Video playback state ──
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoContainerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const justDraggedRef = useRef<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [showPlayPulse, setShowPlayPulse] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
 
@@ -152,6 +155,64 @@ export default function GamingSelectionModal({
     if (video) setCurrentTime(video.currentTime);
   };
 
+  const ytVideoId = sourceVideoType === 'url' ? extractYouTubeVideoId(urlInput) : null;
+
+  // ── Sync YouTube playback state from iframe API ──
+  useEffect(() => {
+    const handleMessage = (e: MessageEvent) => {
+      try {
+        const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+        if (data && data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number') {
+          const state = data.info.playerState;
+          if (state === 1) setIsPlaying(true);
+          else if (state === 2 || state === 0) setIsPlaying(false);
+        }
+      } catch (_) {}
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
+
+  const handleIframeLoad = () => {
+    if (iframeRef.current?.contentWindow) {
+      try {
+        iframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'listening', id: 'gaming-youtube-preview-frame' }),
+          '*'
+        );
+      } catch (_) {}
+    }
+  };
+
+  const handleVideoBackdropClick = (e: React.MouseEvent) => {
+    if (dragState || justDraggedRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('#gameplay-roi-box') || target.closest('#facecam-roi-box')) {
+      return;
+    }
+
+    if (ytVideoId && iframeRef.current?.contentWindow) {
+      const nextPlaying = !isPlaying;
+      const func = nextPlaying ? 'playVideo' : 'pauseVideo';
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func, args: [] }),
+        '*'
+      );
+      setIsPlaying(nextPlaying);
+      setShowPlayPulse(true);
+      setTimeout(() => setShowPlayPulse(false), 600);
+    } else if (videoRef.current) {
+      if (isPlaying) {
+        videoRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+      setShowPlayPulse(true);
+      setTimeout(() => setShowPlayPulse(false), 600);
+    }
+  };
+
   const togglePlayPause = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -187,69 +248,83 @@ export default function GamingSelectionModal({
   ) => {
     e.preventDefault();
     e.stopPropagation();
-    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch (_) {}
     setActiveTool(roiType);
     const initialRect = roiType === 'gameplay' ? { ...gameplayRoi } : { ...facecamRoi };
     setDragState({ roiType, opType, handle, startX: e.clientX, startY: e.clientY, initialRect });
   };
 
-  const handleContainerPointerMove = (e: React.PointerEvent) => {
-    if (!dragState || !videoContainerRef.current) return;
-    const containerRect = videoContainerRef.current.getBoundingClientRect();
-    if (containerRect.width <= 0 || containerRect.height <= 0) return;
+  // ── Window drag listeners for buttery-smooth ROI repositioning & resizing ──
+  useEffect(() => {
+    if (!dragState) return;
 
-    const offsets = calculateRenderOffsets(
-      containerRect.width, containerRect.height,
-      videoDimensions.width, videoDimensions.height
-    );
-    if (offsets.renderWidth <= 0 || offsets.renderHeight <= 0) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!videoContainerRef.current) return;
+      justDraggedRef.current = true;
+      const containerRect = videoContainerRef.current.getBoundingClientRect();
+      if (containerRect.width <= 0 || containerRect.height <= 0) return;
 
-    const deltaNormX = (e.clientX - dragState.startX) / offsets.renderWidth;
-    const deltaNormY = (e.clientY - dragState.startY) / offsets.renderHeight;
+      const offsets = calculateRenderOffsets(
+        containerRect.width, containerRect.height,
+        videoDimensions.width, videoDimensions.height
+      );
+      if (offsets.renderWidth <= 0 || offsets.renderHeight <= 0) return;
 
-    let updatedRect: NormalizedRect;
-    if (dragState.opType === 'move') {
-      updatedRect = applyDrag(dragState.initialRect, deltaNormX, deltaNormY);
-    } else if (dragState.opType === 'resize' && dragState.handle) {
-      let resized = calculateResize(dragState.initialRect, dragState.handle, deltaNormX, deltaNormY, MIN_ROI_SIZE);
+      const deltaNormX = (e.clientX - dragState.startX) / offsets.renderWidth;
+      const deltaNormY = (e.clientY - dragState.startY) / offsets.renderHeight;
 
-      if (dragState.roiType === 'gameplay' && aspectLock === '9:16') {
-        const srcW = videoDimensions.width > 0 ? videoDimensions.width : 1920;
-        const srcH = videoDimensions.height > 0 ? videoDimensions.height : 1080;
-        const normAspect = (9 / 16) * (srcH / srcW);
-        const { x: x0, y: y0, width: w0, height: h0 } = dragState.initialRect;
-        const h = dragState.handle;
-        let w = resized.width;
-        let ht = resized.height;
-        switch (h) {
-          case 'se': { ht = Math.min(ht, (1.0 - x0) / normAspect, 1.0 - y0); w = ht * normAspect; resized = { x: x0, y: y0, width: w, height: ht }; break; }
-          case 'ne': { w = Math.min(w, 1.0 - x0); ht = w / normAspect; let nY = y0 + h0 - ht; if (nY < 0) { nY = 0; ht = y0 + h0; w = ht * normAspect; } resized = { x: x0, y: nY, width: w, height: ht }; break; }
-          case 'sw': { ht = Math.min(ht, 1.0 - y0); w = ht * normAspect; let nX = x0 + w0 - w; if (nX < 0) { nX = 0; w = x0 + w0; ht = w / normAspect; } resized = { x: nX, y: y0, width: w, height: ht }; break; }
-          case 'nw': { w = Math.min(w, x0 + w0); ht = w / normAspect; let nY2 = y0 + h0 - ht; let nX2 = x0 + w0 - w; if (nY2 < 0) { nY2 = 0; ht = y0 + h0; w = ht * normAspect; nX2 = x0 + w0 - w; } resized = { x: nX2, y: nY2, width: w, height: ht }; break; }
-          case 'n': { w = ht * normAspect; const cX = x0 + w0 / 2; const nX3 = Math.max(0, Math.min(1 - w, cX - w / 2)); resized = { x: nX3, y: resized.y, width: w, height: ht }; break; }
-          case 's': { w = ht * normAspect; const cX2 = x0 + w0 / 2; const nX4 = Math.max(0, Math.min(1 - w, cX2 - w / 2)); resized = { x: nX4, y: y0, width: w, height: ht }; break; }
-          case 'w': { ht = w / normAspect; const cY = y0 + h0 / 2; const nY3 = Math.max(0, Math.min(1 - ht, cY - ht / 2)); resized = { x: resized.x, y: nY3, width: w, height: ht }; break; }
-          case 'e': { ht = w / normAspect; const cY2 = y0 + h0 / 2; const nY4 = Math.max(0, Math.min(1 - ht, cY2 - ht / 2)); resized = { x: x0, y: nY4, width: w, height: ht }; break; }
+      let updatedRect: NormalizedRect;
+      if (dragState.opType === 'move') {
+        updatedRect = applyDrag(dragState.initialRect, deltaNormX, deltaNormY);
+      } else if (dragState.opType === 'resize' && dragState.handle) {
+        let resized = calculateResize(dragState.initialRect, dragState.handle, deltaNormX, deltaNormY, MIN_ROI_SIZE);
+
+        if (dragState.roiType === 'gameplay' && aspectLock === '9:16') {
+          const srcW = videoDimensions.width > 0 ? videoDimensions.width : 1920;
+          const srcH = videoDimensions.height > 0 ? videoDimensions.height : 1080;
+          const normAspect = (9 / 16) * (srcH / srcW);
+          const { x: x0, y: y0, width: w0, height: h0 } = dragState.initialRect;
+          const h = dragState.handle;
+          let w = resized.width;
+          let ht = resized.height;
+          switch (h) {
+            case 'se': { ht = Math.min(ht, (1.0 - x0) / normAspect, 1.0 - y0); w = ht * normAspect; resized = { x: x0, y: y0, width: w, height: ht }; break; }
+            case 'ne': { w = Math.min(w, 1.0 - x0); ht = w / normAspect; let nY = y0 + h0 - ht; if (nY < 0) { nY = 0; ht = y0 + h0; w = ht * normAspect; } resized = { x: x0, y: nY, width: w, height: ht }; break; }
+            case 'sw': { ht = Math.min(ht, 1.0 - y0); w = ht * normAspect; let nX = x0 + w0 - w; if (nX < 0) { nX = 0; w = x0 + w0; ht = w / normAspect; } resized = { x: nX, y: y0, width: w, height: ht }; break; }
+            case 'nw': { w = Math.min(w, x0 + w0); ht = w / normAspect; let nY2 = y0 + h0 - ht; let nX2 = x0 + w0 - w; if (nY2 < 0) { nY2 = 0; ht = y0 + h0; w = ht * normAspect; nX2 = x0 + w0 - w; } resized = { x: nX2, y: nY2, width: w, height: ht }; break; }
+            case 'n': { w = ht * normAspect; const cX = x0 + w0 / 2; const nX3 = Math.max(0, Math.min(1 - w, cX - w / 2)); resized = { x: nX3, y: resized.y, width: w, height: ht }; break; }
+            case 's': { w = ht * normAspect; const cX2 = x0 + w0 / 2; const nX4 = Math.max(0, Math.min(1 - w, cX2 - w / 2)); resized = { x: nX4, y: y0, width: w, height: ht }; break; }
+            case 'w': { ht = w / normAspect; const cY = y0 + h0 / 2; const nY3 = Math.max(0, Math.min(1 - ht, cY - ht / 2)); resized = { x: resized.x, y: nY3, width: w, height: ht }; break; }
+            case 'e': { ht = w / normAspect; const cY2 = y0 + h0 / 2; const nY4 = Math.max(0, Math.min(1 - ht, cY2 - ht / 2)); resized = { x: x0, y: nY4, width: w, height: ht }; break; }
+          }
         }
+        updatedRect = clampNormalizedRect(resized, MIN_ROI_SIZE);
+      } else {
+        return;
       }
-      updatedRect = clampNormalizedRect(resized, MIN_ROI_SIZE);
-    } else {
-      return;
-    }
 
-    if (dragState.roiType === 'gameplay') {
-      setGameplayRoi(updatedRect);
-    } else {
-      setFacecamRoi(updatedRect);
-    }
-  };
+      if (dragState.roiType === 'gameplay') {
+        setGameplayRoi(updatedRect);
+      } else {
+        setFacecamRoi(updatedRect);
+      }
+    };
 
-  const handleContainerPointerUp = (e: React.PointerEvent) => {
-    if (dragState) {
-      try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch (_) {}
+    const handlePointerUp = () => {
       setDragState(null);
-    }
-  };
+      setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 100);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [dragState, videoDimensions, aspectLock]);
 
   // ── Reset controls ──
   const handleResetGameplayRoi = () => setGameplayRoi(getDefaultGameplayRoi());
@@ -296,7 +371,6 @@ export default function GamingSelectionModal({
 
   if (!isOpen) return null;
 
-  const ytVideoId = sourceVideoType === 'url' ? extractYouTubeVideoId(urlInput) : null;
   void displayToNormalized;
 
   // ── Handle cursor map ──
@@ -450,23 +524,33 @@ export default function GamingSelectionModal({
               </span>
               {(ytVideoId || sourceVideoUrl) && (
                 <span
-                  className="text-xs font-semibold px-2.5 py-1 rounded-full"
-                  style={{ background: 'rgba(16,185,129,0.12)', color: '#10b981', border: '1px solid rgba(16,185,129,0.2)' }}
+                  className="text-xs font-semibold px-2.5 py-1 rounded-full flex items-center gap-1.5"
+                  style={{
+                    background: isPlaying ? 'rgba(16,185,129,0.15)' : 'rgba(255,255,255,0.06)',
+                    color: isPlaying ? '#10b981' : '#94a3b8',
+                    border: `1px solid ${isPlaying ? 'rgba(16,185,129,0.3)' : 'rgba(255,255,255,0.1)'}`,
+                  }}
                 >
-                  Loaded
+                  <span className={`w-1.5 h-1.5 rounded-full ${isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                  {isPlaying ? 'Playing' : 'Paused'}
                 </span>
               )}
             </div>
-            <span
-              className="text-xs font-semibold px-2.5 py-1 rounded-full"
-              style={{
-                background: activeTool === 'gameplay' ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
-                color: activeTool === 'gameplay' ? '#10b981' : '#f59e0b',
-                border: `1px solid ${activeTool === 'gameplay' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'}`,
-              }}
-            >
-              {activeTool === 'gameplay' ? '🎮 Gameplay · 9:16 locked' : '📷 Facecam · freely resizable'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                Click video to {isPlaying ? 'pause' : 'play'} · Click area to frame
+              </span>
+              <span
+                className="text-xs font-semibold px-2.5 py-1 rounded-full"
+                style={{
+                  background: activeTool === 'gameplay' ? 'rgba(16,185,129,0.1)' : 'rgba(245,158,11,0.1)',
+                  color: activeTool === 'gameplay' ? '#10b981' : '#f59e0b',
+                  border: `1px solid ${activeTool === 'gameplay' ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'}`,
+                }}
+              >
+                {activeTool === 'gameplay' ? '🎮 Gameplay (Active)' : '📷 Facecam (Active)'}
+              </span>
+            </div>
           </div>
 
           {/* ── Video viewport ── */}
@@ -474,7 +558,7 @@ export default function GamingSelectionModal({
             <div
               ref={videoContainerRef}
               id="gaming-source-video-container"
-              className="relative w-full max-h-full select-none"
+              className="relative w-full max-h-full select-none cursor-pointer"
               style={{
                 aspectRatio: '16/9',
                 background: '#000',
@@ -482,20 +566,20 @@ export default function GamingSelectionModal({
                 overflow: 'hidden',
                 boxShadow: '0 0 0 1px rgba(255,255,255,0.08), 0 24px 60px rgba(0,0,0,0.9)',
               }}
-              onPointerMove={handleContainerPointerMove}
-              onPointerUp={handleContainerPointerUp}
-              onPointerCancel={handleContainerPointerUp}
+              onClick={handleVideoBackdropClick}
             >
               {/* YouTube embed */}
               {ytVideoId && (
                 <iframe
+                  ref={iframeRef}
                   id="gaming-youtube-preview-frame"
                   src={`https://www.youtube-nocookie.com/embed/${ytVideoId}?enablejsapi=1&rel=0&modestbranding=1`}
                   title="YouTube Source Video Preview"
+                  onLoad={handleIframeLoad}
                   style={{
                     position: 'absolute', inset: 0, width: '100%', height: '100%',
                     border: 'none',
-                    pointerEvents: interactionMode === 'playback' ? 'auto' : 'none',
+                    pointerEvents: 'none',
                   }}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
@@ -516,6 +600,18 @@ export default function GamingSelectionModal({
                 />
               )}
 
+              {/* Play/Pause Pulse indicator */}
+              {showPlayPulse && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30 transition-all duration-300">
+                  <div
+                    className="w-16 h-16 rounded-full bg-black/75 backdrop-blur-md border border-white/20 flex items-center justify-center text-white text-2xl shadow-2xl"
+                    style={{ animation: 'ping 0.5s cubic-bezier(0, 0, 0.2, 1) 1' }}
+                  >
+                    {isPlaying ? '▶' : '⏸'}
+                  </div>
+                </div>
+              )}
+
               {/* Empty state */}
               {!sourceVideoUrl && !ytVideoId && (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-5">
@@ -529,8 +625,7 @@ export default function GamingSelectionModal({
 
               {/* ── ROI Overlay layer ── */}
               <div
-                className="absolute inset-0"
-                style={{ pointerEvents: interactionMode === 'edit' ? 'auto' : 'none' }}
+                className="absolute inset-0 pointer-events-none z-10"
               >
                 {/* ── GAMEPLAY ROI — Emerald, 9:16 locked ── */}
                 <div
@@ -539,6 +634,10 @@ export default function GamingSelectionModal({
                   role="region"
                   aria-label="Gameplay Region of Interest. Drag to reposition."
                   onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'move')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTool('gameplay');
+                  }}
                   style={{
                     position: 'absolute',
                     left: `${gameplayRoi.x * 100}%`,
@@ -547,10 +646,11 @@ export default function GamingSelectionModal({
                     height: `${gameplayRoi.height * 100}%`,
                     boxSizing: 'border-box',
                     cursor: 'move',
+                    pointerEvents: 'auto',
                   }}
                   className={`rounded-sm border-2 bg-emerald-500/15 transition-[border-color,box-shadow] ${
-                    activeTool === 'gameplay' && interactionMode === 'edit'
-                      ? 'border-emerald-500 shadow-[0_0_0_1px_rgba(16,185,129,0.2),inset_0_0_40px_rgba(16,185,129,0.04)]'
+                    activeTool === 'gameplay'
+                      ? 'border-emerald-500 shadow-[0_0_0_1px_rgba(16,185,129,0.3),inset_0_0_40px_rgba(16,185,129,0.06)] ring-1 ring-emerald-400/50'
                       : 'border-emerald-500/40 hover:border-emerald-500/70'
                   }`}
                 >
@@ -563,7 +663,7 @@ export default function GamingSelectionModal({
                     🎮 Gameplay · 9:16
                   </div>
 
-                  {/* Handles — always in DOM; visibility controlled by class */}
+                  {/* Handles — corner and edge */}
                   <div
                     id="gameplay-handle-nw"
                     data-handle="nw"
@@ -571,8 +671,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from nw handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'nw')}
-                    className={`gameplay-handle absolute -top-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['nw'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -top-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['nw'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-ne"
@@ -581,8 +682,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from ne handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'ne')}
-                    className={`gameplay-handle absolute -top-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['ne'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -top-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['ne'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-sw"
@@ -591,8 +693,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from sw handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'sw')}
-                    className={`gameplay-handle absolute -bottom-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['sw'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -bottom-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['sw'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-se"
@@ -601,8 +704,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from se handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'se')}
-                    className={`gameplay-handle absolute -bottom-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['se'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -bottom-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['se'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-n"
@@ -611,8 +715,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from n handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'n')}
-                    className={`gameplay-handle absolute -top-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['n'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -top-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['n'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-s"
@@ -621,8 +726,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from s handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 's')}
-                    className={`gameplay-handle absolute -bottom-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['s'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -bottom-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['s'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-w"
@@ -631,8 +737,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from w handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'w')}
-                    className={`gameplay-handle absolute -left-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['w'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -left-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['w'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="gameplay-handle-e"
@@ -641,8 +748,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize gameplay from e handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'resize', 'e')}
-                    className={`gameplay-handle absolute -right-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['e'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`gameplay-handle absolute -right-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'gameplay' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #10b981', cursor: handleCursorMap['e'], pointerEvents: 'auto' }}
                   />
                 </div>
 
@@ -653,6 +761,10 @@ export default function GamingSelectionModal({
                   role="region"
                   aria-label="Facecam Region of Interest. Drag to reposition."
                   onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'move')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveTool('facecam');
+                  }}
                   style={{
                     position: 'absolute',
                     left: `${facecamRoi.x * 100}%`,
@@ -661,10 +773,11 @@ export default function GamingSelectionModal({
                     height: `${facecamRoi.height * 100}%`,
                     boxSizing: 'border-box',
                     cursor: 'move',
+                    pointerEvents: 'auto',
                   }}
                   className={`rounded-sm border-2 bg-amber-500/20 transition-[border-color,box-shadow] ${
-                    activeTool === 'facecam' && interactionMode === 'edit'
-                      ? 'border-amber-400 shadow-[0_0_0_1px_rgba(245,158,11,0.2),inset_0_0_40px_rgba(245,158,11,0.04)]'
+                    activeTool === 'facecam'
+                      ? 'border-amber-400 shadow-[0_0_0_1px_rgba(245,158,11,0.3),inset_0_0_40px_rgba(245,158,11,0.06)] ring-1 ring-amber-400/50'
                       : 'border-amber-400/40 hover:border-amber-400/70'
                   }`}
                 >
@@ -677,7 +790,7 @@ export default function GamingSelectionModal({
                     📷 Facecam · Free
                   </div>
 
-                  {/* Facecam handles — always in DOM */}
+                  {/* Facecam corner handles */}
                   <div
                     id="facecam-handle-nw"
                     data-handle="nw"
@@ -685,8 +798,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize facecam from nw handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'nw')}
-                    className={`facecam-handle absolute -top-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['nw'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -top-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['nw'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="facecam-handle-ne"
@@ -695,8 +809,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize facecam from ne handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'ne')}
-                    className={`facecam-handle absolute -top-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['ne'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -top-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['ne'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="facecam-handle-sw"
@@ -705,8 +820,9 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize facecam from sw handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'sw')}
-                    className={`facecam-handle absolute -bottom-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['sw'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -bottom-2 -left-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['sw'], pointerEvents: 'auto' }}
                   />
                   <div
                     id="facecam-handle-se"
@@ -715,8 +831,55 @@ export default function GamingSelectionModal({
                     tabIndex={0}
                     aria-label="Resize facecam from se handle"
                     onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'se')}
-                    className={`facecam-handle absolute -bottom-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' && interactionMode === 'edit' ? '' : 'hidden'}`}
-                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['se'] }}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -bottom-2 -right-2 w-4 h-4 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['se'], pointerEvents: 'auto' }}
+                  />
+
+                  {/* Facecam edge handles */}
+                  <div
+                    id="facecam-handle-n"
+                    data-handle="n"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from n handle"
+                    onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'n')}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -top-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['n'], pointerEvents: 'auto' }}
+                  />
+                  <div
+                    id="facecam-handle-s"
+                    data-handle="s"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from s handle"
+                    onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 's')}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -bottom-2 left-1/2 -translate-x-1/2 w-6 h-3 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['s'], pointerEvents: 'auto' }}
+                  />
+                  <div
+                    id="facecam-handle-w"
+                    data-handle="w"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from w handle"
+                    onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'w')}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -left-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['w'], pointerEvents: 'auto' }}
+                  />
+                  <div
+                    id="facecam-handle-e"
+                    data-handle="e"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from e handle"
+                    onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'resize', 'e')}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`facecam-handle absolute -right-2 top-1/2 -translate-y-1/2 w-3 h-6 rounded-sm shadow-lg hover:scale-125 transition-transform ${activeTool === 'facecam' ? '' : 'hidden'}`}
+                    style={{ background: '#fff', border: '2px solid #f59e0b', cursor: handleCursorMap['e'], pointerEvents: 'auto' }}
                   />
                 </div>
               </div>
