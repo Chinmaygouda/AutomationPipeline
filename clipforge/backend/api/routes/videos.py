@@ -136,16 +136,16 @@ async def process_youtube_url(
         elif hasattr(is_test, "default"):
             is_test_val = bool(is_test.default)
 
+    # Auto-detect synthetic test fixtures and test URLs
+    if not is_test_val and url:
+        from backend.services.queue_manager import SYNTHETIC_URL_PREFIXES
+        if any(url.startswith(prefix) for prefix in SYNTHETIC_URL_PREFIXES) or any(
+            marker in url.lower() for marker in ("mock", "test", "stale", "errvid", "dqw4w9wgxcq")
+        ):
+            is_test_val = True
+
     if hasattr(shot_schedule, "default"):
         shot_schedule = shot_schedule.default
-    is_test_val = False
-    if is_test is not None:
-        if isinstance(is_test, bool):
-            is_test_val = is_test
-        elif isinstance(is_test, str):
-            is_test_val = is_test.lower() in ("true", "1", "yes")
-        elif hasattr(is_test, "default"):
-            is_test_val = bool(is_test.default)
 
     if hasattr(gaming_layout, "default"):
         gaming_layout = gaming_layout.default

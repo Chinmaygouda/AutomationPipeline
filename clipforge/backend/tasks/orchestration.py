@@ -60,12 +60,12 @@ def handle_pipeline_failure_task(request, exc, traceback, job_id=None, clip_id=N
         except Exception as e:
             logger.error(f"Failed to notify studio batch or set completed_at for job failure: {e}")
 
-        # Trigger queue drain to let next queued manual job start
-        try:
-            from backend.services.queue_manager import trigger_queue_drain_background
-            trigger_queue_drain_background()
-        except Exception as q_err:
-            logger.warning(f"Failed to trigger queue drain on job failure: {q_err}")
+    # Trigger queue drain to let next queued manual job start on any pipeline failure (job or clip)
+    try:
+        from backend.services.queue_manager import trigger_queue_drain_background
+        trigger_queue_drain_background()
+    except Exception as q_err:
+        logger.warning(f"Failed to trigger queue drain on pipeline failure: {q_err}")
 
 
 
@@ -248,6 +248,64 @@ def stale_recovery_task():
         session.commit()
         
     logger.info(f"Recovered {recovered} stale tasks.")
+
+
+@celery_app.task(name="backend.tasks.orchestration.stale_job_recovery_task")
+def stale_job_recovery_task():
+    """
+    Periodic task (Celery Beat) that finds in-flight jobs without updates for > 30 minutes,
+    marks them cancelled (if is_test) or failed (if not is_test), and triggers queue drain.
+    In-flight statuses: pending, downloading, validating, transcribing, analyzing, selecting, clipping_in_progress.
+    """
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Job, JobStatus
+    from datetime import datetime, timezone, timedelta
+
+    logger.info("Running stale job recovery task...")
+    now = datetime.now(timezone.utc)
+    threshold = now - timedelta(minutes=30)
+    in_flight_statuses = [
+        JobStatus.PENDING.value,
+        JobStatus.DOWNLOADING.value,
+        JobStatus.VALIDATING.value,
+        JobStatus.TRANSCRIBING.value,
+        JobStatus.ANALYZING.value,
+        JobStatus.SELECTING.value,
+        JobStatus.CLIPPING_IN_PROGRESS.value,
+    ]
+
+    recovered = 0
+    with SyncSessionLocal() as session:
+        stale_jobs = session.query(Job).filter(
+            Job.status.in_(in_flight_statuses),
+            Job.updated_at < threshold,
+        ).all()
+
+        for job in stale_jobs:
+            target_status = JobStatus.CANCELLED.value if job.is_test else JobStatus.FAILED.value
+            logger.warning(
+                f"Job {job.id} (status: {job.status}, is_test: {job.is_test}, updated_at: {job.updated_at}) "
+                f"is stale (>30m). Transitioning to {target_status}."
+            )
+            job.status = target_status
+            job.current_step = "Timed out" if not job.is_test else "Cancelled"
+            job.error_message = "Stale execution timeout (inactivity > 30m)" if not job.is_test else "Purged stale test execution"
+            job.completed_at = now
+            job.updated_at = now
+            recovered += 1
+
+        session.commit()
+
+    if recovered > 0:
+        logger.info(f"Stale job recovery completed: transitioned {recovered} stale jobs.")
+
+    try:
+        from backend.services.queue_manager import trigger_queue_drain_background
+        trigger_queue_drain_background()
+    except Exception as q_err:
+        logger.warning(f"Failed to trigger queue drain in stale_job_recovery_task: {q_err}")
+
+    return {"recovered": recovered}
 
 
 def resolve_video_decision_sync(

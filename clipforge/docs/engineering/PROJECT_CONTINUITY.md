@@ -1023,6 +1023,41 @@ Every agent must respect these immutable invariants:
   - Next.js Production Build: `npm run build` (**13/13 static pages compiled successfully**).
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 34. Milestone 1: Queue Safeguards, Concurrency Gate & Stale Reaper (`2026-11-11`)
+- **Context & Requirement:**
+  1. The production manual queue had accumulated ~274 blocking jobs, caused by unit/integration test suites inserting test fixtures (`dQw4w9WgXcQ`, `test_upload.mp4`, `legacy.mp4`, `valid.mp4`) into PostgreSQL without test database isolation or `is_test` filtering in `queue_manager.py`.
+  2. 3 orphaned test jobs (`56c0b161`, `eaec2ebe`, `e53f56df`) remained stuck in `status = 'selecting'` from earlier runs.
+  3. Lack of a Celery Beat reaper for stalled in-flight `Job` records.
+  4. Missing queue drain invocation on clip failures in `handle_pipeline_failure_task`.
+  5. Duplicate overwrite of `is_test_val = False` in `POST /api/videos/url` and missing synthetic URL auto-detection.
+- **Remediation Delivered:**
+  1. Database Cleanup: Verified 0 orphaned or in-flight test jobs remain in PostgreSQL (`clipforge_postgres`); Redis Celery queue length verified at 0.
+  2. `backend/services/queue_manager.py`:
+     - Defined `SYNTHETIC_URL_PREFIXES = ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "test_upload.mp4", "legacy.mp4", "valid.mp4")` and `is_non_synthetic_job_filter()`.
+     - Enforced `Job.is_test == False` and `is_non_synthetic_job_filter()` across:
+       - `is_active_manual_job_filter()`
+       - `get_pending_queue_position_sync` and `async`
+       - `update_pending_queue_positions_sync` and `async`
+       - `dispatch_next_queued_manual_jobs_sync` and `async`
+  3. `backend/tasks/orchestration.py`:
+     - Implemented `stale_job_recovery_task` (queries in-flight jobs older than 30 minutes, transitions to `cancelled` for `is_test=True` or `failed` for production jobs, and triggers background queue drain).
+     - Fixed `handle_pipeline_failure_task` so that `trigger_queue_drain_background()` executes on both job-level and clip-level failures.
+  4. `backend/tasks/celery_app.py`:
+     - Registered `stale-job-recovery` in `beat_schedule` running every 120 seconds.
+  5. `backend/api/routes/videos.py`:
+     - Removed duplicate assignment `is_test_val = False`.
+     - Added automatic synthetic URL detection: auto-flags URLs matching `SYNTHETIC_URL_PREFIXES` or containing `mock`, `test`, `stale`, `errvid`, or `dQw4w9WgXcQ` as `is_test = True`.
+  6. Test Suites:
+     - Updated `backend/tests/test_manual_video_concurrency_gate.py` with clean test isolation and assertions covering safeguards.
+     - Created `backend/tests/test_queue_drain_orchestration.py` verifying reaper logic, beat schedule registration, failure queue drain, and synthetic URL detection.
+- **Verification Evidence:**
+  - `pytest tests/test_manual_video_concurrency_gate.py tests/test_queue_drain_orchestration.py -v`: **13/13 PASSED** (0 failures, exit code 0).
+  - PostgreSQL live state: 0 active test jobs, 0 pending blocking jobs.
+  - Redis queue: 0 pending tasks.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
 

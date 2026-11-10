@@ -17,7 +17,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, Tuple
 
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, not_
 from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +32,13 @@ if not logger.handlers:
     logger.propagate = False
 
 MAX_CONCURRENT_MANUAL_JOBS = 5
+
+SYNTHETIC_URL_PREFIXES = (
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "test_upload.mp4",
+    "legacy.mp4",
+    "valid.mp4",
+)
 
 ACTIVE_PROCESSING_STATUSES = [
     JobStatus.DOWNLOADING.value,
@@ -48,15 +55,29 @@ def is_manual_job_filter():
     return or_(Job.channel_id.is_(None), Job.channel_id == "")
 
 
+def is_non_synthetic_job_filter():
+    """
+    Return SQL filter excluding synthetic test fixture URLs.
+    Allows NULL source_url (unassigned or initial jobs), but rejects known synthetic prefixes.
+    """
+    return or_(
+        Job.source_url.is_(None),
+        and_(*[not_(Job.source_url.startswith(prefix)) for prefix in SYNTHETIC_URL_PREFIXES]),
+    )
+
+
 def is_active_manual_job_filter():
     """
     Return SQL filter matching manual jobs currently occupying active processing capacity.
     Includes:
-    - Jobs in active processing pipeline stages (downloading, validating, transcribing, analyzing, selecting, clipping)
-    - Jobs dispatched to Celery awaiting worker execution (status='pending' AND celery_task_id IS NOT NULL)
+    - Non-test manual jobs in active processing pipeline stages (downloading, validating, transcribing, analyzing, selecting, clipping)
+    - Non-test manual jobs dispatched to Celery awaiting worker execution (status='pending' AND celery_task_id IS NOT NULL)
+    Excludes test fixtures (Job.is_test == True) and synthetic fixture URLs.
     """
     return and_(
         is_manual_job_filter(),
+        Job.is_test == False,
+        is_non_synthetic_job_filter(),
         or_(
             Job.status.in_(ACTIVE_PROCESSING_STATUSES),
             and_(Job.status == JobStatus.PENDING.value, Job.celery_task_id.is_not(None)),
@@ -102,6 +123,8 @@ def get_pending_queue_position_sync(session: Session, job_id: Optional[str] = No
             earlier_count = (
                 session.query(func.count(Job.id))
                 .filter(is_manual_job_filter())
+                .filter(Job.is_test == False)
+                .filter(is_non_synthetic_job_filter())
                 .filter(Job.status == JobStatus.PENDING.value)
                 .filter(Job.celery_task_id.is_(None))
                 .filter(Job.created_at < target_job.created_at)
@@ -112,6 +135,8 @@ def get_pending_queue_position_sync(session: Session, job_id: Optional[str] = No
     total_pending = (
         session.query(func.count(Job.id))
         .filter(is_manual_job_filter())
+        .filter(Job.is_test == False)
+        .filter(is_non_synthetic_job_filter())
         .filter(Job.status == JobStatus.PENDING.value)
         .filter(Job.celery_task_id.is_(None))
         .scalar()
@@ -131,6 +156,8 @@ async def get_pending_queue_position_async(db: AsyncSession, job_id: Optional[st
             stmt = (
                 select(func.count(Job.id))
                 .where(is_manual_job_filter())
+                .where(Job.is_test == False)
+                .where(is_non_synthetic_job_filter())
                 .where(Job.status == JobStatus.PENDING.value)
                 .where(Job.celery_task_id.is_(None))
                 .where(Job.created_at < target_job.created_at)
@@ -147,6 +174,8 @@ async def get_pending_queue_position_async(db: AsyncSession, job_id: Optional[st
     stmt = (
         select(func.count(Job.id))
         .where(is_manual_job_filter())
+        .where(Job.is_test == False)
+        .where(is_non_synthetic_job_filter())
         .where(Job.status == JobStatus.PENDING.value)
         .where(Job.celery_task_id.is_(None))
     )
@@ -223,6 +252,8 @@ def update_pending_queue_positions_sync(session: Session) -> None:
     pending_jobs = (
         session.query(Job)
         .filter(is_manual_job_filter())
+        .filter(Job.is_test == False)
+        .filter(is_non_synthetic_job_filter())
         .filter(Job.status == JobStatus.PENDING.value)
         .filter(Job.celery_task_id.is_(None))
         .order_by(Job.created_at.asc())
@@ -238,6 +269,8 @@ async def update_pending_queue_positions_async(db: AsyncSession) -> None:
     stmt = (
         select(Job)
         .where(is_manual_job_filter())
+        .where(Job.is_test == False)
+        .where(is_non_synthetic_job_filter())
         .where(Job.status == JobStatus.PENDING.value)
         .where(Job.celery_task_id.is_(None))
         .order_by(Job.created_at.asc())
@@ -275,6 +308,8 @@ def dispatch_next_queued_manual_jobs_sync(session: Optional[Session] = None) -> 
         pending_jobs = (
             s.query(Job)
             .filter(is_manual_job_filter())
+            .filter(Job.is_test == False)
+            .filter(is_non_synthetic_job_filter())
             .filter(Job.status == JobStatus.PENDING.value)
             .filter(Job.celery_task_id.is_(None))
             .order_by(Job.created_at.asc())
@@ -333,6 +368,8 @@ async def dispatch_next_queued_manual_jobs_async(db: Optional[AsyncSession] = No
         stmt = (
             select(Job)
             .where(is_manual_job_filter())
+            .where(Job.is_test == False)
+            .where(is_non_synthetic_job_filter())
             .where(Job.status == JobStatus.PENDING.value)
             .where(Job.celery_task_id.is_(None))
             .order_by(Job.created_at.asc())
