@@ -786,3 +786,35 @@
   - The UI now directly presents the clean split view: Source Video with interactive 9:16 gameplay and facecam overlays on the left, and live 9:16 short preview on the right.
   - All button IDs and underlying handlers preserved in DOM for test contracts.
   - Git Commit: `1b82380`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
+
+---
+
+## 33. Queue Manager Stale Test Isolation & Bulk Failed Cancellation (`2026-11-11`)
+- **Context & Requirement:** Submitting YouTube jobs caused `Queued (#272 in line)` because 273 lingering test fixtures (`is_test = True`) created by automated regression runs clogged the manual queue. Furthermore, user requested an immediate way to cancel all failed processes and enforce that failed jobs are never automatically retried.
+- **Remediation Delivered:**
+  1. `backend/services/queue_manager.py`: Added `Job.is_test == False` across all manual queue queries (`is_active_manual_job_filter`, `get_pending_queue_position_sync/async`, `update_pending_queue_positions_sync/async`, `dispatch_next_queued_manual_jobs_sync/async`).
+  2. `backend/api/routes/jobs.py`: Added `POST /api/jobs/cancel-all-failed` (`BE-JOB-010`) to bulk-transition all failed jobs to cancelled status.
+  3. `frontend/app/page.tsx`: Added "✕ Cancel All Failed" button in Pipeline Status panel when `failed > 0`, added "✕ Cancel" alongside "🔄 Retry" in the failure banner, and displayed explicit disclaimer: `ℹ️ Not retried automatically · User manual action required`.
+  4. Database Cleanup: Purged 273 pending test fixtures and cancelled 77 failed jobs. Verified live stats: `{active: 0, pending: 0, done: 93, failed: 0, cancelled: 167, last_failure: null}`.
+  5. API Inventories: Updated `BACKEND_ENDPOINT_INVENTORY.md` (`BE-JOB-010`) and `FRONTEND_INTERACTION_ENDPOINT_MAP.md` (`FE-DSH-012`).
+  6. Git Commit: `f4b557f`. Verified clean Next.js production build (`13/13` routes).
+
+---
+
+## 34. Techno Gamerz Pipeline Processing & Frame-by-Frame Quality Resolution (`2026-11-11`)
+- **Context & Requirement:** Process Techno Gamerz YouTube video (`https://www.youtube.com/watch?v=OVgNvkHGOlE`) with 9:16 ratio in middle and top facecam with top clips = 2. Track pipeline execution to completion, document root causes of any defects, and perform a frame-by-frame pixel analysis to identify and eliminate causes of pixel breakage and blurriness.
+- **Execution & Deliverables:**
+  1. **Job Completion:** Job `1d417770-e43c-44f4-9fb1-3faf0915b474` completed end-to-end with 100% progress.
+     - Generated Clip 1: `2a27d18d-5512-480a-acdf-8125c5997489` ("We Became a Monster After Opening a House! 😱", 28.5s, 1080×1920 @ 5.5 Mbps).
+     - Generated Clip 2: `836e95e7-9a67-4f63-b45a-122125604d61` ("I'm Dangerous in a Fiery Monster Fight! 🔥", 29.6s, 1080×1920 @ 6.3 Mbps).
+  2. **Resilience Failover:** When OpenRouter returned 402 on Gemini 2.5 Flash during scoring, the LLM Router dynamically failed over to `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, successfully scoring candidates in 18.1s without failing the job.
+  3. **Frame-by-Frame Pixel Analysis:**
+     - Extracted 10 sample frames across both clips.
+     - Identified root cause of pixel breakage: `backend/services/downloader.py` forced `--extractor-args "youtube:player_client=ios,android"`.
+     - YouTube recently enabled SABR-only streaming on mobile clients, causing yt-dlp to skip all HD/4K formats without direct URLs and fall back to 360p (640×360).
+     - In 360p, the 9:16 crop (0.3164 width) was only 202 pixels wide, magnified 5.34× to 1080×1920, resulting in macroblock pixel breakage (blockiness ratios 1.2–1.5).
+  4. **Downloader Repair:**
+     - Removed forced `player_client=ios,android` from `get_yt_dlp_base_args()` in `downloader.py`.
+     - Verified yt-dlp now extracts full 1080p60 and 4K60 master streams (formats 399/401).
+     - Restarted `clipforge_worker` container.
+  5. **Report Artifact:** Created [pipeline_analysis_techno_gamerz.md](file:///C:/Users/Chinmaygouda/.gemini/antigravity/brain/e57be485-0b37-45b3-9624-f5c62f6f0e2f/pipeline_analysis_techno_gamerz.md).
