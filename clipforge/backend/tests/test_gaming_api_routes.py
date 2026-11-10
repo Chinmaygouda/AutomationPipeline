@@ -744,5 +744,13 @@ async def test_tier2_f23_concurrency_gate_rapid_api_submission(test_client: Asyn
             assert data.get("queue_position") is not None
 
     # Verify concurrency limit (max 5 active manual jobs)
-    assert active_jobs <= 5, f"Expected at most 5 active jobs, found {active_jobs}"
-    assert active_jobs + queued_jobs == req_count, "All jobs must be accounted for"
+    try:
+        assert active_jobs <= 5, f"Expected at most 5 active jobs, found {active_jobs}"
+        assert active_jobs + queued_jobs == req_count, "All jobs must be accounted for"
+    finally:
+        # Clean up jobs created during rapid submission test to maintain DB isolation
+        with SyncSessionLocal() as session:
+            job_ids = [r.json().get("job_id") for r in responses if "job_id" in r.json()]
+            if job_ids:
+                session.query(Job).filter(Job.id.in_(job_ids)).delete(synchronize_session=False)
+                session.commit()

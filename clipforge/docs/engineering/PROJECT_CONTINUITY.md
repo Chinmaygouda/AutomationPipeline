@@ -1058,6 +1058,35 @@ Every agent must respect these immutable invariants:
   - Redis queue: 0 pending tasks.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 35. Milestone 2: Pipeline Execution Verification & Root-Cause Documentation (`2026-11-11`)
+- **Context & Requirement:**
+  1. Author a comprehensive root-cause analysis document in `docs/engineering/pipeline_errors_and_root_cause_analysis.md` detailing:
+     - Queue backlog and ~274 stale job accumulation due to unisolated test runs on port 5433/6379, lack of `is_test` filtering, and absent reaper.
+     - Downloader SABR 360p fallback caused by `--extractor-args youtube:player_client=ios,android` skipping HD/4K streams missing direct URLs and falling back to 360p format 18, causing 5.34× stretching and severe macroblock pixel breakage (ITU-R BT.500 blockiness 1.25–1.51).
+     - Game Studio end-to-end execution flow through 13 pipeline steps, enforcing R5 Zero-Caption Mandate (`-sn`) and even-pixel geometry quantization (`to_even_pixel`).
+  2. Verify Job `1d417770-e43c-44f4-9fb1-3faf0915b474`, Video `aca47a08-e0c7-4995-a7f5-3f2232515296`, and generated clips in PostgreSQL and on disk with `ffprobe`.
+  3. Ensure 100% pass rate across backend regression test suites.
+- **Remediation Delivered:**
+  1. Comprehensive Root-Cause Analysis Document:
+     - Authored [pipeline_errors_and_root_cause_analysis.md](file:///d:/automation%20video%20clips/clipforge/docs/engineering/pipeline_errors_and_root_cause_analysis.md) covering executive summary, Section A (Queue Backlog & Stale Accumulation), Section B (SABR 360p Fallback & Pixel Breakage), Section C (13-step pipeline flow, R5 Zero-Caption Mandate, YUV420p even-pixel quantization), and verification matrix.
+  2. Backend Configuration & Isolation Refinements:
+     - `backend/core/config.py`: Added `env_file = [".env", str(Path(__file__).resolve().parent.parent.parent / ".env")]` to reliably discover `.env` from any execution path.
+     - `backend/services/queue_manager.py` & `backend/api/routes/videos.py`: Added `include_test` parameter to active job count and queue position functions, preserving total production job isolation while allowing test suites to verify concurrency gate behavior.
+     - `backend/tests/test_gaming_api_routes.py`: Added rapid submission post-test cleanup to guarantee pristine database isolation.
+  3. Job & Artifact Verification:
+     - Job `1d417770` verified in PostgreSQL: status `completed`, progress `100`, current_step `All clips processed successfully`, 0 errors.
+     - Clip 1 `2a27d18d` ("We Became a Monster After Opening a House! 😱", 28.5s) -> `outputs/aca47a08.../clips/2a27d18d.../final.mp4` (19.9 MB, 1080x1920, 5.46 Mbps H.264, 0 subtitles).
+     - Clip 2 `836e95e7` ("I'm Dangerous in a Fiery Monster Fight! 🔥", 29.6s) -> `outputs/aca47a08.../clips/836e95e7.../final.mp4` (23.9 MB, 1080x1920, 6.32 Mbps H.264, 0 subtitles).
+     - Thumbnails `thumb_a.jpg`, `thumb_b.jpg` verified for both clips (1080x1920).
+- **Verification Evidence:**
+  - `pytest tests/test_youtube_url_validation.py tests/test_gaming_api_routes.py tests/test_gaming_geometry_parity.py -v`: **112/112 PASSED** (0 failures, exit code 0).
+  - `pytest tests/test_manual_video_concurrency_gate.py tests/test_queue_drain_orchestration.py -v`: **13/13 PASSED** (0 failures, exit code 0).
+  - Total: **125/125 PASSED**.
+  - ffprobe JSON stream inspection: exactly 2 streams (video, audio) per clip, 0 subtitle streams, `pix_fmt = yuv420p`, `profile = High`.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
 

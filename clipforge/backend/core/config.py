@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     ]
 
     class Config:
-        env_file = ".env"
+        env_file = [".env", str(Path(__file__).resolve().parent.parent.parent / ".env")]
         env_file_encoding = "utf-8"
         extra = "ignore"
 

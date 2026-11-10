@@ -418,7 +418,7 @@ async def process_youtube_url(
         dispatch_celery_job,
     )
 
-    active_count = await get_active_manual_jobs_count_async(db)
+    active_count = await get_active_manual_jobs_count_async(db, include_test=is_test_val)
     if active_count < MAX_CONCURRENT_MANUAL_JOBS:
         task_id = dispatch_celery_job(job_id, dispatch_kwargs)
         job.celery_task_id = task_id
@@ -426,7 +426,7 @@ async def process_youtube_url(
         await db.commit()
         return {"job_id": job_id, "message": "Processing started", "url": url, "queued": False}
     else:
-        position = await get_pending_queue_position_async(db, job_id)
+        position = await get_pending_queue_position_async(db, job_id, include_test=is_test_val)
         job.current_step = format_queue_step(position)
         await db.commit()
         return {
@@ -945,7 +945,7 @@ async def upload_video_file(
         dispatch_celery_job,
     )
 
-    active_count = await get_active_manual_jobs_count_async(db)
+    active_count = await get_active_manual_jobs_count_async(db, include_test=is_test_val)
     if active_count < MAX_CONCURRENT_MANUAL_JOBS:
         task_id = dispatch_celery_job(job_id, dispatch_kwargs)
         job.celery_task_id = task_id
@@ -953,7 +953,7 @@ async def upload_video_file(
         await db.commit()
         return {"job_id": job_id, "message": "Upload received, processing started", "queued": False}
     else:
-        position = await get_pending_queue_position_async(db, job_id)
+        position = await get_pending_queue_position_async(db, job_id, include_test=is_test_val)
         job.current_step = format_queue_step(position)
         await db.commit()
         return {
