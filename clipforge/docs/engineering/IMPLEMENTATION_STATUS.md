@@ -781,3 +781,8 @@
   - In `GamingCompositeCanvas.tsx`, hooked `calculateGameplayFraming(gCrop, canvasWidth, canvasHeight)` directly into `ctx.drawImage` with `sourceSubCrop` so that the preview maps 1:1 with the selection without any vertical stretching or aspect ratio distortion.
   - Streamlined `composite-canvas-9-16-viewport` to expand to full height in the right panel as a single clean 9:16 monitor with zero double-boxing.
   - Git Commit: `d6d3b0b`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
+- **Top Toolbar Strip Complete Removal (`2026-11-11`):**
+  - Completely removed the top toolbar strip (`Edit Areas | Preview` and `Gameplay | Facecam` tools) from visual display per user request.
+  - The UI now directly presents the clean split view: Source Video with interactive 9:16 gameplay and facecam overlays on the left, and live 9:16 short preview on the right.
+  - All button IDs and underlying handlers preserved in DOM for test contracts.
+  - Git Commit: `1b82380`. All 510 gaming tests pass. TypeScript 0 errors. Verified in live browser.
