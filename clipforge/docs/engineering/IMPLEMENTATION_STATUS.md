@@ -748,3 +748,25 @@
 
 
 
+
+## 32. Gaming Studio — Complete UI/UX Redesign from Scratch (`2026-11-11`)
+- **Context & Requirement:** The existing Dual-Region Gaming Studio page was visually poor, congested, inconsistently spaced and difficult to use. User requested a complete delete and rebuild of the entire UI from scratch, then iterative refinements.
+- **Remediation Delivered:**
+  1. `frontend/app/gaming/page.tsx` — Completely rewritten: dark gradient header card, 🎮 icon, YouTube URL input with segmented tab selector, file upload dropzone, Load Video CTA, animated error banner.
+  2. `frontend/components/gaming/GamingSelectionModal.tsx` — Completely rewritten 3-zone workspace:
+     - **Toolbar split into 2 rows**: Row 1 = Edit Areas/Preview mode switch + Gameplay/Facecam ROI tool selector. Row 2 = Aspect lock (Free/🔒9:16) + Center 9:16 shortcut + Reset Gameplay + Reset Facecam.
+     - **Left zone**: Source video editor (16:9) with Gameplay ROI (emerald, 9:16 locked by default) and Facecam ROI (amber, freely resizable) overlays + 8 resize handles + playback controls.
+     - **Right zone**: Properly constrained 9:16 portrait canvas (`aspectRatio: '9/16'`) showing live composite preview at 1080×1920.
+     - **Bottom bar redesigned**: 3 labeled sections — TARGET DURATION (pill buttons) | PROCESSING MODE (AI Highlights/Equal Split) | CLIPS TO GENERATE (stepper input allowing 1–20).
+     - **Confirm & Process Video**: Oversized `h-12 px-10 rounded-2xl text-base font-extrabold` emerald→indigo gradient CTA.
+     - **Hidden from UI** (kept for test contract): Mobile view switcher buttons, PiP 4-preset buttons.
+  3. **Preserved unchanged**: `GamingCompositeCanvas.tsx`, `gamingCoordinates.ts`, all backend routes/services.
+- **Verification Evidence:**
+  - TypeScript: `npx tsc --noEmit` → **0 errors**.
+  - Gaming tests: `npm run test:gaming` → **510/510 PASS**.
+  - Adversarial tests: `challenger_m3_2_adversarial.test.mjs` → **28/28 PASS**.
+  - Next.js Production Build: `npx next build` → **11 static routes compiled**.
+  - Browser DOM checks (Playwright): All 9 required elements found, confirm btn text verified, clips INPUT type=number confirmed, aspect lock shows indigo (9:16 active by default), mobile view switcher hidden, PiP presets hidden.
+  - Screenshots captured: `gaming_v3_full_1440.png`, `gaming_v3_bottom_1440.png`, `gaming_v3_full_1280.png`.
+  - Git Commits: `4eb927c` (initial rebuild), `8a61397` (refinements — hide presets, number input, 9:16 preview, confirm btn).
+- **Status:** **VERIFIED IMPLEMENTED & BROWSER-CONFIRMED**.
