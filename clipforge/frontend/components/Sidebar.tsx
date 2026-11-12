@@ -240,6 +240,7 @@ export default function Sidebar() {
           <Link
             key={item.href}
             href={item.href}
+            prefetch={false}
             className={`sidebar-link${pathname === item.href ? ' active' : ''}`}
           >
             <span style={{ fontSize: 16 }}>{item.icon}</span>

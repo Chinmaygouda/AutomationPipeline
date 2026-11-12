@@ -15,7 +15,6 @@ import {
   retryJob,
   type QueueStats,
 } from '@/lib/api';
-import LayoutThumbnailSelector from '@/components/LayoutThumbnailSelector';
 import ProcessVideoModal, { ProcessVideoConfig } from '@/components/ProcessVideoModal';
 import PodcastSelectionModal, { PodcastProcessingConfig } from '@/components/PodcastSelectionModal';
 
@@ -967,7 +966,8 @@ export default function DashboardPage() {
           config.enableHook,
           config.targetLanguage,
           targetDuration,
-          segmentationStrategy
+          segmentationStrategy,
+          config.destinationIds
         );
         setBatchUrls('');
         setIsPendingBatch(false);
@@ -988,6 +988,7 @@ export default function DashboardPage() {
           clipMode: config.clipMode,
           targetDuration: targetDuration,
           segmentationStrategy: segmentationStrategy,
+          destinationIds: config.destinationIds,
         });
         if (res.job_id) {
           setUrl('');
@@ -1011,7 +1012,8 @@ export default function DashboardPage() {
           config.maxClipDuration,
           config.clipMode,
           targetDuration,
-          segmentationStrategy
+          segmentationStrategy,
+          config.destinationIds
         );
         if (res.job_id) {
           setShowModal(false);
@@ -1039,25 +1041,45 @@ export default function DashboardPage() {
     setError('');
 
     try {
-      const res = await submitYouTubeUrl(config.url, {
-        numClips: config.clipsCount,
-        clipsCount: config.clipsCount,
-        maxClipDuration: config.targetDuration,
-        targetDuration: config.targetDuration,
-        clipMode: config.clipMode,
-        reframeMode: config.composition === 'stacked' ? 'stacked_16_9' : 'center_crop',
-        regions: config.regions,
-        podcastComposition: config.composition,
-        shotSchedule: config.shotSchedule,
-      });
+      const reframeMode = config.composition === 'stacked' ? 'stacked_16_9' : 'center_crop';
+      let res: any;
 
-      if (res.job_id) {
+      if (config.sourceType === 'file' && config.file) {
+        res = await uploadVideoFile(config.file, {
+          numClips: config.clipsCount,
+          clipsCount: config.clipsCount,
+          maxClipDuration: config.targetDuration,
+          targetDuration: config.targetDuration,
+          clipMode: config.clipMode,
+          reframeMode,
+          regions: config.regions,
+          podcastComposition: config.composition,
+          shotSchedule: config.shotSchedule,
+          destinationIds: config.destinationIds,
+        });
+      } else {
+        res = await submitYouTubeUrl(config.url || '', {
+          numClips: config.clipsCount,
+          clipsCount: config.clipsCount,
+          maxClipDuration: config.targetDuration,
+          targetDuration: config.targetDuration,
+          clipMode: config.clipMode,
+          reframeMode,
+          regions: config.regions,
+          podcastComposition: config.composition,
+          shotSchedule: config.shotSchedule,
+          destinationIds: config.destinationIds,
+        });
+      }
+
+      if (res && res.job_id) {
         setShowPodcastModal(false);
         setUrl('');
+        setPendingFile(null);
         setPodcastModalError('');
         setTimeout(refreshAll, 800);
       } else {
-        const msg = res.detail || 'Failed to start podcast processing';
+        const msg = res?.detail || 'Failed to start podcast processing';
         setPodcastModalError(msg);
         setError(msg);
       }
@@ -1134,21 +1156,6 @@ export default function DashboardPage() {
               >
                 Bulk / Batch
               </button>
-              <button
-                id="podcast-interview-mode-btn"
-                onClick={() => setShowPodcastModal(true)}
-                style={{
-                  padding: '4px 12px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
-                  background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.25), rgba(139, 92, 246, 0.25))',
-                  color: '#93c5fd',
-                  fontWeight: 600,
-                  display: 'flex', alignItems: 'center', gap: 5,
-                  border: '1px solid rgba(59, 130, 246, 0.4)',
-                }}
-              >
-                <span>🎙️</span>
-                <span>Podcast / Interview</span>
-              </button>
             </div>
           </div>
 
@@ -1175,27 +1182,6 @@ export default function DashboardPage() {
                   style={{ whiteSpace: 'nowrap' }}
                 >
                   {loading ? '⏳' : '⚡ Generate'}
-                </button>
-              </div>
-              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <button
-                  type="button"
-                  id="podcast-quick-launch-link"
-                  onClick={() => setShowPodcastModal(true)}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#60a5fa',
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    padding: 0,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    textDecoration: 'underline',
-                  }}
-                >
-                  <span>🎙️ Podcast or Interview? Draw & select speaker areas</span>
                 </button>
               </div>
               {url.trim().length > 0 && !extractYouTubeVideoId(url.trim()) && (
@@ -1228,82 +1214,6 @@ export default function DashboardPage() {
               </button>
             </div>
           )}
-
-          {/* ── Clips per Video count (Only shown for AI Highlights mode) ── */}
-          {clipMode === 'ai_highlights' ? (
-            <div style={{ marginBottom: 20 }}>
-              <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 8 }}>Clips per Video</label>
-              <input
-                type="number"
-                min="1"
-                max="10"
-                className="input-field"
-                value={clipsCount}
-                onChange={e => setClipsCount(parseInt(e.target.value) || 3)}
-                style={{ width: '100px' }}
-              />
-            </div>
-          ) : (
-            <div style={{
-              marginBottom: 20, padding: '12px 14px', borderRadius: 10,
-              background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)',
-              color: '#a5b4fc', fontSize: 12, display: 'flex', alignItems: 'center', gap: 8
-            }}>
-              <span>⚡</span>
-              <span><strong>Equal Split Mode Active:</strong> Clip count is automatically computed to cover 100% of the video in max 49s Shorts clips.</span>
-            </div>
-          )}
-
-
-          {/* ── Clip Generation Mode toggle ── */}
-          <div style={{ marginBottom: 20 }}>
-            <label style={{ fontSize: 13, color: 'var(--text-secondary)', display: 'block', marginBottom: 10 }}>
-              Clip Generation Mode
-            </label>
-            <div style={{
-              display: 'inline-flex', borderRadius: 10, overflow: 'hidden',
-              border: '1px solid var(--border)', background: 'var(--bg-secondary)',
-            }}>
-              {(
-                [['ai_highlights', '🧠 AI Highlights'], ['equal_split', '✂️ Equal Split']] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  onClick={() => setClipMode(mode)}
-                  style={{
-                    padding: '8px 18px', fontSize: 13, fontWeight: 600,
-                    cursor: 'pointer', border: 'none', transition: 'all 0.15s',
-                    background: clipMode === mode
-                      ? 'linear-gradient(135deg,#6366f1,#8b5cf6)'
-                      : 'transparent',
-                    color: clipMode === mode ? '#fff' : 'var(--text-secondary)',
-                    borderRight: mode === 'ai_highlights' ? '1px solid var(--border)' : 'none',
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
-              {clipMode === 'ai_highlights'
-                ? 'AI detects and scores the most engaging viral moments.'
-                : 'Divides the entire video into equal-duration clips (≤ 49s max limit) with 100% timeline coverage.'}
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-            <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>OR</span>
-            <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
-          </div>
-
-          {/* ── Layout Mode selector (Visual Thumbnail Selector) ── */}
-          <div style={{ marginBottom: 24 }}>
-            <LayoutThumbnailSelector
-              value={reframeMode || 'blur'}
-              onChange={val => setReframeMode(val)}
-            />
-          </div>
 
           <div
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
@@ -1547,6 +1457,7 @@ export default function DashboardPage() {
 
       {/* ── Modernized YouTube Processing Configuration Modal ── */}
       <ProcessVideoModal
+        key={showModal ? (pendingUrl || 'modal-open') : 'modal-closed'}
         isOpen={showModal}
         onClose={() => {
           if (!isSubmittingModal) {
@@ -1585,6 +1496,7 @@ export default function DashboardPage() {
         }}
         onConfirm={confirmAndProcessPodcast}
         initialUrl={url.trim()}
+        initialFile={pendingFile}
         isSubmitting={isSubmittingPodcastModal}
         errorMessage={podcastModalError}
       />

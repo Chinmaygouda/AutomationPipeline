@@ -191,8 +191,10 @@ export default function GamingCompositeCanvas({
     const framing = calculateGameplayFraming(gCrop, canvasWidth, canvasHeight);
     const subCrop = framing.sourceSubCrop || gCrop;
 
-    // 2. Clear canvas
+    // 2. Clear canvas and configure high-quality bicubic interpolation
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     // 3. Layer 1: Gameplay Scale-to-Fill Framing
     // Draw gameplay crop filling 1080x1920 canvas without stretching
@@ -449,8 +451,9 @@ export default function GamingCompositeCanvas({
           />
 
           {/* Interactive Facecam PiP Overlay Box */}
-          <div
-            id="facecam-pip-overlay-box"
+          {Boolean(videoElement || (videoRef && videoRef.current) || youtubeVideoId) && (
+            <div
+              id="facecam-pip-overlay-box"
             tabIndex={disabled ? -1 : 0}
             role="region"
             aria-label="Facecam Picture-in-Picture overlay. Drag to reposition."
@@ -517,6 +520,7 @@ export default function GamingCompositeCanvas({
               </>
             )}
           </div>
+          )}
         </div>
       </div>
 

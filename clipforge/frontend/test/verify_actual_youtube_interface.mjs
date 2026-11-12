@@ -15,6 +15,14 @@ async function verifyActualYouTubeInterface() {
   await modalDialog.waitFor({ state: 'visible', timeout: 10000 });
   console.log('[VERIFY] GamingSelectionModal is visible.');
 
+  // Input YouTube URL and click Load Video
+  console.log('[VERIFY] Loading YouTube URL...');
+  const input = page.locator('#gaming-youtube-url-input');
+  await input.fill('https://www.youtube.com/watch?v=OVgNvkHGOlE');
+  const loadBtn = page.locator('#open-gaming-studio-url-btn');
+  await loadBtn.click();
+  await page.waitForTimeout(2000);
+
   // Verify YouTube iframe is rendered with pointer-events auto
   const ytIframe = page.locator('#gaming-youtube-preview-frame');
   await ytIframe.waitFor({ state: 'attached', timeout: 10000 });
@@ -59,3 +67,4 @@ verifyActualYouTubeInterface().catch((err) => {
   console.error('[VERIFY FAILED]', err);
   process.exit(1);
 });
+

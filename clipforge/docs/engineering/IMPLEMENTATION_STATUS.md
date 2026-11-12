@@ -843,3 +843,52 @@
      - `pytest tests/test_manual_video_concurrency_gate.py tests/test_queue_drain_orchestration.py -v`: **13/13 PASSED**.
      - Total: **125/125 PASSED**.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
+---
+
+## 36. Milestone 48: Podcast & Interview Studio Local System Storage Video Upload (2026-11-12)
+- Scope:
+  1. Enhanced upload_video_file (POST /api/videos/upload) in backend/api/routes/videos.py to accept multipart regions, podcast_composition, and shot_schedule.
+  2. Extended uploadVideoFile client in frontend/lib/api.ts to forward regions, podcastComposition, and shotSchedule.
+  3. Added Source Mode switcher tab ([YouTube URL] [System Storage]) in PodcastSelectionModal.tsx with drag-and-drop file dropzone and HTML5 video preview.
+  4. Updated app/podcasts/page.tsx and app/page.tsx to route local files directly via uploadVideoFile.
+- Verification:
+  - node --test frontend/test/podcast_selection_modal.test.mjs: 12/12 PASSED.
+  - TypeScript (npx tsc --noEmit): 0 errors.
+  - Production build (npm run build): 13/13 routes compiled.
+  - Playwright browser test (verify_podcast_system_storage.mjs): 0 console errors, verified tab toggling and dropzone.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+## 37. Milestone 49: Upload Studio Automatic 9:16 Vertical Shorts Reframing & Quota Handling (2026-11-12)
+- Scope:
+  1. Identified that YouTube rejects landscape videos (1280x720) as YouTube Shorts, classifying them as regular longform videos.
+  2. Implemented automated 9:16 vertical reframing in backend/tasks/studio_tasks.py using LayoutEngine.resolve_plan with blurred background, generating standard 1080x1920 vertical Shorts while preserving audio and enforcing -sn.
+  3. Added comprehensive pytest test_studio_direct_processing_reframes_landscape_to_vertical_9_16_short in backend/tests/test_upload_studio_direct_pipeline.py.
+  4. Documented YouTube daily upload limit (uploadLimitExceeded).
+- Verification:
+  - Pytest direct pipeline suite: 5/5 PASSED.
+  - Pytest regression suites: 30/30 PASSED.
+  - Total backend tests: 35/35 PASSED.
+  - Live Docker backend & worker containers restarted and verified healthy.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+## 38. Milestone 50: Upload Studio Mid-Process Channel Locking & Tri-Studio End-to-End Cross-Verification (2026-11-12)
+- Scope:
+  1. Enforced strict destination channel locking during active batch processing in Upload Studio. Users can choose multiple channels before initiating the batch; once started, checkboxes are disabled with "🔒 Locked" badges, lock warning badge "🔒 Channels Locked (Processing Active)" is shown, and the only allowed action is "Cancel Batch".
+  2. Secured backend endpoint (POST /api/studio/batches/{batch_id}/process) to reject config/destination mutations when batch status is QUEUED or PROCESSING (HTTP 409).
+  3. Conducted automated Playwright browser cross-verification across all three primary clipping pipelines using a real YouTube URL:
+     - Normal Clipping (Dashboard: /): verified URL intake and Generate button opening ProcessVideoModal.
+     - Gaming Studio (/gaming): verified YouTube iframe load, Gameplay 9:16 ROI box, Facecam ROI box, and live 9:16 Composite Canvas preview.
+     - Podcast & Interview Studio (/podcasts): verified dual-source intake (YouTube URL & System Storage), video loader, Standard Continuous Camera Follower vs AI Smart Director Dynamic Cuts, and system storage dropzone.
+- Verification:
+  - Playwright test (verify_upload_studio_channel_lock.mjs): PASSED (verified selectable initial state, locked state transition, locked badge, disabled checkboxes).
+  - Playwright test (cross_verify_all_3_studios.mjs): PASSED with 0 console errors across all 3 studios.
+  - Pytest direct pipeline tests: 5/5 PASSED.
+  - Pytest multi-destination routing & outro tests: 26/26 PASSED.
+  - TypeScript (npx tsc --noEmit): 0 errors.
+  - Production build (npm run build): 13/13 routes compiled cleanly.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.

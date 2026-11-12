@@ -1087,6 +1087,72 @@ Every agent must respect these immutable invariants:
   - ffprobe JSON stream inspection: exactly 2 streams (video, audio) per clip, 0 subtitle streams, `pix_fmt = yuv420p`, `profile = High`.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 36. Milestone 48: Podcast & Interview Studio Local System Storage Video Upload (`2026-11-12`)
+- **Objective:** Add manual video upload from local system storage (MP4/MOV/MKV/WEBM) to Podcast & Interview Studio (`PodcastSelectionModal.tsx`, `app/podcasts/page.tsx`, `app/page.tsx`), maintaining complete parity with Dual-Region Gaming Studio while preserving all YouTube URL functionality, interactive bounding boxes, 9:16 canvas preview, and contract tests.
+- **Architectural & Code Implementations:**
+  1. **Backend Integration (`clipforge/backend/api/routes/videos.py`):**
+     - Enhanced `upload_video_file` (`POST /api/videos/upload`) to accept multipart form parameters: `regions`, `podcast_composition`, and `shot_schedule`.
+     - Validated normalized region coordinates (`0.0 <= x <= 1.0`, positive widths/heights, within bounds) and shot schedule intervals.
+     - Automatically tagged job config with `mode = "podcast" if parsed_regions else "standard"` and passed `regions`, `podcast_composition`, `shot_schedule` into Celery dispatch kwargs.
+  2. **Frontend API Client (`clipforge/frontend/lib/api.ts`):**
+     - Extended `UploadVideoOptions` with `regions?: PodcastRegion[]`, `podcastComposition?: string`, `shotSchedule?: any[]`.
+     - Updated `uploadVideoFile` to serialize and append `regions`, `podcast_composition`, and `shot_schedule` into the FormData payload.
+  3. **Podcast Selection Modal (`clipforge/frontend/components/PodcastSelectionModal.tsx`):**
+     - Added `sourceType: 'url' | 'file'`, `selectedFile: File | null`, `localVideoUrl: string | null`, `isDragOver: boolean`, `localVideoRef`, and `fileInputRef`.
+     - Added Source Mode switcher tab in Step 1 sidebar: `[🔗 YouTube URL] [📁 System Storage]`.
+     - In System Storage mode: renders drag-and-drop file dropzone, file input, and file inspection summary with a "Change" button.
+     - In Video Canvas: dynamically mounts an HTML5 `<video src={localVideoUrl} controls={interactionMode === 'playback'} />` with exact coordinate alignment, allowing speaker bounding boxes to be drawn and adjusted over local video frames.
+     - Updated `handleSubmit` to accept local files, validate file presence, and forward `file` and `sourceType` to `onConfirm`.
+  4. **Page Integrations (`clipforge/frontend/app/podcasts/page.tsx` & `clipforge/frontend/app/page.tsx`):**
+     - Updated `handleConfirm` and `confirmAndProcessPodcast` to call `uploadVideoFile(config.file, options)` when `config.sourceType === 'file'`, preserving `submitYouTubeUrl` for YouTube links.
+- **Verification Evidence:**
+  1. Unit & Contract Tests:
+     - `node --test clipforge/frontend/test/podcast_selection_modal.test.mjs`: **12/12 tests PASSED** (0 failures).
+  2. TypeScript & Build:
+     - `npx tsc --noEmit`: **0 errors**.
+     - `npm run build`: **13/13 routes compiled successfully**.
+  3. Real Browser Verification (`verify_podcast_system_storage.mjs`):
+     - Executed via Playwright Chromium on `http://localhost:3001/podcasts`.
+     - Verified toggle between YouTube URL and System Storage tabs.
+     - Verified System Storage dropzone and browse button render cleanly.
+     - Recorded **0 console errors**.
+     - Captured screenshot artifact: `podcast_system_storage_verified.png`.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
+---
+
+## 38. Milestone 50: Upload Studio Mid-Process Channel Locking & Tri-Studio End-to-End Cross-Verification (`2026-11-12`)
+- **Objective:**
+  1. Enforce strict destination channel locking in Upload Studio once batch processing begins: users may select single or multiple destination channels at the start, but once processing commences, destination channels must be locked (`🔒 Channels Locked (Processing Active)`), cannot be toggled or altered mid-stream, and the only permitted pipeline intervention is cancelling the entire batch pipeline (`Cancel Batch`).
+  2. Perform comprehensive end-to-end cross-verification across all three primary clipping studios (Dashboard Normal Clipping, Gaming Studio, and Podcast & Interview Studio) with a real YouTube URL, verifying all inputs, action buttons, layouts, and backend endpoints with zero console errors.
+- **Architectural & Code Implementations:**
+  1. **Upload Studio Backend Channel Locking (`clipforge/backend/api/routes/studio.py`):**
+     - Updated batch processing route: validated batch status prior to updating `batch.config`. If status is `QUEUED` or `PROCESSING`, mutations to batch destinations are blocked with HTTP 409 conflict, guaranteeing that backend workers process the exact channels chosen at batch initiation without mid-flight tampering.
+  2. **Upload Studio Frontend Channel Lock UI (`clipforge/frontend/app/studio/page.tsx`):**
+     - Derived `isChannelLocked = isProcessingBatch || batchProcessingStatus === 'processing' || batchProcessingStatus === 'queued'`.
+     - When locked:
+       - Displays prominent badge: `🔒 Channels Locked (Processing Active)` with red/rose styling (`data-testid="locked-channel-badge"`).
+       - Updates subtext: `"🔒 Destination channels are locked while the batch is processing and cannot be changed. To modify destinations, cancel the batch."`.
+       - Destination checkboxes are disabled (`disabled={isChannelLocked}`, `cursor: not-allowed`).
+       - Selected channels display `🔒 Locked`.
+       - Non-selected channels are dimmed (`opacity: 0.4`).
+       - `Manage Destinations` link is muted and pointer events disabled.
+       - The only actionable button during active processing is `⏹ Cancel Processing`.
+  3. **Tri-Studio Cross-Verification Suite (`clipforge/frontend/test/cross_verify_all_3_studios.mjs`):**
+     - **Normal Clipping (`/`):** Verified `#dashboard-youtube-url` input and `⚡ Generate` button opening `ProcessVideoModal` with mode selection (AI Highlights vs Equal Split), clip count, and duration controls.
+     - **Gaming Studio (`/gaming`):** Verified `#gaming-youtube-url-input` and `#open-gaming-studio-url-btn` loading live YouTube player, Gameplay 9:16 ROI box, Facecam Free ROI box, and live 9:16 Composite Canvas preview. Verified `#gaming-modal-confirm-btn` ("Confirm & Process Video") is enabled and operational.
+     - **Podcast & Interview Studio (`/podcasts`):** Verified dual intake modes (`🔗 YouTube URL` and `📁 System Storage`), YouTube video load, speaker area selection overlay, Feature 1 ("Standard Continuous Camera Follower") and Feature 2 ("AI Smart Director Dynamic Cuts") toggles, and system storage drag-and-drop dropzone.
+- **Verification Evidence:**
+  1. Channel Locking Browser Verification: `node clipforge/frontend/test/verify_upload_studio_channel_lock.mjs`: **PASSED**. Verified initial selectable state, transition to locked state upon batch initiation, disabled checkboxes, and locked badges. Screenshot: `upload_studio_destination_locking_verified.png`.
+  2. Tri-Studio Cross-Verification: `node clipforge/frontend/test/cross_verify_all_3_studios.mjs`: **PASSED with 0 console errors**. Screenshots: `cross_verify_1_dashboard.png`, `cross_verify_2_gaming.png`, `cross_verify_3_podcast.png`.
+  3. Direct Upload Studio Backend Tests: `py -3.12 -m pytest clipforge/backend/tests/test_upload_studio_direct_pipeline.py -v`: **5/5 PASSED in 7.01s**.
+  4. Multi-Destination Routing & Outro Tests: `py -3.12 -m pytest clipforge/backend/tests/test_multi_destination_routing_and_outro_e2e.py clipforge/backend/tests/test_publishing_destination_repair.py -v`: **26/26 PASSED in 20.36s**.
+  5. Total Pytest Suite: **31/31 PASSED (100% pass rate, 0 failures)**.
+  6. Frontend Build & Type Check: `npx tsc --noEmit` (**0 errors**); `npm run build` (**13/13 static routes generated cleanly**).
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
 

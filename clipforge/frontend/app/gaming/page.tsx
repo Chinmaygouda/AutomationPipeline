@@ -9,7 +9,7 @@ export default function GamingStudioPage() {
   const router = useRouter();
   const [ingestMode, setIngestMode] = useState<'url' | 'upload'>('url');
   const [url, setUrl] = useState('');
-  const [activeUrl, setActiveUrl] = useState('https://www.youtube.com/watch?v=0GjbIOS9Q90');
+  const [activeUrl, setActiveUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -68,6 +68,7 @@ export default function GamingStudioPage() {
           clipMode: config.clipMode || 'ai_highlights',
           reframeMode: 'gaming',
           gamingLayout: config.gamingLayout,
+          destinationIds: config.destinationIds,
         });
       } else if (config.url) {
         res = await submitYouTubeUrl(config.url, {
@@ -76,6 +77,7 @@ export default function GamingStudioPage() {
           clipMode: config.clipMode || 'ai_highlights',
           reframeMode: 'gaming',
           gamingLayout: config.gamingLayout,
+          destinationIds: config.destinationIds,
         });
       } else {
         throw new Error('No valid source provided');

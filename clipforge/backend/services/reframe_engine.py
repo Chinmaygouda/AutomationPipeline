@@ -303,8 +303,8 @@ async def reframe_to_vertical(
         if mode == "blur" or mode == "fill_blur": mode = "blur_background"
         if mode == "fit" or mode == "fit_black": mode = "static_wide"
         if mode == "crop": mode = "center_crop"
-        if mode == "split" or mode == "split_screen": mode = "multi_split"
-        if mode == "stacked": mode = "stacked_16_9"
+        if mode == "split" or mode == "split_screen" or mode == "multi_split": mode = "blur_background"
+        if mode == "stacked" or mode == "stacked_16_9": mode = "blur_background"
         if mode == "transform": mode = "creative_transform"
         
         try:
@@ -432,6 +432,7 @@ async def reframe_to_vertical(
             ffmpeg_cmd.extend(["-map", "0:a?"])
             
         ffmpeg_cmd.extend([
+            "-sws_flags", "lanczos+accurate_rnd",
             "-y",
             "-sn",
             "-c:v", "libx264", "-c:a", "aac", 

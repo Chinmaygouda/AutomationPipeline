@@ -91,3 +91,4 @@ verifyLiveMotionCanvas().catch((err) => {
   console.error('[VERIFY MOTION FAILED]', err);
   process.exit(1);
 });
+

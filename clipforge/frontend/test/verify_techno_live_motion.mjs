@@ -82,3 +82,4 @@ verifyTechnoLiveMotion().catch((err) => {
   console.error('[TECHNO TEST FAILED]', err);
   process.exit(1);
 });
+

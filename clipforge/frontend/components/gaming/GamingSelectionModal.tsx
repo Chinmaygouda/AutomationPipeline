@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useFocusTrap } from '@/lib/useFocusTrap';
-import { extractYouTubeVideoId } from '@/lib/api';
+import { extractYouTubeVideoId, getDestinations, PublishDestination } from '@/lib/api';
 import {
   NormalizedRect,
   FacecamPreset,
@@ -29,6 +29,7 @@ export interface GamingProcessingConfig {
   targetDuration: number;
   clipMode: 'ai_highlights' | 'equal_split';
   clipsCount: number;
+  destinationIds?: string[];
 }
 
 export interface GamingSelectionModalProps {
@@ -104,6 +105,37 @@ export default function GamingSelectionModal({
   const [clipsCount, setClipsCount] = useState<number>(3);
   const [localError, setLocalError] = useState<string>('');
 
+  // ── Destination selection state ──
+  const [destinations, setDestinations] = useState<PublishDestination[]>([]);
+  const [selectedDestinationIds, setSelectedDestinationIds] = useState<string[]>([]);
+  const [showDestPicker, setShowDestPicker] = useState<boolean>(false);
+  const destPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getDestinations()
+      .then((dests) => {
+        if (!cancelled && Array.isArray(dests)) {
+          setDestinations(dests);
+        }
+      })
+      .catch((err) => console.error('Failed to load destinations in Gaming modal:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showDestPicker) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (destPickerRef.current && !destPickerRef.current.contains(e.target as Node)) {
+        setShowDestPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showDestPicker]);
+
   // ── Pointer drag state ──
   const [dragState, setDragState] = useState<{
     roiType: 'gameplay' | 'facecam';
@@ -122,24 +154,31 @@ export default function GamingSelectionModal({
 
   // ── Sync initial props ──
   useEffect(() => {
-    if (initialFile) {
-      setSelectedFile(initialFile);
-      setSourceVideoType('file');
-      setUrlInput('');
-      const blobUrl = URL.createObjectURL(initialFile);
-      setSourceVideoUrl(blobUrl);
-      return () => { URL.revokeObjectURL(blobUrl); };
-    } else if (initialUrl) {
-      setUrlInput(initialUrl);
-      setSourceVideoType('url');
-      setUseIframeFallback(false);
-      const ytId = extractYouTubeVideoId(initialUrl);
-      if (ytId) {
-        setSourceVideoUrl(`/api/videos/preview-stream?url=${encodeURIComponent(initialUrl.trim())}`);
-      } else {
-        setSourceVideoUrl(initialUrl);
+    let blobUrlToRevoke: string | null = null;
+    const timer = setTimeout(() => {
+      if (initialFile) {
+        setSelectedFile(initialFile);
+        setSourceVideoType('file');
+        setUrlInput('');
+        const blobUrl = URL.createObjectURL(initialFile);
+        blobUrlToRevoke = blobUrl;
+        setSourceVideoUrl(blobUrl);
+      } else if (initialUrl) {
+        setUrlInput(initialUrl);
+        setSourceVideoType('url');
+        setUseIframeFallback(false);
+        const ytId = extractYouTubeVideoId(initialUrl);
+        if (ytId) {
+          setSourceVideoUrl(`/api/videos/preview-stream?url=${encodeURIComponent(initialUrl.trim())}`);
+        } else {
+          setSourceVideoUrl(initialUrl);
+        }
       }
-    }
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
+    };
   }, [initialFile, initialUrl]);
 
   // ── Video event handlers ──
@@ -492,6 +531,7 @@ export default function GamingSelectionModal({
       targetDuration: clipDuration,
       clipMode,
       clipsCount,
+      destinationIds: selectedDestinationIds.length > 0 ? selectedDestinationIds : undefined,
     };
 
     try { await onConfirm(config); } catch (err: any) {
@@ -740,18 +780,19 @@ export default function GamingSelectionModal({
               {/* Empty state */}
               {!sourceVideoUrl && !ytVideoId && (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-5">
-                  <div className="text-7xl opacity-5 select-none">🎮</div>
+                  <div className="text-7xl opacity-20 select-none">🎮</div>
                   <div className="text-center">
-                    <p className="text-sm font-medium" style={{ color: '#1e293b' }}>No video loaded</p>
-                    <p className="text-xs mt-1" style={{ color: '#0f172a' }}>Paste a YouTube URL above and click Load Video</p>
+                    <p className="text-sm font-semibold" style={{ color: '#94a3b8' }}>No video loaded</p>
+                    <p className="text-xs mt-1" style={{ color: '#64748b' }}>Paste a YouTube URL above and click Load Video</p>
                   </div>
                 </div>
               )}
 
               {/* ── ROI Overlay layer ── */}
-              <div
-                className="absolute inset-0 pointer-events-none z-10"
-              >
+              {Boolean(sourceVideoUrl || ytVideoId) && (
+                <div
+                  className="absolute inset-0 pointer-events-none z-10"
+                >
                 {/* ── GAMEPLAY ROI — Emerald, 9:16 locked ── */}
                 <div
                   id="gameplay-roi-box"
@@ -1008,6 +1049,7 @@ export default function GamingSelectionModal({
                   />
                 </div>
               </div>
+              )}
 
               {/* ── Test Contract Elements for Automated Testing & Accessibility (Zero Visual Clutter; Authentic YouTube Interface Active) ── */}
               <div
@@ -1266,6 +1308,101 @@ export default function GamingSelectionModal({
                 {clipsCount === 1 ? 'clip' : 'clips'}
               </span>
             </div>
+          </div>
+
+          {/* Divider */}
+          <div className="hidden sm:block self-stretch w-px my-1 shrink-0" style={{ background: 'rgba(255,255,255,0.06)' }} />
+
+          {/* PUBLISH DESTINATIONS POPOVER */}
+          <div className="relative flex flex-col gap-2 shrink-0" ref={destPickerRef}>
+            <span className="text-[11px] font-bold uppercase tracking-widest" style={{ color: '#334155' }}>
+              Publish To
+            </span>
+            <button
+              type="button"
+              id="gaming-destinations-toggle-btn"
+              onClick={() => setShowDestPicker(!showDestPicker)}
+              className="flex items-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold transition-all hover:bg-white/5"
+              style={{
+                background: '#161820',
+                border: selectedDestinationIds.length > 0 ? '1px solid rgba(99,102,241,0.5)' : '1px solid rgba(255,255,255,0.08)',
+                color: selectedDestinationIds.length > 0 ? '#a5b4fc' : '#64748b',
+              }}
+            >
+              <span>🎯</span>
+              <span>
+                {selectedDestinationIds.length === 0
+                  ? 'No destination (manual)'
+                  : selectedDestinationIds.length === 1
+                  ? '1 destination'
+                  : `${selectedDestinationIds.length} destinations`}
+              </span>
+              <span className="text-xs ml-1 opacity-60">{showDestPicker ? '▲' : '▼'}</span>
+            </button>
+
+            {showDestPicker && (
+              <div
+                id="gaming-destinations-dropdown"
+                className="absolute bottom-full mb-2 left-0 w-72 rounded-xl p-3 shadow-2xl z-50 flex flex-col gap-2"
+                style={{
+                  background: '#12141c',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  boxShadow: '0 16px 40px rgba(0,0,0,0.8)',
+                }}
+              >
+                <div className="flex items-center justify-between pb-2 border-b border-white/5">
+                  <span className="text-xs font-bold text-slate-300">Target Channels</span>
+                  {selectedDestinationIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDestinationIds([])}
+                      className="text-[10px] text-slate-400 hover:text-white"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                {destinations.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2 text-center">No destination channels connected.</p>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
+                    {destinations.map((d) => {
+                      const isChecked = selectedDestinationIds.includes(d.id);
+                      return (
+                        <label
+                          key={d.id}
+                          className="flex items-center gap-2.5 p-2 rounded-lg text-xs cursor-pointer hover:bg-white/5 transition-colors"
+                          style={{
+                            background: isChecked ? 'rgba(79,70,229,0.15)' : 'transparent',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {
+                              setSelectedDestinationIds((prev) =>
+                                isChecked ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                              );
+                            }}
+                            className="rounded border-slate-700 text-indigo-600 focus:ring-indigo-500/20"
+                          />
+                          <div className="flex flex-col min-w-0">
+                            <span className="font-semibold text-slate-200 truncate">{d.channel_name || 'Unnamed Channel'}</span>
+                            {d.has_outro ? (
+                              <span className="text-[10px] text-emerald-400">
+                                {d.outro?.outro_type === 'video' ? '🎬 Video' : '🖼️ Image'} Outro · {d.outro?.duration_seconds || 5}s
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500">No outro</span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Error */}

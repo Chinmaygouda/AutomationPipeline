@@ -252,9 +252,16 @@ def build_dispatch_kwargs_from_job(job: Job) -> Dict[str, Any]:
 
 def dispatch_celery_job(job_id: str, kwargs: Dict[str, Any]) -> str:
     """Dispatch Celery task and return task_id."""
+    if kwargs.get("studio_batch_id"):
+        from backend.tasks.studio_tasks import process_studio_direct_video_task
+        task = process_studio_direct_video_task.apply_async(kwargs=kwargs, task_id=job_id)
+        raw_id = getattr(task, "id", None)
+        return raw_id if isinstance(raw_id, str) and raw_id else job_id
+
     from backend.tasks.orchestration import start_video_processing_task
     task = start_video_processing_task.apply_async(kwargs=kwargs, task_id=job_id)
-    return task.id
+    raw_id = getattr(task, "id", None)
+    return raw_id if isinstance(raw_id, str) and raw_id else job_id
 
 
 def update_pending_queue_positions_sync(session: Session) -> None:
