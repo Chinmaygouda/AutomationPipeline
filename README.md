@@ -52,3 +52,4 @@ npm run dev
 Open **`http://localhost:3000`** in your browser.
 
 For complete documentation, architecture diagrams, and manual setup guides, see [clipforge/README.md](clipforge/README.md).
+
