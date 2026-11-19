@@ -1682,6 +1682,22 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             session.commit()
             return {"clip_id": clip_id, "target_id": target_id, "status": "cancelled"}
 
+        if target.publish_stage == "paused_for_edit" or clip.publish_stage == "paused_for_edit" or target.status == "paused_for_edit":
+            logger.info(f"[PublishTask] Target {target_id} / Clip {clip_id} is paused for user edit. Halting auto-publish.")
+            return {"clip_id": clip_id, "target_id": target_id, "status": "paused_for_edit"}
+
+        if target.grace_period_expires_at:
+            now_utc = datetime.now(timezone.utc)
+            if now_utc < target.grace_period_expires_at:
+                remaining_sec = (target.grace_period_expires_at - now_utc).total_seconds()
+                if remaining_sec > 1.0:
+                    logger.info(f"[PublishTask] Target {target_id} grace period still active ({remaining_sec:.1f}s left). Rescheduling...")
+                    if hasattr(task_context, "retry"):
+                        retry_exc = task_context.retry(countdown=int(remaining_sec) + 1, max_retries=10)
+                        if isinstance(retry_exc, BaseException):
+                            raise retry_exc
+                    return {"clip_id": clip_id, "target_id": target_id, "status": "grace_period_rescheduled"}
+
         resolved_base = _resolve_local_clip_path(clip.output_path)
         if not resolved_base:
             err = f"Clip output video file missing from disk: {clip.output_path}"
@@ -2186,6 +2202,22 @@ def publish_clip_task(self, *args, **kwargs):
             clip.publish_stage = "cancelled"
             session.commit()
             return {"clip_id": clip_id, "status": "cancelled"}
+
+        if clip.publish_stage == "paused_for_edit" or clip.publish_status == "paused_for_edit":
+            logger.info(f"[PublishTask] Clip {clip_id} is paused for user edit. Halting auto-publish.")
+            return {"clip_id": clip_id, "status": "paused_for_edit"}
+
+        if clip.grace_period_expires_at:
+            now_utc = datetime.now(timezone.utc)
+            if now_utc < clip.grace_period_expires_at:
+                remaining_sec = (clip.grace_period_expires_at - now_utc).total_seconds()
+                if remaining_sec > 1.0:
+                    logger.info(f"[PublishTask] Clip {clip_id} grace period still active ({remaining_sec:.1f}s left). Rescheduling...")
+                    if hasattr(task_context, "retry"):
+                        retry_exc = task_context.retry(countdown=int(remaining_sec) + 1, max_retries=10)
+                        if isinstance(retry_exc, BaseException):
+                            raise retry_exc
+                    return {"clip_id": clip_id, "status": "grace_period_rescheduled"}
 
         # 1d. Eligibility check: output path must exist on disk
         resolved_base_path = _resolve_local_clip_path(clip.output_path)

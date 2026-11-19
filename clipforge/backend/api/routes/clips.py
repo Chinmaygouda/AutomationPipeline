@@ -37,6 +37,9 @@ router = APIRouter(prefix="/api/clips", tags=["clips"])
 class UpdateClipRequest(BaseModel):
     title: str | None = None
     description: str | None = None
+    tags: str | None = None
+    transcript_segment: str | None = None
+    caption_style: str | None = None
 
 
 # ── Storage Cleanup Pydantic Schemas ─────────────────────────────────────────
@@ -1052,6 +1055,12 @@ async def update_clip(clip_id: str, body: UpdateClipRequest, db: AsyncSession = 
         clip.title = body.title
     if body.description is not None:
         clip.description = body.description
+    if body.tags is not None:
+        clip.tags = body.tags
+    if body.transcript_segment is not None:
+        clip.transcript_segment = body.transcript_segment
+    if body.caption_style is not None:
+        clip.caption_style = body.caption_style
     await db.commit()
     return {"message": "Clip updated"}
 

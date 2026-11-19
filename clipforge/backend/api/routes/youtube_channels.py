@@ -93,6 +93,7 @@ class PublishingSettingsUpdate(BaseModel):
     watermark_url: str | None = Field(None, description="Optional watermark image URL")
     brand_color_primary: str | None = Field(None, description="Brand primary hex color code")
     brand_logo_position: str | None = Field(None, description="Logo position: top_right, top_left, bottom_right, bottom_left")
+    default_caption_style: str | None = Field(None, description="Default caption style preset: hormozi, beast, devin, neon, bold_stroke, minimal, etc.")
 
     @field_validator("default_privacy")
     @classmethod
@@ -419,6 +420,7 @@ async def list_youtube_channels(
             "last_publishing_error": last_err,
             "last_publishing_error_at": last_err_at,
             "publishing_settings": c.publishing_settings,
+            "default_caption_style": getattr(c, "default_caption_style", None) or (c.publishing_settings or {}).get("default_caption_style", "hormozi"),
             "cached_stats": c.cached_stats,
             "is_test": bool(c.is_test),
             "created_at": c.created_at.isoformat() if c.created_at else None,
@@ -608,6 +610,8 @@ async def update_channel_publishing_settings(
         ch.brand_color_primary = update_data["brand_color_primary"]
     if "brand_logo_position" in update_data:
         ch.brand_logo_position = update_data["brand_logo_position"]
+    if "default_caption_style" in update_data:
+        ch.default_caption_style = update_data["default_caption_style"]
 
     # Merge into publishing_settings
     current_settings = dict(ch.publishing_settings or {})

@@ -537,6 +537,27 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
 
             clip_title = f"{video_title} - Part {total_clips_existing + clips_created_count + 1} ({format_seconds(global_start)})"
 
+            # 1. Resolve default caption style from destination channel(s)
+            channel_caption_style = "hormozi"
+            try:
+                with SyncSessionLocal() as session:
+                    cur_job = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                    if cur_job and getattr(cur_job, "destination_channel_ids", None):
+                        try:
+                            parsed_ids = json.loads(cur_job.destination_channel_ids)
+                            if isinstance(parsed_ids, list) and parsed_ids:
+                                first_ch = session.query(Channel).filter_by(id=str(parsed_ids[0])).first()
+                                if first_ch and getattr(first_ch, "default_caption_style", None):
+                                    channel_caption_style = first_ch.default_caption_style
+                        except Exception:
+                            pass
+                    if channel_caption_style == "hormozi":
+                        dest_ch = session.query(Channel).filter_by(is_destination=True, is_active=True).first()
+                        if dest_ch and getattr(dest_ch, "default_caption_style", None):
+                            channel_caption_style = dest_ch.default_caption_style
+            except Exception as cap_err:
+                logger.warning(f"[LiveStreamTask] Caption style resolution note: {cap_err}")
+
             # Create Clip in DB
             with SyncSessionLocal() as session:
                 new_clip = Clip(
@@ -551,40 +572,78 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     output_path=str(dest_clip_path),
                     thumbnail_path=thumb_str,
                     transcript_segment=c_win["text"],
+                    caption_style=channel_caption_style,
                     publish_status="draft",
                     status="completed"
                 )
                 session.add(new_clip)
                 session.commit()
 
-            # Auto-publish to YouTube GTA channels (Public) with custom hashtags
+            # Auto-publish to YouTube GTA channels with Algorithmic SEO & 10s Grace Period
             try:
                 with SyncSessionLocal() as session:
                     cur_job = session.query(LiveStreamJob).filter_by(id=job_id).first()
                     should_publish = bool(cur_job and getattr(cur_job, "auto_publish", True))
                     tags_to_use = (getattr(cur_job, "custom_hashtags", None) or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts").strip()
                     target_privacy = getattr(cur_job, "publish_privacy", "public") or "public"
+                    selected_dest_ids = []
+                    if cur_job and getattr(cur_job, "destination_channel_ids", None):
+                        try:
+                            parsed_ids = json.loads(cur_job.destination_channel_ids)
+                            if isinstance(parsed_ids, list):
+                                selected_dest_ids = [str(x) for x in parsed_ids if x]
+                        except Exception:
+                            selected_dest_ids = []
 
                 if should_publish:
                     from backend.models.models import Channel, PublishTarget, PublishStatus
                     from backend.tasks.clip_tasks import publish_clip_task
+                    from backend.services.seo_engine import generate_shorts_seo_sync
 
                     with SyncSessionLocal() as session:
                         db_clip = session.query(Clip).filter_by(id=clip_id).first()
-                        connected_channels = session.query(Channel).all()
+                        if selected_dest_ids:
+                            connected_channels = session.query(Channel).filter(
+                                Channel.id.in_(selected_dest_ids),
+                                Channel.is_active == True,
+                            ).all()
+                        else:
+                            connected_channels = session.query(Channel).filter_by(is_destination=True, is_active=True).all()
+                            if not connected_channels:
+                                connected_channels = session.query(Channel).filter_by(is_active=True).all()
 
                         if db_clip and connected_channels:
-                            tag_words = [t for t in tags_to_use.split() if t.startswith("#") or t]
-                            formatted_tags = " ".join(t if t.startswith("#") else f"#{t}" for t in tag_words)
+                            first_ch_name = getattr(connected_channels[0], "channel_name", "") or ""
+                            # Generate High-CTR Curiosity-Gap Hook & SEO Metadata
+                            try:
+                                seo_meta = generate_shorts_seo_sync(
+                                    transcript_text=c_win.get("text", ""),
+                                    source_title=video_title,
+                                    channel_name=first_ch_name,
+                                    category="gaming",
+                                    custom_hashtags=tags_to_use,
+                                )
+                                db_clip.title = seo_meta.get("title") or f"{video_title[:45]} #Shorts"
+                                db_clip.description = seo_meta.get("description") or f"{c_win['text']}\n\nCaptured live from {youtube_url}"
+                                db_clip.tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral"])
+                            except Exception as seo_err:
+                                logger.warning(f"[LiveStreamTask] SEO generation note: {seo_err}")
+                                tag_words = [t for t in tags_to_use.split() if t.startswith("#") or t]
+                                formatted_tags = " ".join(t if t.startswith("#") else f"#{t}" for t in tag_words)
+                                db_clip.title = f"{video_title[:45]} #Shorts"[:70]
+                                db_clip.description = f"{c_win['text']}\n\n{formatted_tags}\n\nCaptured live from {youtube_url}"
+                                db_clip.tags = json.dumps(["Shorts", "gaming", "viral"])
 
-                            short_title = f"{video_title[:50]} {formatted_tags}"[:95]
-                            db_clip.title = short_title
-                            db_clip.description = f"{c_win['text']}\n\n{formatted_tags}\n\nCaptured live from {youtube_url}"
+                            # 10-Second Auto-Publish Grace Period
+                            now_utc = datetime.now(timezone.utc)
+                            grace_expires = now_utc + timedelta(seconds=10)
+
                             db_clip.privacy = target_privacy
                             db_clip.publish_status = PublishStatus.QUEUED.value
-                            db_clip.publish_stage = "queued"
+                            db_clip.publish_stage = "grace_period"
                             db_clip.publish_progress = 0
-                            db_clip.publish_started_at = datetime.now(timezone.utc)
+                            db_clip.grace_period_expires_at = grace_expires
+                            db_clip.publish_started_at = now_utc
                             session.commit()
 
                             for ch in connected_channels:
@@ -595,25 +654,29 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                                     clip_id=clip_id,
                                     destination_id=ch.id,
                                     status="queued",
-                                    publish_stage="queued",
+                                    publish_stage="grace_period",
                                     publish_progress=0.0,
+                                    grace_period_expires_at=grace_expires,
                                     idempotency_key=idemp,
                                     privacy=target_privacy,
-                                    publish_started_at=datetime.now(timezone.utc)
+                                    publish_started_at=now_utc
                                 )
                                 session.add(pt)
                                 session.commit()
 
-                                logger.info(f"[LiveStreamTask] Auto-publishing clip {clip_id} to YouTube channel '{ch.channel_name}' ({ch.id}) as '{target_privacy}'...")
-                                publish_clip_task.apply_async(
+                                logger.info(f"[LiveStreamTask] Enqueued 10s auto-publish grace period for clip {clip_id} to YouTube channel '{ch.channel_name}' ({ch.id})...")
+                                async_res = publish_clip_task.apply_async(
                                     args=[clip_id],
                                     kwargs={
                                         "channel_id": ch.id,
                                         "target_id": pt_id,
                                         "privacy": target_privacy,
                                         "force": True
-                                    }
+                                    },
+                                    countdown=10
                                 )
+                                pt.publish_task_id = async_res.id
+                                session.commit()
             except Exception as auto_pub_err:
                 logger.warning(f"[LiveStreamTask] Auto-publish dispatch note: {auto_pub_err}")
 

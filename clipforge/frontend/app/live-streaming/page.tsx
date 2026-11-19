@@ -12,10 +12,17 @@ import {
   checkLiveStreamNow,
   deleteLiveStreamJob,
   extractYouTubeVideoId,
+  getYoutubeChannels,
+  pauseGracePeriod,
+  resumeGracePeriod,
+  updateClipDetails,
+  burnClipCaptions,
+  publishNow,
   type LiveStreamValidation,
   type LiveStreamJobSummary,
   type LiveStreamJobDetails,
   type LiveStreamClipItem,
+  type YouTubeChannelDestination,
 } from '@/lib/api';
 import LiveGamingRegionSelector from '@/components/livestream/LiveGamingRegionSelector';
 import {
@@ -84,6 +91,85 @@ function formatRelativeTime(isoString?: string | null): string {
   }
 }
 
+function ClipCountdownBadge({
+  clip,
+  onPauseEdit,
+  onResume,
+}: {
+  clip: LiveStreamClipItem;
+  onPauseEdit: () => void;
+  onResume: () => void;
+}) {
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (clip.publish_stage !== 'grace_period' || !clip.grace_period_expires_at) {
+      setSecondsLeft(null);
+      return;
+    }
+    const updateCountdown = () => {
+      const diff = Math.max(0, Math.ceil((new Date(clip.grace_period_expires_at!).getTime() - Date.now()) / 1000));
+      setSecondsLeft(diff);
+    };
+    updateCountdown();
+    const interval = setInterval(updateCountdown, 500);
+    return () => clearInterval(interval);
+  }, [clip.publish_stage, clip.grace_period_expires_at]);
+
+  if (clip.publish_status === 'published') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', fontWeight: 600 }}>
+        <span>✓ Published to YouTube</span>
+      </div>
+    );
+  }
+
+  if (clip.publish_stage === 'paused_for_edit') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(234, 179, 8, 0.12)', border: '1px solid rgba(234, 179, 8, 0.3)', borderRadius: 8, padding: '4px 8px', fontSize: 11, color: '#fef08a' }}>
+        <span>⏸️ Paused for User Edit</span>
+        <button
+          type="button"
+          onClick={onResume}
+          style={{ background: '#eab308', color: '#000', border: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}
+        >
+          Resume (10s)
+        </button>
+      </div>
+    );
+  }
+
+  if (clip.publish_stage === 'grace_period' && secondsLeft !== null) {
+    const pct = Math.min(100, Math.max(0, (secondsLeft / 10) * 100));
+    return (
+      <div style={{ background: 'rgba(99, 102, 241, 0.12)', border: '1px solid rgba(99, 102, 241, 0.3)', borderRadius: 8, padding: '6px 8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#a5b4fc' }}>
+          <span>⏱️ Auto-publishing in {secondsLeft}s</span>
+          <button
+            type="button"
+            onClick={onPauseEdit}
+            style={{ background: 'rgba(255, 255, 255, 0.1)', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.2)', borderRadius: 4, padding: '2px 6px', fontSize: 10, cursor: 'pointer' }}
+          >
+            Pause / Edit
+          </button>
+        </div>
+        <div style={{ width: '100%', height: 4, background: 'rgba(255, 255, 255, 0.1)', borderRadius: 2, overflow: 'hidden' }}>
+          <div
+            style={{
+              width: `${pct}%`,
+              height: '100%',
+              background: 'linear-gradient(90deg, #6366f1, #ec4899)',
+              transition: 'width 0.5s linear',
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
 export default function LiveStreamingPage() {
   // Input & validation state
   const [url, setUrl] = useState('');
@@ -104,6 +190,8 @@ export default function LiveStreamingPage() {
   const [facecamOutputRect, setFacecamOutputRect] = useState<NormalizedRect>(getDefaultFacecamOutputRect('top-right'));
   const [starting, setStarting] = useState(false);
   const [autoPublish, setAutoPublish] = useState(true);
+  const [availableChannels, setAvailableChannels] = useState<YouTubeChannelDestination[]>([]);
+  const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [customHashtags, setCustomHashtags] = useState('#GTA6 #CarryMinati #GTA #gaming #viral #shorts');
 
   const handleResetBoxes = () => {
@@ -112,6 +200,24 @@ export default function LiveStreamingPage() {
     setFacecamPlacement('top-right');
     setFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
   };
+
+  // Load available YouTube destination channels
+  useEffect(() => {
+    getYoutubeChannels()
+      .then((channels) => {
+        const dests = (channels || []).filter((c) => c.is_destination && c.is_active);
+        setAvailableChannels(dests);
+        if (dests.length > 0) {
+          const def = dests.find((c) => c.is_default_destination);
+          if (def) {
+            setSelectedChannelIds([def.id]);
+          } else {
+            setSelectedChannelIds(dests.map((c) => c.id));
+          }
+        }
+      })
+      .catch((err) => console.warn('Could not load destinations:', err));
+  }, []);
 
   // Monitoring active job state
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -127,6 +233,120 @@ export default function LiveStreamingPage() {
 
   // Preview video modal
   const [previewClip, setPreviewClip] = useState<LiveStreamClipItem | null>(null);
+
+  // Edit Clip & Captions modal state
+  const [editingClip, setEditingClip] = useState<LiveStreamClipItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editTags, setEditTags] = useState('');
+  const [editCaptionStyle, setEditCaptionStyle] = useState('hormozi');
+  const [editTranscript, setEditTranscript] = useState('');
+  const [burnCaptions, setBurnCaptions] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editMessage, setEditMessage] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const handleOpenEditClip = async (clip: LiveStreamClipItem) => {
+    try {
+      if (clip.publish_stage === 'grace_period') {
+        await pauseGracePeriod(clip.id);
+        if (activeJobId) {
+          const updated = await getLiveStreamJobDetails(activeJobId);
+          setJobDetails(updated);
+        }
+      }
+    } catch (e) {
+      console.warn('Could not pause grace period:', e);
+    }
+
+    setEditingClip(clip);
+    setEditTitle(clip.title || '');
+    setEditDescription(clip.description || '');
+    setEditTags(clip.tags ? (clip.tags.startsWith('[') ? JSON.parse(clip.tags).join(', ') : clip.tags) : '');
+    setEditCaptionStyle(clip.caption_style || 'hormozi');
+    setEditTranscript(clip.transcript_segment || '');
+    setBurnCaptions(false);
+    setEditMessage(null);
+    setEditError(null);
+  };
+
+  const handleSaveAndResume = async (immediatePublish: boolean = false) => {
+    if (!editingClip) return;
+    setSavingEdit(true);
+    setEditMessage(null);
+    setEditError(null);
+
+    try {
+      const formattedTags = editTags.split(',').map((t) => t.trim()).filter(Boolean);
+      await updateClipDetails(editingClip.id, {
+        title: editTitle.trim(),
+        description: editDescription.trim(),
+        tags: JSON.stringify(formattedTags),
+        caption_style: editCaptionStyle,
+        transcript_segment: editTranscript.trim(),
+      });
+
+      if (burnCaptions && editTranscript.trim()) {
+        const blocks = [{ start: 0, end: editingClip.duration || 30, text: editTranscript.trim() }];
+        await burnClipCaptions(editingClip.id, {
+          blocks,
+          preset_style: editCaptionStyle,
+          full_text: editTranscript.trim(),
+        });
+      }
+
+      if (immediatePublish) {
+        await publishNow({
+          clip_id: editingClip.id,
+          title: editTitle.trim(),
+          description: editDescription.trim(),
+          tags: editTags.trim(),
+          privacy: 'private',
+        });
+        setEditMessage('Published immediately to YouTube!');
+      } else {
+        await resumeGracePeriod(editingClip.id);
+        setEditMessage('Saved! Auto-publishing countdown resumed (10s buffer).');
+      }
+
+      if (activeJobId) {
+        const updated = await getLiveStreamJobDetails(activeJobId);
+        setJobDetails(updated);
+      }
+
+      setTimeout(() => {
+        setEditingClip(null);
+        setSavingEdit(false);
+      }, 700);
+    } catch (err: any) {
+      setEditError(err.message || 'Failed to save clip edits.');
+      setSavingEdit(false);
+    }
+  };
+
+  const handleQuickPause = async (clipId: string) => {
+    try {
+      await pauseGracePeriod(clipId);
+      if (activeJobId) {
+        const updated = await getLiveStreamJobDetails(activeJobId);
+        setJobDetails(updated);
+      }
+    } catch (err) {
+      console.warn('Failed to pause grace period:', err);
+    }
+  };
+
+  const handleQuickResume = async (clipId: string) => {
+    try {
+      await resumeGracePeriod(clipId);
+      if (activeJobId) {
+        const updated = await getLiveStreamJobDetails(activeJobId);
+        setJobDetails(updated);
+      }
+    } catch (err) {
+      console.warn('Failed to resume grace period:', err);
+    }
+  };
 
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -279,6 +499,7 @@ export default function LiveStreamingPage() {
         gaming_layout: gamingLayoutConfig,
         start_offset_seconds: startOffsetSec,
         auto_publish: autoPublish,
+        destination_channel_ids: autoPublish ? selectedChannelIds : [],
         custom_hashtags: customHashtags,
         publish_privacy: 'public',
       });
@@ -1062,7 +1283,7 @@ export default function LiveStreamingPage() {
                     Auto-Publish Clips to YouTube (Public)
                   </span>
                   <span style={{ fontSize: 10, background: '#ef4444', color: '#fff', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>
-                    Both GTA Channels
+                    {selectedChannelIds.length} Channel{selectedChannelIds.length === 1 ? '' : 's'} Selected
                   </span>
                 </div>
                 <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', gap: 6 }}>
@@ -1078,29 +1299,125 @@ export default function LiveStreamingPage() {
                 </label>
               </div>
               <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 10px 0', lineHeight: 1.4 }}>
-                Immediately uploads each newly generated 9:16 Short to both connected YouTube accounts (<code>GTA Vibes</code> & <code>funORmotive-timee</code>) as a <strong>Public</strong> video without manual intervention.
+                Immediately queues each newly generated 9:16 Short to your selected YouTube destination channel(s) with each channel's default caption style automatically applied.
               </p>
               {autoPublish && (
-                <div>
-                  <label style={{ display: 'block', fontSize: 11, color: '#cbd5e1', marginBottom: 4, fontWeight: 600 }}>
-                    Custom Viral Hashtags (Appended to Short Title & Description):
-                  </label>
-                  <input
-                    type="text"
-                    value={customHashtags}
-                    onChange={(e) => setCustomHashtags(e.target.value)}
-                    placeholder="#GTA6 #CarryMinati #GTA #gaming #viral #shorts"
-                    style={{
-                      width: '100%',
-                      background: 'rgba(0,0,0,0.3)',
-                      border: '1px solid rgba(255,255,255,0.15)',
-                      borderRadius: 8,
-                      padding: '7px 12px',
-                      color: '#fff',
-                      fontSize: 12,
-                      fontFamily: 'monospace',
-                    }}
-                  />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {/* Channel Selector */}
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                      <label style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600 }}>
+                        Target Publishing Channels ({selectedChannelIds.length} of {availableChannels.length} selected):
+                      </label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedChannelIds(availableChannels.map((c) => c.id))}
+                          style={{ background: 'transparent', border: 'none', color: '#38bdf8', fontSize: 11, cursor: 'pointer', padding: 0 }}
+                        >
+                          Select All
+                        </button>
+                        <span style={{ color: '#475569', fontSize: 11 }}>|</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedChannelIds([])}
+                          style={{ background: 'transparent', border: 'none', color: '#94a3b8', fontSize: 11, cursor: 'pointer', padding: 0 }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    {availableChannels.length === 0 ? (
+                      <div style={{ fontSize: 11, color: '#e2e8f0', background: 'rgba(0,0,0,0.2)', padding: '8px 12px', borderRadius: 6 }}>
+                        No authorized destination channels connected.{' '}
+                        <Link href="/youtube-channels" style={{ color: '#38bdf8', textDecoration: 'underline' }}>
+                          Connect a YouTube channel
+                        </Link>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 8 }}>
+                        {availableChannels.map((ch) => {
+                          const isSelected = selectedChannelIds.includes(ch.id);
+                          const captionStyle = ch.default_caption_style || (ch.publishing_settings as any)?.default_caption_style || 'hormozi';
+                          return (
+                            <div
+                              key={ch.id}
+                              onClick={() => {
+                                setSelectedChannelIds((prev) =>
+                                  isSelected ? prev.filter((id) => id !== ch.id) : [...prev, ch.id]
+                                );
+                              }}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 10,
+                                padding: '8px 10px',
+                                borderRadius: 8,
+                                background: isSelected ? 'rgba(239, 68, 68, 0.12)' : 'rgba(15, 23, 42, 0.6)',
+                                border: isSelected ? '1px solid rgba(239, 68, 68, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)',
+                                cursor: 'pointer',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => {}}
+                                style={{ cursor: 'pointer', width: 14, height: 14, accentColor: '#ef4444' }}
+                              />
+                              {ch.thumbnail_url ? (
+                                <img
+                                  src={ch.thumbnail_url}
+                                  alt={ch.channel_name}
+                                  style={{ width: 24, height: 24, borderRadius: '50%', objectFit: 'cover' }}
+                                />
+                              ) : (
+                                <div style={{ width: 24, height: 24, borderRadius: '50%', background: '#334155', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10 }}>
+                                  📺
+                                </div>
+                              )}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 12, fontWeight: 600, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {ch.channel_name}
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                                  <span style={{ fontSize: 9, background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '1px 5px', borderRadius: 4 }}>
+                                    ✨ {captionStyle}
+                                  </span>
+                                  {ch.is_default_destination && (
+                                    <span style={{ fontSize: 9, background: 'rgba(234, 179, 8, 0.15)', color: '#eab308', padding: '1px 4px', borderRadius: 3 }}>
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11, color: '#cbd5e1', marginBottom: 4, fontWeight: 600 }}>
+                      Custom Viral Hashtags (Appended to Short Title & Description):
+                    </label>
+                    <input
+                      type="text"
+                      value={customHashtags}
+                      onChange={(e) => setCustomHashtags(e.target.value)}
+                      placeholder="#GTA6 #CarryMinati #GTA #gaming #viral #shorts"
+                      style={{
+                        width: '100%',
+                        background: 'rgba(0,0,0,0.3)',
+                        border: '1px solid rgba(255,255,255,0.15)',
+                        borderRadius: 8,
+                        padding: '7px 12px',
+                        color: '#fff',
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                      }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -1679,12 +1996,37 @@ export default function LiveStreamingPage() {
                     >
                       {clip.title}
                     </h4>
-                    <p style={{ fontSize: 11, color: '#94a3b8', margin: 0 }}>
-                      Stream range: {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
+                    <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 8px' }}>
+                      Range: {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
                     </p>
+
+                    {/* Caption Style Chip */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          textTransform: 'uppercase',
+                          background: 'rgba(99, 102, 241, 0.15)',
+                          color: '#a5b4fc',
+                          padding: '2px 6px',
+                          borderRadius: 4,
+                          border: '1px solid rgba(99, 102, 241, 0.3)',
+                        }}
+                      >
+                        Style: {clip.caption_style || 'hormozi'}
+                      </span>
+                    </div>
+
+                    {/* 10-Second Auto-Publish Countdown & Pause Buffer */}
+                    <ClipCountdownBadge
+                      clip={clip}
+                      onPauseEdit={() => handleOpenEditClip(clip)}
+                      onResume={() => handleQuickResume(clip.id)}
+                    />
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
                     <button
                       type="button"
                       onClick={() => setPreviewClip(clip)}
@@ -1695,23 +2037,39 @@ export default function LiveStreamingPage() {
                         borderRadius: 8,
                         padding: '6px',
                         color: '#fff',
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: 600,
                         cursor: 'pointer',
                       }}
                     >
                       ▶ Preview
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditClip(clip)}
+                      style={{
+                        flex: 1.4,
+                        background: 'rgba(99, 102, 241, 0.2)',
+                        border: '1px solid rgba(99, 102, 241, 0.4)',
+                        borderRadius: 8,
+                        padding: '6px',
+                        color: '#c7d2fe',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ✏️ Edit &amp; Captions
+                    </button>
                     <Link
                       href={`/publish?clip=${clip.id}`}
                       style={{
-                        flex: 1,
                         background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
                         border: 'none',
                         borderRadius: 8,
-                        padding: '6px',
+                        padding: '6px 10px',
                         color: '#fff',
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: 600,
                         textDecoration: 'none',
                         textAlign: 'center',
@@ -1719,8 +2077,9 @@ export default function LiveStreamingPage() {
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
+                      title="Full Publishing Studio"
                     >
-                      🚀 Publish
+                      🚀
                     </Link>
                   </div>
                 </div>
@@ -1954,6 +2313,292 @@ export default function LiveStreamingPage() {
                 autoPlay
                 style={{ width: '100%', height: '100%', objectFit: 'contain' }}
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clip-Level Caption & SEO Override Modal */}
+      {editingClip && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: 20,
+            backdropFilter: 'blur(10px)',
+          }}
+          onClick={() => !savingEdit && setEditingClip(null)}
+        >
+          <div
+            style={{
+              background: '#121626',
+              border: '1px solid rgba(99, 102, 241, 0.3)',
+              borderRadius: 18,
+              padding: 24,
+              maxWidth: 580,
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 25px 50px rgba(0, 0, 0, 0.7)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
+              <div>
+                <h3 style={{ fontSize: 17, fontWeight: 700, color: '#f8fafc', margin: '0 0 4px' }}>
+                  ✏️ Edit Clip Captions &amp; Shorts SEO
+                </h3>
+                <p style={{ fontSize: 12, color: '#94a3b8', margin: 0 }}>
+                  Modify caption style, transcript text, and algorithm SEO metadata before publishing.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingEdit && setEditingClip(null)}
+                style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: 20, cursor: 'pointer' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Alert banner */}
+            <div
+              style={{
+                background: 'rgba(234, 179, 8, 0.1)',
+                border: '1px solid rgba(234, 179, 8, 0.3)',
+                borderRadius: 8,
+                padding: '8px 12px',
+                marginBottom: 16,
+                fontSize: 12,
+                color: '#fef08a',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>⏸️</span>
+              <span>
+                <strong>10-Second Auto-Publish Paused:</strong> Take your time to modify captions or SEO. When you click &ldquo;Save &amp; Auto-Publish&rdquo;, the 10-second timer will resume.
+              </span>
+            </div>
+
+            {editError && (
+              <div style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: 8, padding: 10, color: '#fca5a5', fontSize: 12, marginBottom: 14 }}>
+                {editError}
+              </div>
+            )}
+            {editMessage && (
+              <div style={{ background: 'rgba(52, 211, 153, 0.15)', border: '1px solid rgba(52, 211, 153, 0.4)', borderRadius: 8, padding: 10, color: '#6ee7b7', fontSize: 12, marginBottom: 14 }}>
+                {editMessage}
+              </div>
+            )}
+
+            {/* Title Input with SEO Counter */}
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                <label style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1' }}>
+                  YouTube Shorts Hook Title (<span style={{ color: editTitle.length > 70 ? '#ef4444' : '#34d399' }}>{editTitle.length}/70 chars</span>)
+                </label>
+                <span style={{ fontSize: 11, color: '#6366f1', fontWeight: 600 }}>Algorithm Hook</span>
+              </div>
+              <input
+                type="text"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                maxLength={90}
+                style={{
+                  width: '100%',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: `1px solid ${editTitle.length > 70 ? 'rgba(239, 68, 68, 0.6)' : 'rgba(255, 255, 255, 0.15)'}`,
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: '#f8fafc',
+                  fontSize: 13,
+                  outline: 'none',
+                }}
+                placeholder="High CTR Curiosity-Gap Title #Shorts"
+              />
+            </div>
+
+            {/* Caption Style Dropdown */}
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
+                Caption Style Preset
+              </label>
+              <select
+                value={editCaptionStyle}
+                onChange={(e) => setEditCaptionStyle(e.target.value)}
+                style={{
+                  width: '100%',
+                  background: '#1a1f35',
+                  border: '1px solid rgba(255, 255, 255, 0.15)',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: '#f8fafc',
+                  fontSize: 13,
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="hormozi">🔥 Hormozi (Bold kinetic with yellow keyword pop)</option>
+                <option value="mrbeast">⚡ MrBeast (High energy red/white impact)</option>
+                <option value="devin">💎 Devin (Clean tech cyan highlight)</option>
+                <option value="neon">🌐 Cyber Neon (Cyberpunk green/purple glow)</option>
+                <option value="bold_stroke">🥊 Heavy Stroke (High contrast thick outline)</option>
+                <option value="clean_minimal">✨ Clean Minimal (Minimalist modern subtitles)</option>
+              </select>
+            </div>
+
+            {/* Transcript / Caption Text */}
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
+                Spoken Transcript &amp; Caption Text
+              </label>
+              <textarea
+                value={editTranscript}
+                onChange={(e) => setEditTranscript(e.target.value)}
+                rows={3}
+                style={{
+                  width: '100%',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.15)',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: '#f8fafc',
+                  fontSize: 12,
+                  outline: 'none',
+                  resize: 'vertical',
+                }}
+                placeholder="Editable speech text for this clip segment..."
+              />
+            </div>
+
+            {/* Description Textarea */}
+            <div style={{ marginBottom: 16 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
+                Description (Search Hook &amp; Attribution)
+              </label>
+              <textarea
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                rows={3}
+                style={{
+                  width: '100%',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.15)',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: '#f8fafc',
+                  fontSize: 12,
+                  outline: 'none',
+                  resize: 'vertical',
+                }}
+                placeholder="Search hook and viral hashtags..."
+              />
+            </div>
+
+            {/* Tags / Custom Hashtags */}
+            <div style={{ marginBottom: 20 }}>
+              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
+                Tags &amp; Keywords (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={editTags}
+                onChange={(e) => setEditTags(e.target.value)}
+                style={{
+                  width: '100%',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.15)',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                  color: '#f8fafc',
+                  fontSize: 12,
+                  outline: 'none',
+                }}
+                placeholder="Shorts, GTA 6, gaming, viral, trending"
+              />
+            </div>
+
+            {/* Burn Captions Checkbox */}
+            <div style={{ marginBottom: 22, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <input
+                type="checkbox"
+                id="burnCaptionsCheck"
+                checked={burnCaptions}
+                onChange={(e) => setBurnCaptions(e.target.checked)}
+                style={{ width: 16, height: 16, accentColor: '#6366f1', cursor: 'pointer' }}
+              />
+              <label htmlFor="burnCaptionsCheck" style={{ fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
+                Re-render and burn selected caption style directly into video file (libass)
+              </label>
+            </div>
+
+            {/* Actions */}
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => !savingEdit && setEditingClip(null)}
+                disabled={savingEdit}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '10px 16px',
+                  color: '#cbd5e1',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: savingEdit ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveAndResume(false)}
+                disabled={savingEdit}
+                style={{
+                  background: 'linear-gradient(135deg, #4f46e5, #6366f1)',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '10px 18px',
+                  color: '#fff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: savingEdit ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                {savingEdit ? 'Saving...' : '💾 Save & Auto-Publish (10s)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveAndResume(true)}
+                disabled={savingEdit}
+                style={{
+                  background: 'linear-gradient(135deg, #10b981, #059669)',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '10px 18px',
+                  color: '#fff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: savingEdit ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                🚀 Publish Now
+              </button>
             </div>
           </div>
         </div>

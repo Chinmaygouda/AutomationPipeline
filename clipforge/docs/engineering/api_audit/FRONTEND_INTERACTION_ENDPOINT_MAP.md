@@ -335,3 +335,13 @@
 - **Page / Component:** `/` (Dashboard / Process Video modal), `/gaming` (Gaming Selection modal), `/studio` (Upload Studio)
 - **Interactive Control:** Multi-select destination checkboxes attached to raw video upload, YouTube URL intake, and batch intake.
 - **Backend Endpoints:** `POST /api/videos/upload`, `POST /api/videos/url`, `POST /api/studio/batches`.
+
+#### `FE-DEST-005` — Live Streaming Studio Destination Routing, 10s Grace Period & Caption Override
+- **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`)
+- **Interactive Control:** Multi-channel selection grid (avatars, names, default caption style badges, Select All / Clear), live 10-second countdown bar with progress animation (`ClipCountdownBadge`), Pause / Edit button, "✏️ Edit & Captions" modal (Hook title with char counter, caption style preset dropdown, transcript editor, search description, tags, libass burn option), "💾 Save & Auto-Publish (10s)" and "🚀 Publish Now" buttons.
+- **Backend Endpoints:** `POST /api/livestream/start`, `GET /api/livestream/{id}`, `POST /api/publish/pause-grace-period/{clip_id}`, `POST /api/publish/resume-grace-period/{clip_id}`, `PATCH /api/clips/{clip_id}`, `POST /api/captions/burn-clip/{clip_id}`, `POST /api/publish/publish-now`.
+
+#### `FE-DEST-006` — Channel-Level Default Caption Style Configuration
+- **Page / Component:** `/youtube-channels` (`app/youtube-channels/page.tsx`)
+- **Interactive Control:** Publishing Settings modal "Default Caption Style" dropdown (Hormozi, MrBeast, Devin, Cyber Neon, Heavy Stroke, Clean Minimal) with live chip on destination cards.
+- **Backend Endpoints:** `GET /api/youtube-channels/`, `PATCH /api/youtube-channels/{id}/settings`.

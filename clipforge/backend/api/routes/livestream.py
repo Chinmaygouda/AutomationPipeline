@@ -36,6 +36,7 @@ class StartMonitoringRequest(BaseModel):
     gaming_layout: Optional[Dict[str, Any]] = None
     start_offset_seconds: float = 0.0
     auto_publish: bool = True
+    destination_channel_ids: Optional[List[str]] = None
     custom_hashtags: Optional[str] = None
     publish_privacy: str = "public"
 
@@ -241,6 +242,7 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         gaming_layout=json.dumps(req.gaming_layout) if req.gaming_layout else None,
         monitoring_interval_minutes=20,
         auto_publish=req.auto_publish,
+        destination_channel_ids=json.dumps(req.destination_channel_ids) if req.destination_channel_ids else None,
         custom_hashtags=req.custom_hashtags or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts",
         publish_privacy=req.publish_privacy or "public",
         next_check_at=datetime.now(timezone.utc) + timedelta(minutes=20),
@@ -403,6 +405,12 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
                 "thumbnail_path": c.thumbnail_path,
                 "status": c.status,
                 "publish_status": c.publish_status,
+                "publish_stage": c.publish_stage,
+                "grace_period_expires_at": c.grace_period_expires_at.isoformat() if getattr(c, "grace_period_expires_at", None) else None,
+                "caption_style": getattr(c, "caption_style", "hormozi") or "hormozi",
+                "transcript_segment": c.transcript_segment,
+                "tags": c.tags,
+                "youtube_short_id": c.youtube_short_id,
                 "created_at": c.created_at.isoformat() if c.created_at else None
             })
 
@@ -439,6 +447,7 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
         "clip_generation_mode": job.clip_generation_mode,
         "reframe_mode": job.reframe_mode or "blur",
         "gaming_layout": json.loads(job.gaming_layout) if job.gaming_layout else None,
+        "destination_channel_ids": json.loads(job.destination_channel_ids) if getattr(job, "destination_channel_ids", None) else [],
         "monitoring_interval_minutes": job.monitoring_interval_minutes,
         "next_check_at": job.next_check_at.isoformat() if job.next_check_at else None,
         "last_processed_at": job.last_processed_at.isoformat() if job.last_processed_at else None,

@@ -1804,6 +1804,7 @@ export interface ChannelPublishingSettings {
   watermark_url?: string | null;
   brand_color_primary?: string | null;
   brand_logo_position?: 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
+  default_caption_style?: 'hormozi' | 'beast' | 'devin' | 'neon' | 'bold_stroke' | 'minimal' | string;
 }
 
 export interface ChannelCachedStats {
@@ -1842,6 +1843,7 @@ export interface YouTubeChannelDestination {
   last_publishing_error?: string | null;
   last_publishing_error_at?: string | null;
   publishing_settings?: ChannelPublishingSettings | null;
+  default_caption_style?: string | null;
   cached_stats?: ChannelCachedStats | null;
   is_test?: boolean;
   created_at?: string | null;
@@ -2209,6 +2211,12 @@ export interface LiveStreamClipItem {
   thumbnail_path?: string | null;
   status: string;
   publish_status: string;
+  publish_stage?: string | null;
+  grace_period_expires_at?: string | null;
+  caption_style?: string | null;
+  transcript_segment?: string | null;
+  tags?: string | null;
+  youtube_short_id?: string | null;
   created_at?: string | null;
 }
 
@@ -2232,6 +2240,7 @@ export const startLiveStreamMonitoring = (data: {
   gaming_layout?: any;
   start_offset_seconds?: number;
   auto_publish?: boolean;
+  destination_channel_ids?: string[];
   custom_hashtags?: string;
   publish_privacy?: string;
 }) =>
@@ -2289,6 +2298,50 @@ export const deleteLiveStreamJob = (jobId: string) =>
   request<{ success: boolean; message: string }>(
     `/api/livestream/${encodeURIComponent(jobId)}`,
     { method: 'DELETE' }
+  );
+
+export const pauseGracePeriod = (clipId: string) =>
+  request<{ status: string; clip_id: string; message: string }>(
+    `/api/publish/pause-grace-period/${encodeURIComponent(clipId)}`,
+    { method: 'POST' }
+  );
+
+export const resumeGracePeriod = (clipId: string) =>
+  request<{ status: string; clip_id: string; expires_at: string; countdown_sec: number; message: string }>(
+    `/api/publish/resume-grace-period/${encodeURIComponent(clipId)}`,
+    { method: 'POST' }
+  );
+
+export const updateClipDetails = (
+  clipId: string,
+  data: {
+    title?: string;
+    description?: string;
+    tags?: string;
+    transcript_segment?: string;
+    caption_style?: string;
+  }
+) =>
+  request<{ message: string }>(`/api/clips/${encodeURIComponent(clipId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+
+export const burnClipCaptions = (
+  clipId: string,
+  data: {
+    blocks: any[];
+    preset_style?: string;
+    layout?: any;
+    full_text?: string;
+  }
+) =>
+  request<{ status: string; clip_id: string; output_path: string; thumbnail_path: string; message: string }>(
+    `/api/captions/burn-clip/${encodeURIComponent(clipId)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }
   );
 
 

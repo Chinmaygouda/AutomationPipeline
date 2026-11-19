@@ -1,7 +1,7 @@
 """API Routes — YouTube Publishing"""
 import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks, Body, Response, status
@@ -1138,6 +1138,118 @@ async def cancel_publish_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
         "status": "cancelling",
         "clip_id": clip.id,
         "message": "Cancellation requested. Worker will halt upload cooperatively."
+    }
+
+
+@router.post("/pause-grace-period/{clip_id}")
+async def pause_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """
+    Pauses the 10-second auto-publish countdown for a clip when the user begins editing.
+    Freezes active targets into 'paused_for_edit' stage.
+    """
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if clip.publish_status == PublishStatus.PUBLISHED.value:
+        raise HTTPException(status_code=400, detail="Cannot pause an already published clip.")
+
+    clip.publish_status = PublishStatus.DRAFT.value
+    clip.publish_stage = "paused_for_edit"
+    clip.grace_period_expires_at = None
+
+    pt_res = await db.execute(select(PublishTarget).where(PublishTarget.clip_id == clip.id))
+    for pt in pt_res.scalars().all():
+        if pt.status in ("queued", "pending") or pt.publish_stage == "grace_period":
+            pt.status = "pending"
+            pt.publish_stage = "paused_for_edit"
+            pt.grace_period_expires_at = None
+            if pt.publish_task_id:
+                try:
+                    from backend.tasks.celery_app import celery_app
+                    celery_app.control.revoke(pt.publish_task_id, terminate=True)
+                except Exception:
+                    pass
+
+    await db.commit()
+    return {"status": "paused_for_edit", "clip_id": clip.id, "message": "Grace period paused for editing."}
+
+
+@router.post("/resume-grace-period/{clip_id}")
+async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """
+    Resumes or restarts the 10-second auto-publish countdown after the user saves edits.
+    Dispatches Celery auto-publish tasks with countdown=10.
+    """
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if clip.publish_status == PublishStatus.PUBLISHED.value:
+        raise HTTPException(status_code=400, detail="Cannot resume an already published clip.")
+
+    now_utc = datetime.now(timezone.utc)
+    new_expires = now_utc + timedelta(seconds=10)
+
+    clip.publish_status = PublishStatus.QUEUED.value
+    clip.publish_stage = "grace_period"
+    clip.grace_period_expires_at = new_expires
+
+    pt_res = await db.execute(select(PublishTarget).where(PublishTarget.clip_id == clip.id))
+    targets = list(pt_res.scalars().all())
+
+    # If no targets exist, create one from clip destination or active destination
+    if not targets:
+        dest_id = clip.publish_destination_id
+        if not dest_id:
+            ch_res = await db.execute(select(Channel).where(Channel.is_destination == True, Channel.is_active == True))
+            active_ch = ch_res.scalar_one_or_none()
+            if active_ch:
+                dest_id = active_ch.id
+        if dest_id:
+            pt = PublishTarget(
+                id=str(uuid.uuid4()),
+                clip_id=clip.id,
+                destination_id=dest_id,
+                status="queued",
+                publish_stage="grace_period",
+                publish_progress=0.0,
+                grace_period_expires_at=new_expires,
+                privacy=clip.privacy or "private",
+                idempotency_key=f"pub_res_{clip.id[:8]}_{dest_id[:8]}_{uuid.uuid4().hex[:6]}"
+            )
+            db.add(pt)
+            targets.append(pt)
+
+    from backend.tasks.clip_tasks import publish_clip_task
+    for pt in targets:
+        if pt.status not in ("completed", "published"):
+            pt.status = "queued"
+            pt.publish_stage = "grace_period"
+            pt.grace_period_expires_at = new_expires
+            pt.error_message = None
+
+            async_res = publish_clip_task.apply_async(
+                args=[clip.id],
+                kwargs={
+                    "channel_id": pt.destination_id,
+                    "target_id": pt.id,
+                    "privacy": pt.privacy or "private",
+                    "force": True,
+                },
+                countdown=10,
+            )
+            pt.publish_task_id = async_res.id
+
+    await db.commit()
+    return {
+        "status": "grace_period",
+        "clip_id": clip.id,
+        "expires_at": new_expires.isoformat(),
+        "countdown_sec": 10,
+        "message": "Auto-publish grace period resumed (10s buffer)."
     }
 
 

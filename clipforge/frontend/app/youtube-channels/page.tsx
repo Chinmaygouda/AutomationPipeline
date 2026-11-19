@@ -79,6 +79,7 @@ export default function YouTubeChannelsPage() {
     watermark_url: '',
     brand_color_primary: '#6366f1',
     brand_logo_position: 'top_right',
+    default_caption_style: 'hormozi',
   });
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
 
@@ -328,6 +329,7 @@ export default function YouTubeChannelsPage() {
       watermark_url: existing.watermark_url || '',
       brand_color_primary: existing.brand_color_primary || '#6366f1',
       brand_logo_position: existing.brand_logo_position || 'top_right',
+      default_caption_style: channel.default_caption_style || existing.default_caption_style || 'hormozi',
     });
   };
 
@@ -1647,6 +1649,36 @@ export default function YouTubeChannelsPage() {
                     boxSizing: 'border-box',
                   }}
                 />
+              </div>
+
+              {/* Default Caption Style */}
+              <div>
+                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
+                  Default Caption Style (Auto-applied to new clips)
+                </label>
+                <select
+                  value={settingsForm.default_caption_style || 'hormozi'}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, default_caption_style: e.target.value })}
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.8)',
+                    border: '1px solid rgba(255, 255, 255, 0.15)',
+                    color: '#f8fafc',
+                    fontSize: '0.88rem',
+                  }}
+                >
+                  <option value="hormozi">🔥 Hormozi Bold (Yellow & Green Pop)</option>
+                  <option value="beast">⚡ MrBeast Dynamic (High Energy Red/Yellow)</option>
+                  <option value="devin">💎 Devin Minimalist (Clean Modern White/Blue)</option>
+                  <option value="neon">🔮 Cyber Neon (Glowing Cyan/Purple)</option>
+                  <option value="bold_stroke">🎯 Heavy Stroke (High Visibility Black/White)</option>
+                  <option value="minimal">✨ Clean Subtitles (Subtle & Elegant)</option>
+                </select>
+                <p style={{ fontSize: '0.78rem', color: '#94a3b8', margin: '4px 0 0' }}>
+                  Newly generated clips for this channel will automatically use this caption style.
+                </p>
               </div>
 
               {/* License & Kids */}

@@ -544,6 +544,18 @@
 - **Purpose:** Cancels queued publish jobs or retries failed uploads.
 - **Current Status:** Verified working.
 
+#### `BE-PUB-015` — Pause Auto-Publish Grace Period
+- **Method & Path:** `POST /api/publish/pause-grace-period/{clip_id}`
+- **Router / Handler:** `backend/api/routes/publish.py:1145` (`pause_grace_period`)
+- **Purpose:** Freezes the 10-second auto-publish countdown into `paused_for_edit` stage and cancels pending Celery auto-publish tasks while user makes manual edits to captions or SEO metadata.
+- **Current Status:** Verified working.
+
+#### `BE-PUB-016` — Resume Auto-Publish Grace Period
+- **Method & Path:** `POST /api/publish/resume-grace-period/{clip_id}`
+- **Router / Handler:** `backend/api/routes/publish.py:1180` (`resume_grace_period`)
+- **Purpose:** Resets or resumes the 10-second countdown (`grace_period_expires_at = now + 10s`), updates stage to `grace_period`, and enqueues Celery auto-publish tasks with `countdown=10`.
+- **Current Status:** Verified working.
+
 ---
 
 ### Group 7: My YouTube Channels Management (`backend/api/routes/youtube_channels.py`)

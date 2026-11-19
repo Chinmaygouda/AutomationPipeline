@@ -254,6 +254,8 @@ class Clip(Base):
     category: Mapped[str | None] = mapped_column(String(100), default="22", server_default="22")
     license: Mapped[str | None] = mapped_column(String(100), default="youtube", server_default="youtube")
     status: Mapped[str] = mapped_column(String(50), default=ClipStatus.PENDING, server_default="pending")
+    caption_style: Mapped[str | None] = mapped_column(String(50), default="hormozi", server_default="hormozi", nullable=True)
+    grace_period_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     run_identity: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
@@ -372,6 +374,7 @@ class Channel(Base):
 
     # Multi-Channel Publishing Settings & Cached Analytics
     publishing_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    default_caption_style: Mapped[str | None] = mapped_column(String(50), default="hormozi", server_default="hormozi", nullable=True)
     cached_stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Destination Outro Link
@@ -474,6 +477,7 @@ class PublishTarget(Base):
     )
     publish_stage: Mapped[str] = mapped_column(String(50), default="pending", server_default="pending", nullable=False)
     publish_progress: Mapped[float] = mapped_column(Float, default=0.0, server_default="0.0", nullable=False)
+    grace_period_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     publish_task_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     publish_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     publish_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -829,6 +833,7 @@ class LiveStreamJob(Base):
     gaming_layout: Mapped[str | None] = mapped_column(Text, nullable=True)
     monitoring_interval_minutes: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    destination_channel_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
     custom_hashtags: Mapped[str | None] = mapped_column(Text, nullable=True)
     publish_privacy: Mapped[str] = mapped_column(String(50), default="public", server_default="public")
     next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

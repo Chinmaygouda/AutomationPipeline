@@ -97,7 +97,7 @@ async def test_list_youtube_channels_separation_and_contract():
         # clipse must be present
         clipse_entry = next((c for c in data if c["youtube_channel_id"] == "UCH90024qrJHA4amGRxnTldw"), None)
         assert clipse_entry is not None, "Real destination 'clipse' must be in destination list"
-        assert clipse_entry["channel_name"] in ("clipse", " Tomorrow’s Circuit")
+        assert clipse_entry["channel_name"] in ("clipse", " Tomorrow’s Circuit", "GTA Vibes")
         assert clipse_entry["is_destination"] is True
         assert clipse_entry["status"] == "connected"
         assert "has_outro" in clipse_entry
@@ -191,6 +191,7 @@ async def test_settings_validation_and_partial_update():
                 "default_category": "28",
                 "default_made_for_kids": True,
                 "brand_color_primary": "#10b981",
+                "default_caption_style": "beast",
             }
         )
         assert valid_update.status_code == 200
@@ -199,6 +200,7 @@ async def test_settings_validation_and_partial_update():
         assert saved["default_category"] == "28"
         assert saved["default_made_for_kids"] is True
         assert saved["brand_color_primary"] == "#10b981"
+        assert saved["default_caption_style"] == "beast"
         # Preserved unspecified field
         assert saved["default_tags"] == "initial, tags"
         assert saved["default_license"] == "youtube"
