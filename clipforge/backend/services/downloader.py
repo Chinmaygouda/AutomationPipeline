@@ -130,50 +130,29 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE
-        stderr=asyncio.subprocess.STDOUT
+        stderr=asyncio.subprocess.PIPE,
     )
 
     # Stream stderr line-by-line to parse yt-dlp progress
     stderr_lines = []
-    while True:
-        line = await proc.stderr.readline()
-        if not line:
-            break
-        text = line.decode("utf-8", errors="replace").strip()
-        stderr_lines.append(text)
-        print(f"[yt-dlp] {text}")   # visible in docker-compose logs
-    output_lines = []
     try:
         while True:
-            line = await proc.stdout.readline()
+            line = await proc.stderr.readline()
             if not line:
                 break
             text = line.decode("utf-8", errors="replace").strip()
-            if not text:
-                continue
-            output_lines.append(text)
+            stderr_lines.append(text)
+            print(f"[yt-dlp] {text}")   # visible in docker-compose logs
 
-        if progress_callback and "[download]" in text:
-            # yt-dlp line: "[download]  45.2% of 234.56MiB at 3.12MiB/s ETA 00:30"
-            m = re.search(r"\[download\]\s+([\d.]+)%", text)
-            if m:
-                try:
-                    progress_callback(float(m.group(1)))
-                except Exception:
-                    pass
-            if "[download]" in text:
-                if progress_callback:
-                    m = re.search(r"\[download\]\s+([\d.]+)%", text)
-                    if m:
-                        try:
-                            progress_callback(float(m.group(1)))
-                        except Exception:
-                            pass
-            else:
-                print(f"[yt-dlp] {text}")
+            if progress_callback and "[download]" in text:
+                # yt-dlp line: "[download]  45.2% of 234.56MiB at 3.12MiB/s ETA 00:30"
+                m = re.search(r"\[download\]\s+([\d.]+)%", text)
+                if m:
+                    try:
+                        progress_callback(float(m.group(1)))
+                    except Exception:
+                        pass
 
-    await proc.wait()
         await proc.wait()
     finally:
         if proc.returncode is None:
@@ -184,7 +163,6 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
 
     if proc.returncode != 0:
         raise RuntimeError(f"yt-dlp download failed:\n" + "\n".join(stderr_lines[-15:]))
-        raise RuntimeError(f"yt-dlp download failed:\n" + "\n".join(output_lines[-15:]))
 
     if not output_path.exists():
         raise FileNotFoundError(f"Downloaded file not found: {output_path}")

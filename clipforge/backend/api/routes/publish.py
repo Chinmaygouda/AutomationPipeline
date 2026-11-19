@@ -850,9 +850,8 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
             "targets": serialized.get(clip.id, []),
         }
 
-    # Save metadata attributes to DB record
-    selected_privacy = body.privacy if body.privacy in ("public", "unlisted", "private") else "public"
-    clip.privacy = selected_privacy
+    # Save metadata attributes to DB record (enforce private-by-default on publish)
+    clip.privacy = "private"
     clip.made_for_kids = body.made_for_kids
     clip.age_restricted = body.age_restricted
     clip.tags = body.tags
@@ -880,7 +879,7 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
                 clip_id=clip.id,
                 destination_id=dest_ch.id,
                 status="queued",
-                privacy=selected_privacy,
+                privacy="private",
                 made_for_kids=bool(body.made_for_kids),
                 age_restricted=bool(body.age_restricted),
                 publish_stage="queued",
@@ -896,7 +895,7 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
             pt.status = "queued"
             pt.publish_stage = "queued"
             pt.publish_progress = 0.0
-            pt.privacy = selected_privacy
+            pt.privacy = "private"
             pt.made_for_kids = bool(body.made_for_kids)
             pt.age_restricted = bool(body.age_restricted)
             pt.error_message = None
@@ -939,7 +938,7 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
                 kwargs={
                     "channel_id": pt.destination_id,
                     "target_id": pt.id,
-                    "privacy": pt.privacy or getattr(body, "privacy", None) or clip.privacy or "public",
+                    "privacy": "private",
                 },
             )
             t_id = getattr(task, "id", None)
@@ -1048,7 +1047,7 @@ async def retry_publish_clip(clip_id: str, body: RetryPublishRequest = None, db:
                     kwargs={
                         "channel_id": t.destination_id,
                         "target_id": t.id,
-                        "privacy": t.privacy or clip.privacy or "public",
+                        "privacy": "private",
                         "force": force,
                     },
                 )
@@ -1060,7 +1059,7 @@ async def retry_publish_clip(clip_id: str, body: RetryPublishRequest = None, db:
                 args=[clip.id],
                 kwargs={
                     "channel_id": clip.publish_destination_id,
-                    "privacy": clip.privacy or "public",
+                    "privacy": "private",
                     "force": force,
                 },
             )
@@ -1278,7 +1277,7 @@ async def retry_publish_target(
     target.publish_progress = 0.0
     target.error_message = None
     target.publish_started_at = now
-    target.privacy = target.privacy or clip.privacy or "public"
+    target.privacy = "private"
     target.idempotency_key = target.idempotency_key or f"pub_{target.clip_id}_{target.destination_id}"
 
     await _recompute_clip_aggregate_async(clip, db)
@@ -1292,7 +1291,7 @@ async def retry_publish_target(
             kwargs={
                 "channel_id": target.destination_id,
                 "target_id": target.id,
-                "privacy": target.privacy or "public",
+                "privacy": "private",
                 "force": force,
             },
         )

@@ -1741,7 +1741,7 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
         now_utc = datetime.now(timezone.utc)
         target.status = "publishing"
         target.publish_stage = "reconciling"
-        target.privacy = target.privacy or clip.privacy or "public"
+        target.privacy = "private"
         target.publish_task_id = task_id_str
         if not target.publish_started_at:
             target.publish_started_at = now_utc
@@ -1963,22 +1963,13 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
                 cl.publish_stage = "uploading"
             session.commit()
 
-        target_privacy = "public"
-        with SyncSessionLocal() as session:
-            tg_ch = session.query(PublishTarget).filter_by(id=target_id).first()
-            c_ch = session.query(Clip).filter_by(id=clip_id).first()
-            if tg_ch and tg_ch.privacy in ("public", "unlisted", "private"):
-                target_privacy = tg_ch.privacy
-            elif c_ch and c_ch.privacy in ("public", "unlisted", "private"):
-                target_privacy = c_ch.privacy
-
         upload_res = upload_short(
             video_path=video_path,
             title=title,
             description=desc,
             tags=tags,
             thumbnail_path=thumb_path,
-            privacy=target_privacy,
+            privacy="private",
             made_for_kids=kids,
             category=cat,
             license_type=lic,
@@ -1989,8 +1980,10 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
         )
 
         remote_video_id = upload_res["id"]
-        confirmed_privacy = upload_res.get("privacy", target_privacy)
-        err_detail = None
+        confirmed_privacy = upload_res.get("privacy", "unconfirmed")
+        remediation = upload_res.get("remediation") if isinstance(upload_res, dict) else None
+        is_confirmed_private = upload_res.get("privacy_confirmed") if (isinstance(upload_res, dict) and "privacy_confirmed" in upload_res) else (confirmed_privacy == "private" and not remediation)
+        err_detail = None if is_confirmed_private else "Target publish failed zero-breach verification: video privacy is not private."
 
         try:
             record_destination_published(dest_yt_channel_id)
@@ -2005,10 +1998,10 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
                 tg.privacy = confirmed_privacy
                 tg.published_at = now_done
                 tg.publish_completed_at = now_done
-                tg.status = "completed"
-                tg.publish_stage = "published"
+                tg.status = "completed" if is_confirmed_private else "manual_review"
+                tg.publish_stage = "published" if is_confirmed_private else "manual_review"
                 tg.publish_progress = 100.0
-                tg.error_message = None
+                tg.error_message = None if is_confirmed_private else err_detail
                 if rendered_path_str:
                     tg.rendered_video_path = rendered_path_str
                     tg.artifact_storage_key = variant_storage_key
@@ -2017,7 +2010,7 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             pr = session.query(PublishRecord).filter_by(idempotency_key=idempotency_key).first()
             if pr and isinstance(getattr(pr, "idempotency_key", None), str):
                 pr.external_id = remote_video_id
-                pr.status = "completed"
+                pr.status = "completed" if is_confirmed_private else "manual_review"
 
             existing_track = session.query(VideoTrackingQueue).filter_by(youtube_video_id=remote_video_id).first()
             if not existing_track:
