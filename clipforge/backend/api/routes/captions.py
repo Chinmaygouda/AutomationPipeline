@@ -1260,62 +1260,135 @@ def format_ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
+EMOJI_KEYWORDS: Dict[str, str] = {
+    "fire": "🔥", "lit": "🔥", "hot": "🔥",
+    "crazy": "😱", "insane": "😱", "omg": "😱", "wow": "😱", "what": "😱",
+    "win": "🏆", "winner": "🏆", "won": "🏆", "gg": "🏆",
+    "car": "🚗", "drive": "🚗", "fast": "🚗", "speed": "🚗",
+    "money": "💰", "cash": "💰", "dollar": "💰", "rich": "💰",
+    "dead": "💀", "kill": "💀", "died": "💀", "rip": "💀",
+    "gta": "🎮", "game": "🎮", "play": "🎮",
+    "police": "🚨", "cop": "🚨", "busted": "🚨",
+    "run": "🏃", "running": "🏃",
+    "love": "❤️", "heart": "❤️",
+}
+
+
+def _get_word_emoji(word_str: str) -> str:
+    clean = re.sub(r"[^a-zA-Z]", "", word_str).lower()
+    return EMOJI_KEYWORDS.get(clean, "")
+
+
+def _chunk_words_list(words: list, max_words_per_chunk: int = 2, max_chars: int = 16) -> list:
+    """Micro-chunk words into 1-3 words per on-screen burst matching viral TikTok/Shorts pacing."""
+    chunks = []
+    current_chunk = []
+    current_chars = 0
+    for w in words:
+        w_text = str(w.get("word", "")).strip()
+        if not w_text:
+            continue
+        if len(current_chunk) >= max_words_per_chunk or (current_chars + len(w_text) > max_chars and len(current_chunk) >= 1):
+            chunks.append(current_chunk)
+            current_chunk = []
+            current_chars = 0
+        current_chunk.append(w)
+        current_chars += len(w_text)
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
+
+
 def generate_ass_subtitles(blocks: list, preset_style: str = "hormozi", layout: dict = None) -> str:
-    font_name = "DejaVu Sans"
-    font_size = 68
+    """
+    Generates high-retention kinetic Advanced SubStation Alpha (ASS) subtitles.
+    Features:
+    - Micro-chunking (1-3 words per frame) for high engagement
+    - Kinetic bounce transforms: active spoken word scales 115-122% dynamically
+    - Viral typography (Montserrat, Bangers, Anton, Impact) with thick 360° stroke borders
+    - Contextual emoji injection for emotional emphasis
+    """
+    style_lower = (preset_style or "hormozi").lower()
+
+    # Defaults (Hormozi Bold: Electric Yellow & Green Pop)
+    font_name = "Montserrat"
+    font_size = 82
     primary_color = "&H00FFFFFF"    # White (&HAABBGGRR)
-    highlight_color = "&H0000FFFF"  # Yellow
+    highlight_color = "&H0000FFFF"  # Electric Yellow
     outline_color = "&H00000000"    # Black
     back_color = "&H80000000"       # Semi-transparent shadow
-    outline_w = 8
+    outline_w = 12
     shadow_w = 4
-    margin_v = 240
-    alignment = 2
+    margin_v = 280
+    alignment = 2                   # Bottom-center
+    pop_scale = 118                 # 118% scale pop
 
-    style_lower = (preset_style or "hormozi").lower()
     if "beast" in style_lower:
-        highlight_color = "&H000099FF" # Orange/Gold
-        outline_w = 10
-    elif "cyber" in style_lower or "neon" in style_lower:
-        primary_color = "&H00FFFF00"   # Cyan
-        highlight_color = "&H00FF00FF" # Magenta
-        outline_w = 7
-        shadow_w = 6
-    elif "devin" in style_lower:
-        primary_color = "&H00FFFFFF"   # White
-        highlight_color = "&H00FFFF00" # Cyan highlight
-        outline_w = 6
-        shadow_w = 3
-    elif "bold_stroke" in style_lower or "stroke" in style_lower:
-        primary_color = "&H00FFFFFF"
-        highlight_color = "&H0000FFFF" # Vivid Yellow
+        font_name = "Bangers"
+        font_size = 94
+        primary_color = "&H0000FFFF"   # Canary Yellow
+        highlight_color = "&H000000FF" # High-Energy Crimson Red
         outline_w = 14
+        shadow_w = 5
+        pop_scale = 122
+    elif "cyber" in style_lower or "neon" in style_lower:
+        font_name = "Anton"
+        font_size = 86
+        primary_color = "&H00FFFF00"   # Cyan
+        highlight_color = "&H00FF00FF" # Neon Magenta
+        outline_w = 10
+        shadow_w = 8
+        back_color = "&H40FF00AA"      # Neon aura glow
+        pop_scale = 118
+    elif "devin" in style_lower:
+        font_name = "Montserrat"
+        font_size = 76
+        primary_color = "&H00FFFFFF"   # Clean Modern White
+        highlight_color = "&H00FFFF00" # Modern Cyan Highlight
+        outline_w = 8
         shadow_w = 2
-    elif "minimal" in style_lower:
-        font_size = 54
-        outline_w = 4
+        pop_scale = 112
+        margin_v = 250
+    elif "bold_stroke" in style_lower or "heavy" in style_lower or "stroke" in style_lower:
+        font_name = "Impact"
+        font_size = 90
+        primary_color = "&H00FFFFFF"   # High-Visibility White
+        highlight_color = "&H0000FFFF" # Vivid Yellow
+        outline_w = 16                 # Ultra heavy 360 stroke
+        shadow_w = 3
+        pop_scale = 116
+    elif "minimal" in style_lower or "clean" in style_lower:
+        font_name = "Montserrat"
+        font_size = 64
+        primary_color = "&H00FFFFFF"
+        highlight_color = "&H00E0E0E0"
+        outline_w = 5
         shadow_w = 2
+        pop_scale = 106
+        margin_v = 220
     elif "submagic" in style_lower:
+        font_name = "Montserrat"
+        font_size = 82
         highlight_color = "&H0000FF00" # Neon Green
-        outline_w = 7
+        outline_w = 11
+        pop_scale = 120
 
     if layout and isinstance(layout, dict):
         if layout.get("scale"):
             try:
-                font_size = int(font_size * float(layout["scale"]))
+                font_size = max(30, int(round(font_size * float(layout["scale"]))))
             except Exception:
                 pass
         if layout.get("normY") is not None:
             try:
                 norm_y = float(layout["normY"])
-                margin_v = int((1.0 - norm_y) * 1920)
-                if margin_v < 60:
-                    margin_v = 60
+                margin_v = int(round((1.0 - norm_y) * 1920))
+                margin_v = max(60, min(1500, margin_v))
             except Exception:
                 pass
 
     header = f"""[Script Info]
-Title: ClipForge Kinetic Captions
+Title: ClipForge Kinetic Viral Captions
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -1330,37 +1403,73 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     dialogues = []
     for block in blocks:
-        words = block.get("words", [])
         block_start = float(block.get("start", 0))
         block_end = float(block.get("end", block_start + 1.0))
         if block_end <= block_start:
             block_end = block_start + 1.0
 
-        if not words:
+        raw_words = block.get("words", [])
+        if not raw_words and block.get("text"):
+            text_tokens = [w for w in str(block.get("text", "")).strip().split() if w]
+            if text_tokens:
+                dur = max(0.4, block_end - block_start)
+                word_dur = dur / len(text_tokens)
+                raw_words = []
+                for idx, tw in enumerate(text_tokens):
+                    ws = block_start + (idx * word_dur)
+                    we = ws + word_dur
+                    raw_words.append({"word": tw, "start": ws, "end": we})
+
+        if not raw_words:
             t_start = format_ass_time(block_start)
             t_end = format_ass_time(block_end)
             text_str = str(block.get("text", "")).upper()
             dialogues.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{text_str}")
             continue
 
-        for i, active_w in enumerate(words):
-            w_start = float(active_w.get("start", block_start))
-            w_end = float(active_w.get("end", block_end))
-            if w_end <= w_start:
-                w_end = w_start + 0.15
+        chunks = _chunk_words_list(raw_words, max_words_per_chunk=2, max_chars=16)
+        for chunk in chunks:
+            chunk_start = float(chunk[0].get("start", block_start))
+            chunk_end = float(chunk[-1].get("end", block_end))
+            if chunk_end <= chunk_start:
+                chunk_end = chunk_start + 0.5
 
-            t_start = format_ass_time(w_start)
-            t_end = format_ass_time(w_end)
-
-            line_parts = []
-            for j, w in enumerate(words):
-                wt = str(w.get("word", "")).upper()
-                if j == i:
-                    line_parts.append(f"{{\\c{highlight_color}&}}{wt}{{\\c{primary_color}&}}")
+            for i, active_w in enumerate(chunk):
+                w_start = float(active_w.get("start", chunk_start))
+                w_end = float(active_w.get("end", chunk_end))
+                if i < len(chunk) - 1:
+                    next_s = float(chunk[i + 1].get("start", w_end))
+                    if next_s > w_start:
+                        w_end = min(next_s, w_end + 0.08)
                 else:
-                    line_parts.append(wt)
-            dialogue_text = " ".join(line_parts)
-            dialogues.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{dialogue_text}")
+                    w_end = max(w_end, chunk_end)
+
+                if w_end <= w_start:
+                    w_end = w_start + 0.15
+
+                t_start = format_ass_time(w_start)
+                t_end = format_ass_time(w_end)
+
+                line_parts = []
+                for j, w in enumerate(chunk):
+                    wt = str(w.get("word", "")).upper()
+                    if j == i:
+                        emoji = _get_word_emoji(wt)
+                        active_highlight = highlight_color
+                        # Hormozi alternating pop: alternate yellow & neon green on key action words
+                        if "hormozi" in style_lower and any(kw in wt.lower() for kw in ["gta", "win", "fast", "money", "op", "bhai", "omg", "best", "crazy"]):
+                            active_highlight = "&H0000FF00"  # Neon green accent
+
+                        pop_tag = f"{{\\c{active_highlight}&\\t(0,60,\\fscx{pop_scale}\\fscy{pop_scale})\\t(60,130,\\fscx100\\fscy100)}}"
+                        styled_w = f"{pop_tag}{wt}{{\\c{primary_color}&}}"
+                        if emoji:
+                            styled_w = f"{styled_w} {emoji}"
+                        line_parts.append(styled_w)
+                    else:
+                        line_parts.append(wt)
+
+                dialogue_text = " ".join(line_parts)
+                dialogues.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{dialogue_text}")
 
     return header + "\n".join(dialogues) + "\n"
 
@@ -1398,6 +1507,12 @@ async def burn_clip_captions_endpoint(
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(ass_content)
 
+    # Resolve fonts directory for libass font matching
+    fonts_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+    fonts_param = f":fontsdir='{str(fonts_dir).replace(chr(92), '/')}'" if fonts_dir.exists() else ""
+    ass_str = str(ass_path).replace("\\", "/")
+    vf_param = f"ass='{ass_str}'{fonts_param}"
+
     try:
         # If parent video source is available, cut & burn directly from source in 1 pass
         if video_row and video_row.local_path and Path(video_row.local_path).exists():
@@ -1407,7 +1522,7 @@ async def burn_clip_captions_endpoint(
                 "-ss", str(clip.start_time or 0),
                 "-i", str(src_file),
                 "-t", str(clip.duration or 60),
-                "-vf", f"ass={ass_path}",
+                "-vf", vf_param,
                 "-c:v", "libx264",
                 "-preset", "fast",
                 "-crf", "18",
@@ -1425,7 +1540,7 @@ async def burn_clip_captions_endpoint(
             cmd = [
                 "ffmpeg", "-y",
                 "-i", str(src_file),
-                "-vf", f"ass={ass_path}",
+                "-vf", vf_param,
                 "-c:v", "libx264",
                 "-preset", "fast",
                 "-crf", "18",

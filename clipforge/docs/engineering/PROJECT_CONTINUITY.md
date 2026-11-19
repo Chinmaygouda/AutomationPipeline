@@ -1635,3 +1635,36 @@ Every agent must respect these immutable invariants:
   7. Screenshot Evidence: `clipforge/frontend/livestream_moving_preview_verified.png`.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 43. Milestone 55: High-Retention Kinetic Viral Captions Engine (pysubs2 / libass Architecture) (`2026-11-19`)
+- **Objective:**
+  1. Overhaul subtitle generation in `clipforge/backend/api/routes/captions.py` (`generate_ass_subtitles`) to replace static full-sentence subtitles with high-retention, viral kinetic typography matching Submagic, CapCut, and Opus Clip.
+  2. Implement micro-chunking (1–3 words per on-screen burst, max 16 chars) so viewers read fast, dynamic phrases in the center-lower third rather than long, cluttered sentences.
+  3. Implement kinetic bounce transforms using native ASS `\t` and `\fscx`/`\fscy` tags so the active spoken word dynamically pops up to 118–122% scale on onset.
+  4. Integrate viral typography by installing and registering open-source fonts (`Montserrat`, `Anton`, `Bangers`, `Impact`) with thick 12–16px 360° black stroke borders (`\bord12`–`\bord16`) and drop shadows (`\shad3`–`\shad8`).
+  5. Add contextual emoji injection for emotional emphasis (e.g., 😱, 🔥, 🏆, 🚗, 💰, 💀, 🎮, 🚨).
+  6. Ensure backwards-compatible layout scaling (`layout.scale`) and vertical positioning (`layout.normY`) with safe boundary clamping.
+  7. Update `burn_clip_captions_endpoint` with font directory resolution (`fontsdir`) for FFmpeg libass filter execution across Docker and host environments.
+- **Architectural & Code Implementations:**
+  1. **Font Assets (`clipforge/backend/assets/fonts/`):**
+     - Downloaded and installed `Montserrat.ttf`, `Anton-Regular.ttf`, `Bangers-Regular.ttf`, and `Impact.ttf`. Registered in Fontconfig cache inside Docker containers (`fc-cache -fv`).
+  2. **Captions Engine (`clipforge/backend/api/routes/captions.py`):**
+     - Added `_get_word_emoji`: Scans spoken words for viral sentiment triggers and attaches corresponding emojis.
+     - Added `_chunk_words_list`: Groups words into 1–3 word micro-chunks (max 16 characters per burst).
+     - Upgraded `generate_ass_subtitles`: Generates micro-chunked dialogues with kinetic bounce transforms (`\t(0,60,\fscx{pop_scale}\fscy{pop_scale})\t(60,130,\fscx100\fscy100)`), electric yellow/neon green active word highlights, and preset-specific typography across all 6 presets (Hormozi, MrBeast, Devin, Cyber Neon, Heavy Stroke, Clean Subtitles).
+     - Added graceful word timestamp synthesis when Whisper returns sentence blocks without per-word timestamps.
+     - Updated `burn_clip_captions_endpoint`: Injected `:fontsdir='...'` into `-vf ass=...` filter for seamless font discovery.
+  3. **Backend Unit Tests (`clipforge/backend/tests/test_kinetic_captions.py`):**
+     - Dedicated unit test suite with 7 tests covering time formatting, emoji keywords, micro-chunking, kinetic bounce tags, all 6 presets, fallback word synthesis, and layout scaling.
+- **Verification Evidence:**
+  1. Backend Unit Tests: `pytest clipforge/backend/tests/test_kinetic_captions.py -v`: **7/7 PASSED**.
+  2. Combined Backend Suite: `pytest test_kinetic_captions.py test_livestream_tasks.py test_grace_period_and_seo.py`: **17/17 PASSED**.
+  3. Real Video FFmpeg Burn & Extraction:
+     - Burned kinetic Hormozi captions onto 4s slice of live stream: `FFmpeg code 0`, frame extracted to `kinetic_burned_frame_verified.png` showing `ABSOLUTELY CRAZY 😱` in Montserrat font with thick border and neon green pop.
+     - Burned kinetic MrBeast captions onto 3s slice: `FFmpeg code 0`, frame extracted to `mrbeast_burned_frame_verified.png` showing `WON A` in Bangers font with canary yellow and crimson red pop.
+  4. Frontend TypeScript Type Check: `npx tsc --noEmit`: **0 errors**.
+  5. Frontend Unit Tests: `npm test`: **146/146 PASSED (100%)**.
+  6. Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
