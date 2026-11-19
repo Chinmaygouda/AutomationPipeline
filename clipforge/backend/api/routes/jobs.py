@@ -298,6 +298,14 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
         except Exception as e:
             print(f"[ClipForge] Could not revoke Celery task: {e}")
 
+    # Clean up any child processes for this job/video
+    if job.video_id:
+        try:
+            import subprocess
+            subprocess.run(["pkill", "-f", job.video_id], check=False)
+        except Exception:
+            pass
+
     # Revoke and fail any running subtasks in task_executions
     try:
         from backend.models.models import TaskExecution, TaskExecutionStatus

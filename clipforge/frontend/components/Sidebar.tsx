@@ -8,11 +8,13 @@ const nav = [
   { href: '/gaming',          icon: '🎮', label: 'Gaming Studio' },
   { href: '/podcasts',        icon: '🎙️', label: 'Podcasts / Interviews' },
   { href: '/studio',          icon: '🎞️', label: 'Upload Studio' },
+  { href: '/live-streaming',  icon: '📡', label: 'Live Streaming' },
   { href: '/clips',           icon: '🎬', label: 'Clips Library' },
   { href: '/analytics',       icon: '📊', label: 'Analytics' },
   { href: '/automation',      icon: '🤖', label: 'Automation' },
   { href: '/youtube-channels', icon: '📺', label: 'My YouTube Channels' },
   { href: '/publish',         icon: '🚀', label: 'Publish' },
+  { href: '/captions',        icon: '💬', label: 'Caption Studio' },
   { href: '/settings',        icon: '⚙️', label: 'Settings' },
 ];
 
@@ -58,41 +60,54 @@ export default function Sidebar() {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
     let isMounted = true;
     let timerId: NodeJS.Timeout;
+    let consecutiveFailures = 0;
 
     const check = async () => {
       if (!isMounted) return;
 
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
-        
-        // 1. Check health: try apiBase, then fallback to relative '/api/health' if needed
+        // 1. Check health: try apiBase with 8s timeout, then fallback to relative '/api/health'
         let res: Response | null = null;
         try {
-          res = await fetch(`${apiBase}/api/health`, { signal: controller.signal });
+          const controller1 = new AbortController();
+          const t1 = setTimeout(() => controller1.abort(), 8000);
+          res = await fetch(`${apiBase}/api/health`, { signal: controller1.signal });
+          clearTimeout(t1);
         } catch {
           try {
-            res = await fetch('/api/health', { signal: controller.signal });
+            const controller2 = new AbortController();
+            const t2 = setTimeout(() => controller2.abort(), 8000);
+            res = await fetch('/api/health', { signal: controller2.signal });
+            clearTimeout(t2);
           } catch {
             res = null;
           }
         }
-        clearTimeout(timeoutId);
         
         if (res && res.ok) {
           const data = await res.json();
+          consecutiveFailures = 0;
           if (isMounted) setHealth(data.components || { api: 'ok', db: 'ok', redis: 'ok', worker: 'online' });
         } else {
-          if (isMounted) setHealth({ api: 'offline', db: 'unknown', redis: 'unknown', worker: 'unknown' });
+          consecutiveFailures++;
+          if (consecutiveFailures >= 2 && isMounted) {
+            setHealth({ api: 'offline', db: 'unknown', redis: 'unknown', worker: 'unknown' });
+          }
         }
 
         // 2. Check stats: try apiBase, then fallback to relative '/api/jobs/stats'
         let statsRes: Response | null = null;
         try {
-          statsRes = await fetch(`${apiBase}/api/jobs/stats`);
+          const statsCtrl = new AbortController();
+          const tStats = setTimeout(() => statsCtrl.abort(), 6000);
+          statsRes = await fetch(`${apiBase}/api/jobs/stats`, { signal: statsCtrl.signal });
+          clearTimeout(tStats);
         } catch {
           try {
-            statsRes = await fetch('/api/jobs/stats');
+            const statsCtrl2 = new AbortController();
+            const tStats2 = setTimeout(() => statsCtrl2.abort(), 6000);
+            statsRes = await fetch('/api/jobs/stats', { signal: statsCtrl2.signal });
+            clearTimeout(tStats2);
           } catch {
             statsRes = null;
           }
@@ -107,7 +122,10 @@ export default function Sidebar() {
           }
         }
       } catch {
-        if (isMounted) setHealth({ api: 'offline', db: 'unknown', redis: 'unknown', worker: 'unknown' });
+        consecutiveFailures++;
+        if (consecutiveFailures >= 2 && isMounted) {
+          setHealth({ api: 'offline', db: 'unknown', redis: 'unknown', worker: 'unknown' });
+        }
       }
 
       // Schedule next check only after this one completes

@@ -117,6 +117,10 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
         "--no-playlist",
         "--newline",       # one progress update per line — enables streaming parse
         "--progress",
+        "--concurrent-fragments", "4",
+        "--socket-timeout", "30",
+        "--retries", "10",
+        "--fragment-retries", "10",
         "--js-runtimes", "node",
         "--remote-components", "ejs:github",
     ]
@@ -127,6 +131,7 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE
+        stderr=asyncio.subprocess.STDOUT
     )
 
     # Stream stderr line-by-line to parse yt-dlp progress
@@ -138,6 +143,16 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
         text = line.decode("utf-8", errors="replace").strip()
         stderr_lines.append(text)
         print(f"[yt-dlp] {text}")   # visible in docker-compose logs
+    output_lines = []
+    try:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            output_lines.append(text)
 
         if progress_callback and "[download]" in text:
             # yt-dlp line: "[download]  45.2% of 234.56MiB at 3.12MiB/s ETA 00:30"
@@ -147,10 +162,29 @@ async def download_video(url: str, video_id: str, progress_callback=None, is_tes
                     progress_callback(float(m.group(1)))
                 except Exception:
                     pass
+            if "[download]" in text:
+                if progress_callback:
+                    m = re.search(r"\[download\]\s+([\d.]+)%", text)
+                    if m:
+                        try:
+                            progress_callback(float(m.group(1)))
+                        except Exception:
+                            pass
+            else:
+                print(f"[yt-dlp] {text}")
 
     await proc.wait()
+        await proc.wait()
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
     if proc.returncode != 0:
         raise RuntimeError(f"yt-dlp download failed:\n" + "\n".join(stderr_lines[-15:]))
+        raise RuntimeError(f"yt-dlp download failed:\n" + "\n".join(output_lines[-15:]))
 
     if not output_path.exists():
         raise FileNotFoundError(f"Downloaded file not found: {output_path}")

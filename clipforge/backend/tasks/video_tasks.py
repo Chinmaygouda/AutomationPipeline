@@ -69,6 +69,18 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
 
             # Download
             out_path = asyncio.run(download_video(youtube_url, video_id, is_test=is_test))
+            # Download with live progress callback
+            last_reported = [10]
+            def _on_dl_progress(pct: float):
+                cur_prog = 10 + int((pct / 100.0) * 14)
+                if cur_prog > last_reported[0] or pct >= 99.0:
+                    last_reported[0] = cur_prog
+                    try:
+                        update_job_sync(job_id, "downloading", cur_prog, f"Downloading video... {pct:.1f}%")
+                    except Exception:
+                        pass
+
+            out_path = asyncio.run(download_video(youtube_url, video_id, progress_callback=_on_dl_progress, is_test=is_test))
             
             # Create DB record with a temporary local path (as downloader saves it to a temp workspace)
             # The download_video returns the temp workspace path. We don't save that exact path as canonical

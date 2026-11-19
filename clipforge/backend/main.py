@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from backend.models.database import init_db, cleanup_orphaned_jobs, AsyncSessionLocal
 from backend.core.config import settings
-from backend.api.routes import videos, clips, jobs, channels, publish, analytics, dubbing, studio, youtube_channels, settings as settings_route
+from backend.api.routes import videos, clips, jobs, channels, publish, analytics, dubbing, studio, youtube_channels, settings as settings_route, livestream
 from backend.core.diagnostics import run_diagnostics
 
 
@@ -41,7 +41,7 @@ async def scheduled_tracker_check():
     """Run every minute to run the real-time delayed optimization check."""
     try:
         from backend.services.realtime_tracker import run_realtime_tracker
-        await asyncio.to_thread(run_realtime_tracker)
+        await run_realtime_tracker()
     except Exception as e:
         print(f"[ScheduledTrackerCheck] Error: {e}")
 
@@ -54,6 +54,35 @@ async def scheduled_queue_drain_check():
             await dispatch_next_queued_manual_jobs_async(db)
     except Exception as e:
         print(f"[ScheduledQueueDrainCheck] Error: {e}")
+
+
+async def scheduled_livestream_check():
+    """Run every minute to pick up waiting livestream jobs due for next segment processing."""
+    try:
+        from datetime import datetime, timezone
+        from sqlalchemy import select
+        from backend.models.models import LiveStreamJob
+        from backend.tasks.livestream_tasks import process_livestream_segment_task
+        async with AsyncSessionLocal() as db:
+            now = datetime.now(timezone.utc)
+            stmt = select(LiveStreamJob).where(
+                LiveStreamJob.status == "waiting",
+                LiveStreamJob.stop_requested == False,
+                LiveStreamJob.next_check_at <= now
+            )
+            res = await db.execute(stmt)
+            jobs = res.scalars().all()
+            for j in jobs:
+                print(f"[ScheduledLiveStreamCheck] Triggering scheduled segment check for job {j.id[:8]}...")
+                j.status = "processing"
+                j.current_step = "Periodic scheduled check triggered. Capturing newly available footage..."
+                await db.commit()
+                task = process_livestream_segment_task.delay(job_id=j.id, is_initial=False)
+                j.active_task_id = task.id
+                await db.commit()
+    except Exception as e:
+        print(f"[ScheduledLiveStreamCheck] Error: {e}")
+
 
 
 
@@ -120,12 +149,21 @@ async def lifespan(app: FastAPI):
         id="manual_queue_drain",
         replace_existing=True,
     )
+
+    scheduler.add_job(
+        scheduled_livestream_check,
+        "interval",
+        minutes=1,
+        id="livestream_monitor",
+        replace_existing=True,
+    )
     
     scheduler.start()
     print(f"[ClipForge] Channel monitor scheduled every {settings.CHANNEL_CHECK_INTERVAL_MINUTES} min")
     print("[ClipForge] Auto-publisher scheduled every 1 min")
     print("[ClipForge] Real-time delayed tracker scheduled every 1 min")
     print("[ClipForge] Manual video queue drain scheduled every 30 sec")
+    print("[ClipForge] Live stream background monitor scheduled every 1 min")
 
     yield
 
@@ -179,6 +217,14 @@ app.include_router(dubbing.router)     # Phase 15 — multi-language dubbing
 app.include_router(studio.router)      # Upload Studio Phase 1
 app.include_router(youtube_channels.router)  # My YouTube Channels Management
 app.include_router(settings_route.router)    # Phase 5.1 — Settings Persistence (REQ-GAP-001)
+app.include_router(livestream.router)        # Live Streaming & Autonomous Monitoring Pipeline
+
+# Caption Studio routes
+try:
+    from backend.api.routes.captions import router as captions_router
+    app.include_router(captions_router)
+except ImportError:
+    print("[ClipForge] Caption Studio routes not available")
 
 # ── Quarantine Protection Route (Registered BEFORE static mount) ────────────
 @app.api_route(
@@ -205,60 +251,50 @@ async def health():
     from backend.models.database import AsyncSessionLocal
 
     components = {"api": "ok", "db": "unknown", "redis": "unknown", "worker": "unknown"}
-    status = "ok"
 
-    # 1. DB Check
-    try:
-        async with AsyncSessionLocal() as session:
-            await asyncio.wait_for(session.execute(text('SELECT 1')), timeout=1.0)
-        components["db"] = "ok"
-    except asyncio.TimeoutError:
-        components["db"] = "timeout"
-        status = "degraded"
-    except Exception as e:
-        components["db"] = f"error: {str(e)}"
-        status = "degraded"
+    async def _check_db():
+        try:
+            async with AsyncSessionLocal() as session:
+                await asyncio.wait_for(session.execute(text('SELECT 1')), timeout=1.5)
+            return "ok"
+        except asyncio.TimeoutError:
+            return "timeout"
+        except Exception as e:
+            return f"error: {str(e)}"
 
-    # 2. Redis Check
-    try:
-        r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0)
-        await r.ping()
-        await r.aclose()
-        components["redis"] = "ok"
-    except asyncio.TimeoutError:
-        components["redis"] = "timeout"
-        status = "degraded"
-    except Exception as e:
-        components["redis"] = f"error: {str(e)}"
-        status = "degraded"
+    async def _check_redis_and_worker():
+        r = None
+        r_status = "unknown"
+        w_status = "unknown"
+        try:
+            r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.5)
+            await asyncio.wait_for(r.ping(), timeout=1.5)
+            r_status = "ok"
 
-    # 3. Worker Check — fast Redis heartbeat scan (avoids blocking TCP connect)
-    try:
-        r2 = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0)
-        # Celery workers write heartbeat keys like: _kombu.binding.celery, celery-task-meta-*, etc.
-        # The most reliable fast probe: scan for any celery:* or _kombu.* key
-        heartbeat_keys = await asyncio.wait_for(
-            r2.keys("celery*"),
-            timeout=1.5
-        )
-        await r2.aclose()
-        if heartbeat_keys:
-            components["worker"] = "online"
-        else:
-            # Fallback: check if worker registered via celery inspect (non-blocking keys)
-            task_keys = await asyncio.wait_for(
-                aioredis.from_url(settings.REDIS_URL, socket_timeout=1.0).keys("_kombu*"),
-                timeout=1.5
-            )
-            components["worker"] = "online" if task_keys else "offline"
-            if not task_keys:
-                status = "degraded"
-    except asyncio.TimeoutError:
-        components["worker"] = "timeout"
-        status = "degraded"
-    except Exception as e:
-        components["worker"] = f"error: {str(e)}"
-        status = "degraded"
+            # Check for active worker queues/keys (e.g. _kombu.binding.celery or celery*)
+            keys = await asyncio.wait_for(r.keys("_kombu*"), timeout=1.0)
+            if not keys:
+                keys = await asyncio.wait_for(r.keys("celery*"), timeout=1.0)
+            w_status = "online" if keys else "offline"
+        except asyncio.TimeoutError:
+            if r_status != "ok":
+                r_status = "timeout"
+            w_status = "timeout"
+        except Exception as e:
+            if r_status != "ok":
+                r_status = f"error: {str(e)}"
+            w_status = f"error: {str(e)}"
+        finally:
+            if r is not None:
+                await r.aclose()
+        return r_status, w_status
+
+    db_res, (redis_res, worker_res) = await asyncio.gather(_check_db(), _check_redis_and_worker())
+    components["db"] = db_res
+    components["redis"] = redis_res
+    components["worker"] = worker_res
+
+    status = "ok" if (db_res == "ok" and redis_res == "ok" and worker_res == "online") else "degraded"
 
     return {
         "status": status,

@@ -41,6 +41,7 @@ def update_job_sync(job_id: str, status: str, progress: int, step: str, error: s
             job.status = status
             job.progress = progress
             job.current_step = step
+            job.current_step = (step[:197] + "...") if step and len(step) > 200 else step
             if error:
                 job.error_message = error
             job.updated_at = datetime.now(timezone.utc)
