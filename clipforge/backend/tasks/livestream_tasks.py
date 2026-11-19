@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
+from sqlalchemy import or_
+
 from backend.tasks.celery_app import celery_app
 from backend.models.database import SyncSessionLocal
 from backend.models.models import LiveStreamJob, LiveStreamSegment, Video, Clip
@@ -546,7 +548,9 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         try:
                             parsed_ids = json.loads(cur_job.destination_channel_ids)
                             if isinstance(parsed_ids, list) and parsed_ids:
-                                first_ch = session.query(Channel).filter_by(id=str(parsed_ids[0])).first()
+                                first_ch = session.query(Channel).filter(
+                                    or_(Channel.id == str(parsed_ids[0]), Channel.youtube_channel_id == str(parsed_ids[0]))
+                                ).first()
                                 if first_ch and getattr(first_ch, "default_caption_style", None):
                                     channel_caption_style = first_ch.default_caption_style
                         except Exception:
@@ -604,7 +608,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         db_clip = session.query(Clip).filter_by(id=clip_id).first()
                         if selected_dest_ids:
                             connected_channels = session.query(Channel).filter(
-                                Channel.id.in_(selected_dest_ids),
+                                or_(Channel.id.in_(selected_dest_ids), Channel.youtube_channel_id.in_(selected_dest_ids)),
                                 Channel.is_active == True,
                             ).all()
                         else:
