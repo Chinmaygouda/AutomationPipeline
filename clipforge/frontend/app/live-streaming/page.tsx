@@ -209,11 +209,14 @@ export default function LiveStreamingPage() {
         const dests = (channels || []).filter((c) => c.is_destination && c.is_active);
         setAvailableChannels(dests);
         if (dests.length > 0) {
-          const def = dests.find((c) => c.is_default_destination);
-          if (def) {
-            setSelectedChannelIds([def.id]);
+          // Strictly find the GTA channel or default destination, and set selectedChannelIds strictly to [gtaChannel.id]. Never select all channels by default.
+          const gtaChannel = dests.find(
+            (c) => c.channel_name?.toLowerCase().includes('gta') || c.is_default_destination
+          );
+          if (gtaChannel) {
+            setSelectedChannelIds([gtaChannel.id]);
           } else {
-            setSelectedChannelIds(dests.map((c) => c.id));
+            setSelectedChannelIds([dests[0].id]);
           }
         }
       })
@@ -796,6 +799,7 @@ export default function LiveStreamingPage() {
               />
               <button
                 type="button"
+                id="livestream-validate-btn"
                 onClick={handleValidateUrl}
                 disabled={validating || !url.trim()}
                 style={{

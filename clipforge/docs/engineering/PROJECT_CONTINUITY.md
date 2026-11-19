@@ -1603,3 +1603,35 @@ Every agent must respect these immutable invariants:
   5. Playwright Screenshot: `livestream_interactive_player_verified.png` verified.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 42. Milestone 54: Continuous Livestream Clip Generation, Default Single GTA Channel Selection & Live Moving Preview Parity (`2026-11-19`)
+- **Objective:**
+  1. Fix backend Celery monitoring tasks (`livestream_tasks.py`) so multi-clip batches are generated per cycle without 1-clip caps or lifetime threshold termination, transcript gaps are supplemented across segment duration, and recurring Celery monitoring cycles run indefinitely while the stream remains live.
+  2. Fix destination channel loading on `/live-streaming` to strictly default to single channel GTA Vibes (`is_default_destination = true` or 'gta' in name), eliminating unwanted select-all defaulting on initial load.
+  3. Ensure GTA Vibes (`518b3118-2367-4f84-898f-ff97a61df306`) has `is_default_destination = true` in PostgreSQL.
+  4. Bring Live Streaming Studio Dual-Region selector into seamless direct-manipulation parity with Gaming Studio (`GamingSelectionModal.tsx`): unconditional `pointer-events: auto` on ROI boxes, active drag shield, backdrop click play/pause toggling with debounce protection, muted autoPlay HTML5 video element rendering real-time moving video frames into the 9:16 Composite Canvas at 60 FPS, and legacy mode buttons retained in hidden container for backward test compatibility.
+  5. Enhance `/api/videos/preview-stream` with player clients `android,web`, format string `18/best[ext=mp4]/best/b`, and fragmented MP4 FFmpeg streaming for live HLS (`.m3u8`) feeds.
+- **Architectural & Code Implementations:**
+  1. **Backend Architecture (`clipforge/backend/`):**
+     - `tasks/livestream_tasks.py`: Set `target_clips_for_batch = max(1, clips_count)` (lines 335-338); supplemented missing slots across duration if transcript candidates < batch target; updated loop termination to `if clips_created_count >= target_clips_for_batch: break`; decoupled segment recording (`status="completed"`) from job status (`status="waiting"`, `next_check_at = now + interval_min`); unblocked recurring Celery scheduling `process_livestream_segment_task.apply_async(...)` with countdown and `job.active_task_id` update; added rescheduling safeguards to early returns and exceptions.
+     - `tests/test_livestream_tasks.py`: Added 7 dedicated unit tests covering batch target sizing, candidate supplementation, batch bounding, waiting while live, completed only when stream ended, stopped on user stop request, and Celery apply_async countdown scheduling.
+     - `api/routes/videos.py`: Enhanced `resolve_youtube_stream_url` with extractor args `youtube:player_client=android,web` and format `18/best[ext=mp4]/best/b`; added fragmented MP4 FFmpeg streaming pipeline for live HLS (`.m3u8`) playlists.
+  2. **Frontend Architecture (`clipforge/frontend/`):**
+     - `app/live-streaming/page.tsx`: Updated destination channel loading to find `gtaChannel = dests.find((c) => c.channel_name?.toLowerCase().includes('gta') || c.is_default_destination)` and set `selectedChannelIds([gtaChannel.id])`, falling back to `[dests[0].id]`. Removed `dests.map((c) => c.id)` on load.
+     - `components/livestream/LiveGamingRegionSelector.tsx`: Relegated `live-gaming-mode-edit-btn` and `live-gaming-mode-playback-btn` to `<div className="hidden" aria-hidden="true" style={{ display: 'none' }}>` for test compatibility; set unconditional `pointerEvents: 'auto'`, `cursor: 'move'` on `#live-gameplay-roi-box` and `#live-facecam-roi-box`; called `e.preventDefault()`, `e.stopPropagation()`, `setActiveTool(roiType)` in `handleRoiPointerDown`; added active drag shield overlay; added `autoPlay` and metadata/canplay `play().then(() => setIsPlaying(true))` to `<video id="live-gaming-source-video-player">` driving the 60 FPS `requestVideoFrameCallback` canvas loop; set YouTube iframe pointer events to `dragState ? 'none' : 'auto'`.
+  3. **Database State (PostgreSQL Port 5433):**
+     - Executed transactional update setting channel `518b3118-2367-4f84-898f-ff97a61df306` ("GTA Vibes") to `is_default_destination = true` and all others to `false`.
+   4. **Adversarial Wave & Edge Case Remediation (Worker 2):**
+      - `tasks/livestream_tasks.py`: Resolved `UnboundLocalError` on `Channel` model by importing `Channel` at module top-level (line 19) and removing local import inside `process_livestream_segment_task` (line 637). Bytecode inspection verifies `'Channel' not in co.co_varnames`.
+      - `components/livestream/LiveGamingRegionSelector.tsx`: Resolved Box 1 / Box 2 click inadvertently pausing playing video playback. Added `justInteractedWithBoxRef = useRef(false)`, set it to `true` on `handleRoiPointerDown`, and cleared it via 150ms timeout on `handlePointerUp`. Added bounding client rect inspection in `handleVideoBackdropClick` for `#live-gameplay-roi-box` and `#live-facecam-roi-box`. Clicking ROI boxes now strictly selects the active tool and never pauses video, while clicking the empty container backdrop toggles play/pause as expected.
+- **Verification Evidence:**
+  1. Bytecode Scope Inspection: `python -c "import sys; sys.path.insert(0, r'clipforge'); from backend.tasks.livestream_tasks import process_livestream_segment_task; co = process_livestream_segment_task.run.__code__; assert 'Channel' not in co.co_varnames"`: **VERIFIED (0 errors)**.
+  2. Backend Unit Tests: `pytest clipforge/backend/tests/test_livestream_tasks.py -v`: **7/7 PASSED**.
+  3. Frontend Gaming Tests: `npm run test:gaming`: **510/510 PASSED (0 regressions)**.
+  4. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  5. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+  6. Playwright Browser Tests: `node test/verify_livestream_gaming_selector.mjs`: **PASSED** (verified 1 Channel Selected badge, Default badge on GTA Vibes, hidden legacy buttons, pointer-events: auto on both ROI boxes, Box 1 and Box 2 click selecting tool WITHOUT pausing video, empty backdrop click toggling play/pause, drag without pausing playback, and HTML5 video readyState 4 rendering moving video frames into 9:16 Composite Canvas with center pixel `[13, 13, 13, 255]`).
+  7. Screenshot Evidence: `clipforge/frontend/livestream_moving_preview_verified.png`.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+

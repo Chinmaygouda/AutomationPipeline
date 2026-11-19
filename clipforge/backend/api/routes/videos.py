@@ -1199,9 +1199,9 @@ async def resolve_youtube_stream_url(url: str) -> str:
 
     cmd = [
         "yt-dlp",
-        "--extractor-args", "youtube:player_client=ios,android",
+        "--extractor-args", "youtube:player_client=android,web",
         "-g",
-        "-f", "18/best[ext=mp4]/best",
+        "-f", "18/best[ext=mp4]/best/b",
         "--no-playlist",
         "--quiet",
     ]
@@ -1245,8 +1245,66 @@ async def stream_youtube_preview(url: str, request: Request):
     """
     Proxies a live progressive MP4 stream of a YouTube video to the browser with Range header support.
     Enables native HTML5 <video> playback and live 60fps <canvas> rendering in Gaming Studio.
+    Supports direct progressive MP4 and fragmented MP4 via FFmpeg for HLS streams.
     """
     stream_url = await resolve_youtube_stream_url(url)
+
+    is_hls = ".m3u8" in stream_url or "m3u8" in stream_url.lower()
+    if is_hls:
+        if request.method == "HEAD":
+            from fastapi.responses import Response
+            return Response(
+                status_code=200,
+                headers={
+                    "Content-Type": "video/mp4",
+                    "Access-Control-Allow-Origin": "*",
+                    "Accept-Ranges": "none",
+                },
+                media_type="video/mp4",
+            )
+
+        ffmpeg_cmd = [
+            "ffmpeg",
+            "-re",
+            "-i", stream_url,
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-f", "mp4",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            "pipe:1"
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *ffmpeg_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL
+        )
+
+        async def hls_stream_generator():
+            try:
+                while True:
+                    chunk = await proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
+
+        return StreamingResponse(
+            hls_stream_generator(),
+            status_code=200,
+            headers={
+                "Content-Type": "video/mp4",
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Headers": "Range, Content-Type",
+                "Access-Control-Expose-Headers": "Content-Type",
+            },
+            media_type="video/mp4"
+        )
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",

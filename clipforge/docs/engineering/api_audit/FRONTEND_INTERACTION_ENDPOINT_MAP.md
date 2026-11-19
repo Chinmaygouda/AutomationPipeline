@@ -338,7 +338,7 @@
 
 #### `FE-DEST-005` — Live Streaming Studio Destination Routing, 10s Grace Period & Caption Override
 - **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`)
-- **Interactive Control:** Multi-channel selection grid (avatars, names, default caption style badges, Select All / Clear), live 10-second countdown bar with progress animation (`ClipCountdownBadge`), Pause / Edit button, "✏️ Edit & Captions" modal (Hook title with char counter, caption style preset dropdown, transcript editor, search description, tags, libass burn option), "💾 Save & Auto-Publish (10s)" and "🚀 Publish Now" buttons.
+- **Interactive Control:** Single-channel default destination selection on load (strictly defaults to GTA Vibes `is_default_destination = true` or 'gta' in name, never selecting all channels by default), multi-channel selection grid (avatars, names, default caption style badges, Select All / Clear), live 10-second countdown bar with progress animation (`ClipCountdownBadge`), Pause / Edit button, "✏️ Edit & Captions" modal (Hook title with char counter, caption style preset dropdown, transcript editor, search description, tags, libass burn option), "💾 Save & Auto-Publish (10s)" and "🚀 Publish Now" buttons.
 - **Backend Endpoints:** `POST /api/livestream/start`, `GET /api/livestream/{id}`, `POST /api/publish/pause-grace-period/{clip_id}`, `POST /api/publish/resume-grace-period/{clip_id}`, `PATCH /api/clips/{clip_id}`, `POST /api/captions/burn-clip/{clip_id}`, `POST /api/publish/publish-now`.
 
 #### `FE-DEST-006` — Channel-Level Default Caption Style Configuration
@@ -351,8 +351,8 @@
 - **Interactive Control:** Visual card grid featuring miniature live animated video simulations displaying kinetic typography, font styling, electric pop, glow, and shadow effects for all 6 canonical styles (*Hormozi Bold*, *MrBeast Dynamic*, *Devin Modern*, *Cyber Neon*, *Heavy Stroke*, *Clean Subtitles*), full WAI-ARIA keyboard navigation (ArrowUp/Down/Left/Right), checkmark badges, and instant selection feedback.
 - **Backend Endpoints:** `PATCH /api/youtube-channels/{id}/settings`, `PATCH /api/clips/{clip_id}`.
 
-#### `FE-LIVE-001` — Live Gaming Region Selector with Dual-Mode Video Player & 60fps Composite Preview
+#### `FE-LIVE-001` — Live Gaming Region Selector with Dual-Region Direct Drag & 60fps Live Preview Parity
 - **Page / Component:** `/live-streaming` (`components/livestream/LiveGamingRegionSelector.tsx`)
-- **Interactive Control:** Live video playback with dual interaction mode toggle (`✏️ Edit ROI` with drag shield preventing iframe event loss vs `▶️ Watch Stream` allowing native video scrubbing), 8-point corner/edge resize handles, Box 1 (Gameplay) and Box 2 (Facecam) coordinate indicators, and dynamic 60fps 9:16 Composite Canvas preview rendered directly from the active HTML5 video element.
+- **Interactive Control:** Seamless direct manipulation with zero mode-switching friction: Box 1 (Gameplay) and Box 2 (Facecam) have unconditional `pointer-events: auto`, active drag shield overlay mounted during move/resize, backdrop click play/pause toggling with debounce protection, muted autoPlay HTML5 video element rendering real-time live frames into the 9:16 Composite Canvas at 60 FPS via `requestVideoFrameCallback`, and legacy mode toggle buttons retained in a hidden container for test backward compatibility.
 - **Backend Endpoints:** `GET /api/videos/preview-stream?url=...`, `POST /api/livestream/start`.
 

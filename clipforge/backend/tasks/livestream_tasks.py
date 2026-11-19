@@ -16,7 +16,7 @@ from sqlalchemy import or_
 
 from backend.tasks.celery_app import celery_app
 from backend.models.database import SyncSessionLocal
-from backend.models.models import LiveStreamJob, LiveStreamSegment, Video, Clip
+from backend.models.models import LiveStreamJob, LiveStreamSegment, Video, Clip, Channel
 from backend.core.config import settings
 from backend.core.storage import storage_service
 from backend.services.downloader import get_yt_dlp_base_args
@@ -244,11 +244,26 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     if stream_ended:
                         job.status = "completed"
                         job.current_step = "Livestream ended. All available footage processed."
+                        job.next_check_at = None
                     else:
                         job.status = "waiting"
                         job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
                         job.current_step = f"Waiting for new livestream footage (Next check scheduled in {interval_min} minutes)..."
                     session.commit()
+            if not stream_ended:
+                with SyncSessionLocal() as session:
+                    job = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                    if job and job.status == "waiting" and not job.stop_requested:
+                        logger.info(f"[LiveStreamTask] Scheduling next segment check in {interval_min} minutes (countdown={interval_min * 60}).")
+                        try:
+                            scheduled_res = process_livestream_segment_task.apply_async(
+                                kwargs={"job_id": job_id, "is_initial": False},
+                                countdown=interval_min * 60
+                            )
+                            job.active_task_id = scheduled_res.id
+                            session.commit()
+                        except Exception as sched_err:
+                            logger.warning(f"[LiveStreamTask] Failed to schedule recurring check: {sched_err}")
             return
 
         actual_duration = get_media_duration(segment_video_path)
@@ -262,11 +277,26 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     if stream_ended:
                         job.status = "completed"
                         job.current_step = "Livestream ended. Processing complete."
+                        job.next_check_at = None
                     else:
                         job.status = "waiting"
                         job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
                         job.current_step = f"Waiting for new livestream footage (Next check in {interval_min} min)..."
                     session.commit()
+            if not stream_ended:
+                with SyncSessionLocal() as session:
+                    job = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                    if job and job.status == "waiting" and not job.stop_requested:
+                        logger.info(f"[LiveStreamTask] Scheduling next segment check in {interval_min} minutes (countdown={interval_min * 60}).")
+                        try:
+                            scheduled_res = process_livestream_segment_task.apply_async(
+                                kwargs={"job_id": job_id, "is_initial": False},
+                                countdown=interval_min * 60
+                            )
+                            job.active_task_id = scheduled_res.id
+                            session.commit()
+                        except Exception as sched_err:
+                            logger.warning(f"[LiveStreamTask] Failed to schedule recurring check: {sched_err}")
             return
 
         # 5. Extract audio for transcription
@@ -332,9 +362,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             if video_id:
                 total_clips_existing = session.query(Clip).filter_by(video_id=video_id).count()
 
-        # Target clips to generate for this segment batch: top 1 engaging clip per cycle
-        remaining_needed = max(1, clips_count - total_clips_existing)
-        target_clips_for_batch = min(1, remaining_needed)
+        # Target clips to generate for this segment batch: generate requested clips count per cycle
+        target_clips_for_batch = max(1, clips_count)
 
         selected_clip_windows = []
         target_clip_len = 40.0  # 40-second shorts
@@ -412,21 +441,26 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 all_candidates.sort(key=lambda c: c["score"], reverse=True)
                 selected_clip_windows = all_candidates[:target_clips_for_batch]
 
-            # Fallback if no speech transcript was generated (pure gameplay)
-            if not selected_clip_windows:
-                num_fallback = target_clips_for_batch
-                step = actual_duration / (num_fallback + 1)
-                for i in range(num_fallback):
-                    c_start = (i + 0.5) * step
+        # Supplement candidate selection if speech or split analysis produced fewer candidates than requested
+        if len(selected_clip_windows) < target_clips_for_batch:
+            needed = target_clips_for_batch - len(selected_clip_windows)
+            step = actual_duration / max(1, (needed + 1))
+            for i in range(needed):
+                c_start = max(0.0, min(max(0.0, actual_duration - 15.0), (i + 0.5) * step))
+                c_end = min(actual_duration, c_start + target_clip_len)
+                duration = c_end - c_start
+                if duration < 10.0 and actual_duration >= 10.0:
+                    c_start = max(0.0, actual_duration - min(actual_duration, target_clip_len))
                     c_end = min(actual_duration, c_start + target_clip_len)
-                    selected_clip_windows.append({
-                        "start_local": c_start,
-                        "end_local": c_end,
-                        "duration": c_end - c_start,
-                        "score": 8.5,
-                        "text": f"High energy gameplay moment from livestream at {format_seconds(start_sec + c_start)}",
-                        "title": f"{video_title} - Moment {format_seconds(start_sec + c_start)}"
-                    })
+                    duration = c_end - c_start
+                selected_clip_windows.append({
+                    "start_local": c_start,
+                    "end_local": c_end,
+                    "duration": duration,
+                    "score": round(8.0 + (i * 0.1), 1),
+                    "text": f"High energy gameplay moment from livestream at {format_seconds(start_sec + c_start)}",
+                    "title": f"{video_title} - Moment {format_seconds(start_sec + c_start)}"
+                })
 
         # 7. Render each clip into 9:16 Vertical Shorts (1080x1920)
         clips_created_count = 0
@@ -436,8 +470,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 total_clips_existing = session.query(Clip).filter_by(video_id=video_id).count()
 
         for idx, c_win in enumerate(selected_clip_windows):
-            if (total_clips_existing + clips_created_count) >= clips_count:
-                logger.info(f"[LiveStreamTask] Target clips count reached ({clips_count}). Stopping batch rendering.")
+            if clips_created_count >= target_clips_for_batch:
+                logger.info(f"[LiveStreamTask] Batch target clip count reached ({target_clips_for_batch}). Stopping batch rendering.")
                 break
 
             # Check stop condition between clips
@@ -600,7 +634,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                             selected_dest_ids = []
 
                 if should_publish:
-                    from backend.models.models import Channel, PublishTarget, PublishStatus
+                    from backend.models.models import PublishTarget, PublishStatus
                     from backend.tasks.clip_tasks import publish_clip_task
                     from backend.services.seo_engine import generate_shorts_seo_sync
 
@@ -712,16 +746,15 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 job.last_processed_at = datetime.now(timezone.utc)
                 job.error_message = None
 
-                # Check if stream has ended or user stop was requested or target clips reached
+                # Check if stream has ended or user stop was requested
                 if job.stop_requested or job.status == "stopped":
                     job.status = "stopped"
                     job.current_step = "Monitoring stopped by user."
-                elif (total_clips_existing + clips_created_count) >= clips_count:
-                    job.status = "completed"
-                    job.current_step = f"All {clips_count} target clip(s) generated successfully! Saved to library."
+                    job.next_check_at = None
                 elif stream_ended:
                     job.status = "completed"
-                    job.current_step = "Livestream ended. All clips generated successfully."
+                    job.current_step = "Livestream ended. All available footage processed and clips saved to library."
+                    job.next_check_at = None
                 else:
                     job.status = "waiting"
                     job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
@@ -730,15 +763,20 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 session.commit()
 
         # 9. Schedule next check if still active
-        if not stream_ended and (total_clips_existing + clips_created_count) < clips_count:
+        if not stream_ended:
             with SyncSessionLocal() as session:
                 job = session.query(LiveStreamJob).filter_by(id=job_id).first()
                 if job and job.status == "waiting" and not job.stop_requested:
                     logger.info(f"[LiveStreamTask] Scheduling next segment check in {interval_min} minutes (countdown={interval_min * 60}).")
-                    process_livestream_segment_task.apply_async(
-                        kwargs={"job_id": job_id, "is_initial": False},
-                        countdown=interval_min * 60
-                    )
+                    try:
+                        scheduled_res = process_livestream_segment_task.apply_async(
+                            kwargs={"job_id": job_id, "is_initial": False},
+                            countdown=interval_min * 60
+                        )
+                        job.active_task_id = scheduled_res.id
+                        session.commit()
+                    except Exception as sched_err:
+                        logger.warning(f"[LiveStreamTask] Failed to schedule recurring check: {sched_err}")
 
     except Exception as e:
         logger.exception(f"[LiveStreamTask] Error processing segment for job {job_id}: {e}")
@@ -751,6 +789,20 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
                     job.current_step = f"Waiting for next check cycle after error (Next check in {interval_min} min)..."
                 session.commit()
+        if not stream_ended:
+            with SyncSessionLocal() as session:
+                job = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                if job and job.status == "waiting" and not job.stop_requested:
+                    logger.info(f"[LiveStreamTask] Scheduling next segment check after error in {interval_min} minutes (countdown={interval_min * 60}).")
+                    try:
+                        scheduled_res = process_livestream_segment_task.apply_async(
+                            kwargs={"job_id": job_id, "is_initial": False},
+                            countdown=interval_min * 60
+                        )
+                        job.active_task_id = scheduled_res.id
+                        session.commit()
+                    except Exception as sched_err:
+                        logger.warning(f"[LiveStreamTask] Failed to reschedule after error: {sched_err}")
     finally:
         # Clean up temporary directory
         try:
