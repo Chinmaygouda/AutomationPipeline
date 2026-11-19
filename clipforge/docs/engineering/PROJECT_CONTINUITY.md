@@ -1528,3 +1528,38 @@ Every agent must respect these immutable invariants:
 
 
 
+
+
+---
+
+## 40. Milestone 52: Visual Caption Preview Selector Interface (`2026-11-19`)
+- **Objective:**
+  1. Replace plain text `<select>` dropdowns for caption styles with an interactive visual preview selector component (`CaptionPreviewSelector`) across Channel Publishing Settings (`/youtube-channels`) and Live Streaming Clip Captions & SEO Modal (`/live-streaming`).
+  2. Provide miniature, live animated video cards demonstrating the exact kinetic typography, font weight, color palette, outline stroke, and active word pop for all 6 presets:
+     - **Hormozi Bold (`hormozi`):** Bold kinetic uppercase, dark pill backing, electric yellow/green keyword pop.
+     - **MrBeast Dynamic (`mrbeast`):** Heavy impact slanted font with explosive red/yellow contrasting text pop.
+     - **Devin Modern (`devin`):** Ultra-crisp modern sans-serif with luminous cyan highlight on dark glass pill.
+     - **Cyber Neon (`neon`):** Futuristic synthwave font with glowing cyan & dual neon purple/pink glow shadows.
+     - **Heavy Stroke (`bold_stroke`):** Thick 360° black stroke outline on bold white font for extreme readability on any footage.
+     - **Clean Subtitles (`clean_minimal`):** Minimalist translucent pill subtitles with subtle, elegant modern typography.
+  3. Ensure seamless backwards compatibility with legacy aliases (`beast` -> `mrbeast`, `minimal` -> `clean_minimal`, `cyber_neon` -> `neon`, `heavy_stroke` -> `bold_stroke`).
+  4. Enhance backend `generate_ass_subtitles` in `clipforge/backend/api/routes/captions.py` to recognize all preset identifiers when generating ASS subtitles.
+- **Architectural & Code Implementations:**
+  1. **Frontend Architecture:**
+     - `clipforge/frontend/lib/captionPresets.ts`: Authoritative preset definitions (`CANONICAL_CAPTION_PRESETS`), alias resolver (`resolveCaptionStyleId`), and display formatter (`formatCaptionStyleName`).
+     - `clipforge/frontend/components/CaptionPreviewSelector.tsx`: Modular, dark glassmorphic component with simulated video viewports, live CSS keyframe typography animations, active checkmark badges, roving focus refs, and full WAI-ARIA keyboard navigation (`role="radiogroup"`, `role="radio"`, `aria-checked`, ArrowUp/Down/Left/Right cycles).
+     - `clipforge/frontend/app/globals.css`: Added Google Fonts (`Bangers`, `Montserrat`, `Orbitron`).
+     - `clipforge/frontend/lib/api.ts`: Expanded `default_caption_style` union type.
+     - `clipforge/frontend/app/youtube-channels/page.tsx`: Integrated `CaptionPreviewSelector` into Channel Publishing Settings modal, with complete state persistence synchronization in `handleSaveSettings` and `handleOpenSettings`.
+     - `clipforge/frontend/app/live-streaming/page.tsx`: Integrated `CaptionPreviewSelector` into Edit Clip Captions modal and enhanced channel chips and clip list badges to use `formatCaptionStyleName`.
+  2. **Backend Architecture:**
+     - `clipforge/backend/api/routes/captions.py`: Updated `generate_ass_subtitles` to style `mrbeast`/`beast`, `neon`/`cyber`, `devin`, `bold_stroke`/`stroke`, and `clean_minimal`/`minimal`; updated `burn_clip_captions_endpoint` to persist `clip.caption_style`.
+     - `clipforge/backend/api/routes/youtube_channels.py`: Updated `PATCH /{channel_id}/settings` response payload to return `default_caption_style` alongside `publishing_settings`.
+- **Verification Evidence:**
+  1. Frontend Unit Tests: `test/caption_preview_selector.test.mjs`: **4/4 PASSED**.
+  2. Full Frontend Test Suite: `npm test`: **146/146 PASSED (100% pass rate, 0 failures)**.
+  3. Interactive Browser Tests: `test/verify_interactive_caption_selector.cjs` & `test/verify_livestream_modal.cjs`: **PASSED** (keyboard arrow navigation, click selection, and server persistence verified).
+  4. Frontend Production Build: `npm run build`: **16/16 routes pre-rendered with 0 TypeScript/build errors**.
+  5. Backend Grace Period Tests: `test_grace_period_and_seo.py`: **3/3 PASSED**.
+  6. Backend Channels Management Tests: `test_youtube_channels_management.py`: **17/17 PASSED**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.

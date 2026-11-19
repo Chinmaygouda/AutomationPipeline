@@ -25,6 +25,7 @@ import {
   type YouTubeChannelDestination,
 } from '@/lib/api';
 import LiveGamingRegionSelector from '@/components/livestream/LiveGamingRegionSelector';
+import CaptionPreviewSelector, { formatCaptionStyleName } from '@/components/CaptionPreviewSelector';
 import {
   NormalizedRect,
   FacecamPreset,
@@ -1382,7 +1383,7 @@ export default function LiveStreamingPage() {
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
                                   <span style={{ fontSize: 9, background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '1px 5px', borderRadius: 4 }}>
-                                    ✨ {captionStyle}
+                                    ✨ {formatCaptionStyleName(captionStyle)}
                                   </span>
                                   {ch.is_default_destination && (
                                     <span style={{ fontSize: 9, background: 'rgba(234, 179, 8, 0.15)', color: '#eab308', padding: '1px 4px', borderRadius: 3 }}>
@@ -2014,7 +2015,7 @@ export default function LiveStreamingPage() {
                           border: '1px solid rgba(99, 102, 241, 0.3)',
                         }}
                       >
-                        Style: {clip.caption_style || 'hormozi'}
+                        Style: {formatCaptionStyleName(clip.caption_style)}
                       </span>
                     </div>
 
@@ -2426,33 +2427,15 @@ export default function LiveStreamingPage() {
               />
             </div>
 
-            {/* Caption Style Dropdown */}
+            {/* Caption Style Visual Preview */}
             <div style={{ marginBottom: 16 }}>
-              <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6 }}>
-                Caption Style Preset
-              </label>
-              <select
+              <CaptionPreviewSelector
                 value={editCaptionStyle}
-                onChange={(e) => setEditCaptionStyle(e.target.value)}
-                style={{
-                  width: '100%',
-                  background: '#1a1f35',
-                  border: '1px solid rgba(255, 255, 255, 0.15)',
-                  borderRadius: 8,
-                  padding: '10px 12px',
-                  color: '#f8fafc',
-                  fontSize: 13,
-                  outline: 'none',
-                  cursor: 'pointer',
-                }}
-              >
-                <option value="hormozi">🔥 Hormozi (Bold kinetic with yellow keyword pop)</option>
-                <option value="mrbeast">⚡ MrBeast (High energy red/white impact)</option>
-                <option value="devin">💎 Devin (Clean tech cyan highlight)</option>
-                <option value="neon">🌐 Cyber Neon (Cyberpunk green/purple glow)</option>
-                <option value="bold_stroke">🥊 Heavy Stroke (High contrast thick outline)</option>
-                <option value="clean_minimal">✨ Clean Minimal (Minimalist modern subtitles)</option>
-              </select>
+                onChange={(newStyle) => setEditCaptionStyle(newStyle)}
+                label="Caption Style Preset"
+                description="Choose the visual typography and kinetic animation used when burning subtitles into this clip."
+                badge="Kinetic ASS"
+              />
             </div>
 
             {/* Transcript / Caption Text */}

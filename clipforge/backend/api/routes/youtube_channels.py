@@ -625,6 +625,7 @@ async def update_channel_publishing_settings(
         "status": "success",
         "channel_id": ch.id,
         "youtube_channel_id": ch.youtube_channel_id,
+        "default_caption_style": ch.default_caption_style,
         "publishing_settings": ch.publishing_settings,
     }
 

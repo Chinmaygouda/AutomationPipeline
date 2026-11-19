@@ -1804,7 +1804,7 @@ export interface ChannelPublishingSettings {
   watermark_url?: string | null;
   brand_color_primary?: string | null;
   brand_logo_position?: 'top_right' | 'top_left' | 'bottom_right' | 'bottom_left';
-  default_caption_style?: 'hormozi' | 'beast' | 'devin' | 'neon' | 'bold_stroke' | 'minimal' | string;
+  default_caption_style?: 'hormozi' | 'beast' | 'mrbeast' | 'devin' | 'neon' | 'bold_stroke' | 'minimal' | 'clean_minimal' | string;
 }
 
 export interface ChannelCachedStats {

@@ -1276,10 +1276,25 @@ def generate_ass_subtitles(blocks: list, preset_style: str = "hormozi", layout: 
     if "beast" in style_lower:
         highlight_color = "&H000099FF" # Orange/Gold
         outline_w = 10
-    elif "cyber" in style_lower:
+    elif "cyber" in style_lower or "neon" in style_lower:
         primary_color = "&H00FFFF00"   # Cyan
         highlight_color = "&H00FF00FF" # Magenta
+        outline_w = 7
+        shadow_w = 6
+    elif "devin" in style_lower:
+        primary_color = "&H00FFFFFF"   # White
+        highlight_color = "&H00FFFF00" # Cyan highlight
         outline_w = 6
+        shadow_w = 3
+    elif "bold_stroke" in style_lower or "stroke" in style_lower:
+        primary_color = "&H00FFFFFF"
+        highlight_color = "&H0000FFFF" # Vivid Yellow
+        outline_w = 14
+        shadow_w = 2
+    elif "minimal" in style_lower:
+        font_size = 54
+        outline_w = 4
+        shadow_w = 2
     elif "submagic" in style_lower:
         highlight_color = "&H0000FF00" # Neon Green
         outline_w = 7
@@ -1439,6 +1454,8 @@ async def burn_clip_captions_endpoint(
             clip.thumbnail_path = str(thumb_path)
 
         clip.output_path = str(final_mp4)
+        if payload.preset_style:
+            clip.caption_style = payload.preset_style
         clip.transcript_segment = json.dumps(payload.blocks)
         clip.publish_status = "draft"
         clip.publish_error = None

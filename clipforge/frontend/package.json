@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test test/gaming_coordinates.test.mjs test/gaming_selection_modal.test.mjs",
+    "test": "node --test test/gaming_coordinates.test.mjs test/gaming_selection_modal.test.mjs test/caption_preview_selector.test.mjs",
     "test:gaming": "node --test test/gaming_*.test.mjs",
     "test:unit": "npm test",
     "test:browser:mocked": "node --test test/automation_browser_real_verification.test.mjs test/studio_functional.test.mjs",
