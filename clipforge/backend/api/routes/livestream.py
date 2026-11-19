@@ -34,6 +34,14 @@ class StartMonitoringRequest(BaseModel):
     clip_generation_mode: str = "ai_highlights"  # "ai_highlights" | "equal_split"
     reframe_mode: str = "blur"  # "blur" | "gaming"
     gaming_layout: Optional[Dict[str, Any]] = None
+    gameplay_roi: Optional[Dict[str, Any]] = None
+    facecam_roi: Optional[Dict[str, Any]] = None
+    facecam_placement: Optional[str] = None
+    resolution: Optional[str] = "1080p"
+    clip_duration: Optional[int] = 60
+    channel_id: Optional[str] = None
+    poll_interval_seconds: Optional[int] = None
+    max_duration_hours: Optional[float] = None
     start_offset_seconds: float = 0.0
     auto_publish: bool = True
     destination_channel_ids: Optional[List[str]] = None
@@ -220,6 +228,20 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
     db.add(video)
 
     # 3. Create LiveStreamJob
+    dest_channels = list(req.destination_channel_ids or [])
+    if req.channel_id and req.channel_id not in dest_channels:
+        dest_channels.append(req.channel_id)
+
+    layout_data = req.gaming_layout
+    if not layout_data and (req.gameplay_roi or req.facecam_roi):
+        layout_data = {
+            "gameplay_roi": req.gameplay_roi or {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": req.facecam_roi or {"x": 0.72, "y": 0.05, "width": 0.25, "height": 0.35},
+            "facecam_placement": req.facecam_placement or "bottom-right",
+        }
+
+    reframe_mode = req.reframe_mode or ("gaming" if layout_data else "blur")
+
     job_id = str(uuid.uuid4())
     job = LiveStreamJob(
         id=job_id,
@@ -230,7 +252,7 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         thumbnail_url=thumb,
         channel_name=channel_name,
         channel_id=channel_id,
-        status="processing",
+        status="monitoring",
         live_status=live_status if live_status else ("is_live" if is_live else "not_live"),
         current_step="Starting live stream monitoring pipeline...",
         total_duration=max(raw_dur, (float(req.start_offset_seconds or 0.0) + 3600.0) if float(req.start_offset_seconds or 0.0) > 0 else raw_dur),
@@ -238,11 +260,11 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         newly_detected_duration=0.0,
         clips_count=max(1, min(50, req.clip_count)),
         clip_generation_mode="equal_split" if req.clip_generation_mode == "equal_split" else "ai_highlights",
-        reframe_mode=req.reframe_mode or "blur",
-        gaming_layout=json.dumps(req.gaming_layout) if req.gaming_layout else None,
+        reframe_mode=reframe_mode,
+        gaming_layout=json.dumps(layout_data) if layout_data else None,
         monitoring_interval_minutes=20,
         auto_publish=req.auto_publish,
-        destination_channel_ids=json.dumps(req.destination_channel_ids) if req.destination_channel_ids else None,
+        destination_channel_ids=json.dumps(dest_channels) if dest_channels else None,
         custom_hashtags=req.custom_hashtags or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts",
         publish_privacy=req.publish_privacy or "public",
         next_check_at=datetime.now(timezone.utc) + timedelta(minutes=20),
@@ -263,9 +285,12 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
     return {
         "success": True,
         "job_id": job.id,
+        "session_id": job.id,
+        "task_id": job.active_task_id,
+        "active_task_id": job.active_task_id,
         "video_id": video.id,
         "title": job.video_title,
-        "status": job.status,
+        "status": "monitoring",
         "message": "Live stream monitoring started successfully."
     }
 
@@ -371,6 +396,7 @@ async def get_active_livestream_jobs(db: AsyncSession = Depends(get_db)):
     return {"active_jobs": items, "count": len(items)}
 
 
+@router.get("/status/{job_id}")
 @router.get("/{job_id}")
 async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get_db)):
     """
@@ -430,6 +456,10 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
 
     return {
         "id": job.id,
+        "session_id": job.id,
+        "job_id": job.id,
+        "task_id": job.active_task_id,
+        "active_task_id": job.active_task_id,
         "video_id": job.video_id,
         "youtube_url": job.youtube_url,
         "youtube_id": job.youtube_id,

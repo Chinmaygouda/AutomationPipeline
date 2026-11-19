@@ -14,7 +14,7 @@ import {
   getDefaultFacecamRoi,
   getDefaultFacecamOutputRect,
 } from '@/lib/gamingCoordinates';
-import { autoDetectLiveStreamFacecam } from '@/lib/api';
+import { autoDetectLiveStreamFacecam, extractYouTubeVideoId } from '@/lib/api';
 import GamingCompositeCanvas from '@/components/gaming/GamingCompositeCanvas';
 
 const handleCursorMap: Record<ResizeHandle, string> = {
@@ -63,13 +63,178 @@ export default function LiveGamingRegionSelector({
   canStart = false,
   startLabel,
 }: LiveGamingRegionSelectorProps) {
+  // ── Dual interaction mode: 'edit' (drag/resize ROI boxes) vs 'playback' (YouTube player controls) ──
+  const [interactionMode, setInteractionMode] = useState<'edit' | 'playback'>('edit');
   const [activeTool, setActiveTool] = useState<'gameplay' | 'facecam'>('gameplay');
   const [aspectLock, setAspectLock] = useState<'free' | '9:16'>('free');
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
 
+  // ── Video & Playback Synchronization State ──
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const videoContainerRef = useRef<HTMLDivElement>(null);
+  const justDraggedRef = useRef<boolean>(false);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [duration, setDuration] = useState<number>(0);
+  const [videoDimensions, setVideoDimensions] = useState<{ width: number; height: number }>({
+    width: 1920,
+    height: 1080,
+  });
+
+  // Effective YouTube ID & Stream Proxy URL
+  const effectiveVideoId = youtubeVideoId || (youtubeUrl ? extractYouTubeVideoId(youtubeUrl) : null);
+  const targetStreamUrl = youtubeUrl?.trim() || (effectiveVideoId ? `https://www.youtube.com/watch?v=${effectiveVideoId}` : '');
+  const sourceVideoUrl = targetStreamUrl
+    ? `/api/videos/preview-stream?url=${encodeURIComponent(targetStreamUrl)}`
+    : '';
+
+  // ── YouTube Iframe API Listening Bridge Handshake ──
+  useEffect(() => {
+    if (!effectiveVideoId) return;
+
+    const interval = setInterval(() => {
+      if (iframeRef.current?.contentWindow) {
+        try {
+          iframeRef.current.contentWindow.postMessage(
+            JSON.stringify({ event: 'listening', id: 'live-gaming-youtube-preview-frame' }),
+            '*'
+          );
+        } catch (_) {}
+      }
+    }, 800);
+
+    return () => clearInterval(interval);
+  }, [effectiveVideoId]);
+
+  // ── Sync Playback State from YouTube Iframe postMessage ──
+  useEffect(() => {
+    const handleMessage = (e: MessageEvent) => {
+      try {
+        const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+        if (!data) return;
+
+        if (data.event === 'infoDelivery' && data.info) {
+          if (typeof data.info.playerState === 'number') {
+            const state = data.info.playerState;
+            if (state === 1) {
+              setIsPlaying(true);
+              if (videoRef.current && videoRef.current.paused) {
+                videoRef.current.play().catch(() => {});
+              }
+            } else if (state === 2 || state === 0) {
+              setIsPlaying(false);
+              if (videoRef.current && !videoRef.current.paused) {
+                videoRef.current.pause();
+              }
+            }
+          }
+          if (typeof data.info.currentTime === 'number') {
+            const ytTime = data.info.currentTime;
+            setCurrentTime(ytTime);
+            if (videoRef.current) {
+              if (Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
+                videoRef.current.currentTime = ytTime;
+              }
+              if (isPlaying && videoRef.current.paused) {
+                videoRef.current.play().catch(() => {});
+              }
+            }
+          }
+          if (typeof data.info.duration === 'number' && data.info.duration > 0) {
+            setDuration(data.info.duration);
+          }
+        }
+      } catch (_) {}
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [isPlaying]);
+
+  // ── Active query interval to keep background video in exact sync with YouTube ──
+  useEffect(() => {
+    if (!effectiveVideoId || !isPlaying) return;
+
+    const syncInterval = setInterval(() => {
+      if (iframeRef.current?.contentWindow) {
+        try {
+          iframeRef.current.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func: 'getCurrentTime', args: [] }),
+            '*'
+          );
+        } catch (_) {}
+      }
+    }, 250);
+
+    return () => clearInterval(syncInterval);
+  }, [effectiveVideoId, isPlaying]);
+
+  const handleIframeLoad = () => {
+    if (iframeRef.current?.contentWindow) {
+      try {
+        iframeRef.current.contentWindow.postMessage(
+          JSON.stringify({ event: 'listening', id: 'live-gaming-youtube-preview-frame' }),
+          '*'
+        );
+      } catch (_) {}
+    }
+  };
+
+  const handleLoadedMetadata = () => {
+    const video = videoRef.current;
+    if (video) {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setVideoDimensions({ width: video.videoWidth, height: video.videoHeight });
+      }
+      setDuration(video.duration || 0);
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    const video = videoRef.current;
+    if (video) setCurrentTime(video.currentTime);
+  };
+
+  // Click on background of player to toggle playback when not dragging ROI boxes
+  const handleVideoBackdropClick = (e: React.MouseEvent) => {
+    if (dragState || justDraggedRef.current) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest('#live-gameplay-roi-box') ||
+      target.closest('#live-facecam-roi-box') ||
+      target.closest('#gameplay-roi-box') ||
+      target.closest('#facecam-roi-box')
+    ) {
+      return;
+    }
+
+    if (effectiveVideoId && iframeRef.current?.contentWindow) {
+      const nextPlaying = !isPlaying;
+      const func = nextPlaying ? 'playVideo' : 'pauseVideo';
+      iframeRef.current.contentWindow.postMessage(
+        JSON.stringify({ event: 'command', func, args: [] }),
+        '*'
+      );
+      setIsPlaying(nextPlaying);
+      if (videoRef.current) {
+        if (nextPlaying) videoRef.current.play().catch(() => {});
+        else videoRef.current.pause();
+      }
+    } else if (videoRef.current) {
+      if (isPlaying) {
+        videoRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+    }
+  };
+
   const handleAutoDetect = async () => {
-    const target = youtubeUrl || (youtubeVideoId ? `https://www.youtube.com/watch?v=${youtubeVideoId}` : '');
+    const target = targetStreamUrl;
     if (!target) return;
     setIsDetecting(true);
     setDetectMsg(null);
@@ -92,6 +257,7 @@ export default function LiveGamingRegionSelector({
       setIsDetecting(false);
     }
   };
+
   const [dragState, setDragState] = useState<{
     roiType: 'gameplay' | 'facecam';
     opType: 'move' | 'resize';
@@ -100,12 +266,6 @@ export default function LiveGamingRegionSelector({
     startY: number;
     initialRect: NormalizedRect;
   } | null>(null);
-
-  const videoContainerRef = useRef<HTMLDivElement>(null);
-  const justDraggedRef = useRef<boolean>(false);
-
-  // Standard video aspect ratio assumed 16:9 for livestreams
-  const videoDimensions = { width: 1920, height: 1080 };
 
   // Pointer down on ROI box or handle
   const handleRoiPointerDown = (
@@ -116,6 +276,7 @@ export default function LiveGamingRegionSelector({
   ) => {
     e.preventDefault();
     e.stopPropagation();
+    setInteractionMode('edit');
     setActiveTool(roiType);
     const initialRect = roiType === 'gameplay' ? { ...gameplayRoi } : { ...facecamRoi };
     setDragState({ roiType, opType, handle, startX: e.clientX, startY: e.clientY, initialRect });
@@ -389,14 +550,78 @@ export default function LiveGamingRegionSelector({
 
         {/* Action buttons & Start Clipping button */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {/* Dual Interaction Mode Switcher: ✏️ Edit ROI vs ▶️ Watch Stream */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              background: 'rgba(255, 255, 255, 0.04)',
+              padding: 3,
+              borderRadius: 8,
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <button
+              type="button"
+              id="live-gaming-mode-edit-btn"
+              onClick={() => setInteractionMode('edit')}
+              title="Edit ROI boxes without iframe pointer capture"
+              style={{
+                padding: '5px 12px',
+                fontSize: 12,
+                fontWeight: 600,
+                borderRadius: 6,
+                border: '1px solid',
+                borderColor: interactionMode === 'edit' ? '#3b82f6' : 'transparent',
+                background: interactionMode === 'edit' ? 'rgba(59, 130, 246, 0.25)' : 'transparent',
+                color: interactionMode === 'edit' ? '#93c5fd' : '#94a3b8',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <span>✏️ Edit ROI</span>
+            </button>
+            <button
+              type="button"
+              id="live-gaming-mode-playback-btn"
+              onClick={() => setInteractionMode('playback')}
+              title="Watch stream and use YouTube player controls directly"
+              style={{
+                padding: '5px 12px',
+                fontSize: 12,
+                fontWeight: 600,
+                borderRadius: 6,
+                border: '1px solid',
+                borderColor: interactionMode === 'playback' ? '#10b981' : 'transparent',
+                background: interactionMode === 'playback' ? 'rgba(16, 185, 129, 0.25)' : 'transparent',
+                color: interactionMode === 'playback' ? '#6ee7b7' : '#94a3b8',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <span>▶️ Watch Stream</span>
+            </button>
+          </div>
+
           {/* Box 1 (Gameplay) Tool Button */}
           <button
             type="button"
-            onClick={() => setActiveTool('gameplay')}
+            id="live-gameplay-tool-btn"
+            onClick={() => {
+              setActiveTool('gameplay');
+              setInteractionMode('edit');
+            }}
             style={{
-              background: activeTool === 'gameplay' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.04)',
-              border: activeTool === 'gameplay' ? '1px solid #10b981' : '1px solid rgba(255, 255, 255, 0.08)',
-              color: activeTool === 'gameplay' ? '#34d399' : '#94a3b8',
+              background: activeTool === 'gameplay' && interactionMode === 'edit' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+              border: activeTool === 'gameplay' && interactionMode === 'edit' ? '1px solid #10b981' : '1px solid rgba(255, 255, 255, 0.08)',
+              color: activeTool === 'gameplay' && interactionMode === 'edit' ? '#34d399' : '#94a3b8',
               borderRadius: 8,
               padding: '6px 12px',
               fontSize: 12,
@@ -408,7 +633,7 @@ export default function LiveGamingRegionSelector({
             }}
           >
             <span style={{ width: 10, height: 10, borderRadius: 2, background: '#10b981' }} />
-            Box 1: Gameplay ({aspectLock === 'free' ? 'Custom' : '9:16'}) • {Math.round(gameplayRoi.width * 1920)}×{Math.round(gameplayRoi.height * 1080)}
+            Box 1: Gameplay ({aspectLock === 'free' ? 'Custom' : '9:16'}) • {Math.round(gameplayRoi.width * videoDimensions.width)}×{Math.round(gameplayRoi.height * videoDimensions.height)}
           </button>
 
           {/* Aspect Ratio Lock Toggle */}
@@ -436,11 +661,15 @@ export default function LiveGamingRegionSelector({
           {/* Box 2 (Facecam) Tool Button */}
           <button
             type="button"
-            onClick={() => setActiveTool('facecam')}
+            id="live-facecam-tool-btn"
+            onClick={() => {
+              setActiveTool('facecam');
+              setInteractionMode('edit');
+            }}
             style={{
-              background: activeTool === 'facecam' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(255, 255, 255, 0.04)',
-              border: activeTool === 'facecam' ? '1px solid #f59e0b' : '1px solid rgba(255, 255, 255, 0.08)',
-              color: activeTool === 'facecam' ? '#fbbf24' : '#94a3b8',
+              background: activeTool === 'facecam' && interactionMode === 'edit' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+              border: activeTool === 'facecam' && interactionMode === 'edit' ? '1px solid #f59e0b' : '1px solid rgba(255, 255, 255, 0.08)',
+              color: activeTool === 'facecam' && interactionMode === 'edit' ? '#fbbf24' : '#94a3b8',
               borderRadius: 8,
               padding: '6px 12px',
               fontSize: 12,
@@ -452,14 +681,14 @@ export default function LiveGamingRegionSelector({
             }}
           >
             <span style={{ width: 10, height: 10, borderRadius: 2, background: '#f59e0b' }} />
-            Box 2: Facecam • {Math.round(facecamRoi.width * 1920)}×{Math.round(facecamRoi.height * 1080)}
+            Box 2: Facecam • {Math.round(facecamRoi.width * videoDimensions.width)}×{Math.round(facecamRoi.height * videoDimensions.height)}
           </button>
 
           {/* AI Auto-Detect Streamer Facecam */}
           <button
             type="button"
             onClick={handleAutoDetect}
-            disabled={isDetecting || (!youtubeVideoId && !youtubeUrl)}
+            disabled={isDetecting || (!effectiveVideoId && !targetStreamUrl)}
             title="Automatically detect streamer facecam and position ROI box using OpenCV / MediaPipe"
             style={{
               background: 'linear-gradient(135deg, rgba(168, 85, 247, 0.25) 0%, rgba(99, 102, 241, 0.25) 100%)',
@@ -469,8 +698,8 @@ export default function LiveGamingRegionSelector({
               padding: '6px 12px',
               fontSize: 12,
               fontWeight: 700,
-              cursor: isDetecting || (!youtubeVideoId && !youtubeUrl) ? 'not-allowed' : 'pointer',
-              opacity: (!youtubeVideoId && !youtubeUrl) ? 0.5 : 1,
+              cursor: isDetecting || (!effectiveVideoId && !targetStreamUrl) ? 'not-allowed' : 'pointer',
+              opacity: (!effectiveVideoId && !targetStreamUrl) ? 0.5 : 1,
               display: 'flex',
               alignItems: 'center',
               gap: 6,
@@ -579,6 +808,8 @@ export default function LiveGamingRegionSelector({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div
             ref={videoContainerRef}
+            id="live-gaming-source-video-container"
+            onClick={handleVideoBackdropClick}
             style={{
               position: 'relative',
               width: '100%',
@@ -589,22 +820,27 @@ export default function LiveGamingRegionSelector({
               border: '1px solid rgba(255, 255, 255, 0.1)',
               boxShadow: '0 8px 30px rgba(0, 0, 0, 0.6)',
               userSelect: 'none',
+              cursor: interactionMode === 'edit' ? 'default' : 'pointer',
             }}
           >
             {/* Background Stream Visual (Iframe or Thumbnail or Placeholder) */}
-            {youtubeVideoId ? (
+            {effectiveVideoId ? (
               <iframe
-                src={`https://www.youtube.com/embed/${youtubeVideoId}?enablejsapi=1&rel=0&playsinline=1`}
+                ref={iframeRef}
+                id="live-gaming-youtube-preview-frame"
+                src={`https://www.youtube.com/embed/${effectiveVideoId}?enablejsapi=1&origin=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}&rel=0&playsinline=1`}
                 title="Livestream Source Preview"
+                onLoad={handleIframeLoad}
                 style={{
                   position: 'absolute',
                   inset: 0,
                   width: '100%',
                   height: '100%',
                   border: 'none',
-                  pointerEvents: dragState ? 'none' : 'auto',
+                  pointerEvents: interactionMode === 'playback' ? (dragState ? 'none' : 'auto') : 'none',
                 }}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
               />
             ) : thumbnailUrl ? (
               <img
@@ -631,9 +867,43 @@ export default function LiveGamingRegionSelector({
               </div>
             )}
 
-            {/* Drag shield overlay while dragging */}
+            {/* Hidden Synchronized HTML5 Video Element (drives live 60fps moving canvas preview) */}
+            {sourceVideoUrl && (
+              <video
+                ref={(el) => {
+                  (videoRef as any).current = el;
+                  if (el && el !== videoElement) setVideoElement(el);
+                }}
+                id="live-gaming-source-video-player"
+                src={sourceVideoUrl}
+                playsInline
+                muted
+                crossOrigin="anonymous"
+                onLoadedMetadata={handleLoadedMetadata}
+                onTimeUpdate={handleTimeUpdate}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
+                onError={() => {
+                  console.warn('[LiveGamingRegionSelector] Live preview stream unavailable');
+                }}
+                style={{
+                  position: 'fixed',
+                  left: '-9999px',
+                  top: '-9999px',
+                  width: '640px',
+                  height: '360px',
+                  opacity: 0.001,
+                  pointerEvents: 'none',
+                  zIndex: -1,
+                }}
+              />
+            )}
+
+            {/* Drag shield overlay while actively dragging/resizing ROI boxes */}
             {dragState && (
               <div
+                id="live-gaming-drag-shield"
                 style={{
                   position: 'absolute',
                   inset: 0,
@@ -648,10 +918,15 @@ export default function LiveGamingRegionSelector({
             <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 20 }}>
               {/* Box 1: Gameplay ROI (Emerald) */}
               <div
-                onPointerDown={(e) => handleRoiPointerDown(e, 'gameplay', 'move')}
+                id="live-gameplay-roi-box"
+                data-testid="gameplay-roi-box"
+                onPointerDown={(e) => {
+                  if (interactionMode === 'edit') handleRoiPointerDown(e, 'gameplay', 'move');
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   setActiveTool('gameplay');
+                  if (interactionMode !== 'edit') setInteractionMode('edit');
                 }}
                 style={{
                   position: 'absolute',
@@ -660,12 +935,14 @@ export default function LiveGamingRegionSelector({
                   width: `${gameplayRoi.width * 100}%`,
                   height: `${gameplayRoi.height * 100}%`,
                   boxSizing: 'border-box',
-                  border: activeTool === 'gameplay' ? '2px solid #10b981' : '2px dashed rgba(16, 185, 129, 0.6)',
+                  border: activeTool === 'gameplay' && interactionMode === 'edit' ? '2px solid #10b981' : '2px dashed rgba(16, 185, 129, 0.6)',
                   background: 'rgba(16, 185, 129, 0.12)',
-                  boxShadow: activeTool === 'gameplay' ? '0 0 16px rgba(16, 185, 129, 0.3)' : 'none',
-                  cursor: 'move',
-                  pointerEvents: 'auto',
+                  boxShadow: activeTool === 'gameplay' && interactionMode === 'edit' ? '0 0 16px rgba(16, 185, 129, 0.3)' : 'none',
+                  cursor: interactionMode === 'edit' ? 'move' : 'default',
+                  pointerEvents: interactionMode === 'edit' ? 'auto' : 'none',
                   borderRadius: 4,
+                  transition: 'opacity 0.15s ease',
+                  opacity: interactionMode === 'playback' ? 0.75 : 1,
                 }}
               >
                 {/* Badge */}
@@ -687,20 +964,25 @@ export default function LiveGamingRegionSelector({
                 >
                   <span>🎮 Box 1: Gameplay</span>
                   <span style={{ background: 'rgba(0,0,0,0.3)', padding: '1px 5px', borderRadius: 3, fontFamily: 'monospace' }}>
-                    {Math.round(gameplayRoi.width * 1920)}×{Math.round(gameplayRoi.height * 1080)}
+                    {Math.round(gameplayRoi.width * videoDimensions.width)}×{Math.round(gameplayRoi.height * videoDimensions.height)}
                   </span>
                 </div>
 
                 {/* 8 Resize Handles: 4 corners + 4 edges */}
-                {renderHandles('gameplay', '#10b981')}
+                {interactionMode === 'edit' && renderHandles('gameplay', '#10b981')}
               </div>
 
               {/* Box 2: Facecam / Streamer ROI (Amber) */}
               <div
-                onPointerDown={(e) => handleRoiPointerDown(e, 'facecam', 'move')}
+                id="live-facecam-roi-box"
+                data-testid="facecam-roi-box"
+                onPointerDown={(e) => {
+                  if (interactionMode === 'edit') handleRoiPointerDown(e, 'facecam', 'move');
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   setActiveTool('facecam');
+                  if (interactionMode !== 'edit') setInteractionMode('edit');
                 }}
                 style={{
                   position: 'absolute',
@@ -709,12 +991,14 @@ export default function LiveGamingRegionSelector({
                   width: `${facecamRoi.width * 100}%`,
                   height: `${facecamRoi.height * 100}%`,
                   boxSizing: 'border-box',
-                  border: activeTool === 'facecam' ? '2px solid #f59e0b' : '2px dashed rgba(245, 158, 11, 0.6)',
+                  border: activeTool === 'facecam' && interactionMode === 'edit' ? '2px solid #f59e0b' : '2px dashed rgba(245, 158, 11, 0.6)',
                   background: 'rgba(245, 158, 11, 0.14)',
-                  boxShadow: activeTool === 'facecam' ? '0 0 16px rgba(245, 158, 11, 0.3)' : 'none',
-                  cursor: 'move',
-                  pointerEvents: 'auto',
+                  boxShadow: activeTool === 'facecam' && interactionMode === 'edit' ? '0 0 16px rgba(245, 158, 11, 0.3)' : 'none',
+                  cursor: interactionMode === 'edit' ? 'move' : 'default',
+                  pointerEvents: interactionMode === 'edit' ? 'auto' : 'none',
                   borderRadius: 4,
+                  transition: 'opacity 0.15s ease',
+                  opacity: interactionMode === 'playback' ? 0.75 : 1,
                 }}
               >
                 {/* Badge */}
@@ -736,12 +1020,12 @@ export default function LiveGamingRegionSelector({
                 >
                   <span>👤 Box 2: Facecam</span>
                   <span style={{ background: 'rgba(0,0,0,0.3)', padding: '1px 5px', borderRadius: 3, fontFamily: 'monospace' }}>
-                    {Math.round(facecamRoi.width * 1920)}×{Math.round(facecamRoi.height * 1080)}
+                    {Math.round(facecamRoi.width * videoDimensions.width)}×{Math.round(facecamRoi.height * videoDimensions.height)}
                   </span>
                 </div>
 
                 {/* 8 Resize Handles: 4 corners + 4 edges */}
-                {renderHandles('facecam', '#f59e0b')}
+                {interactionMode === 'edit' && renderHandles('facecam', '#f59e0b')}
               </div>
             </div>
           </div>
@@ -758,15 +1042,23 @@ export default function LiveGamingRegionSelector({
             }}
           >
             <span>
-              💡 Drag to move. Drag any corner/edge to customly resize.
+              {interactionMode === 'edit'
+                ? '💡 Edit Mode: Drag to move. Drag corners/edges to resize freely. Click Watch Stream to play.'
+                : '💡 Playback Mode: Use YouTube controls to scrub & play. Canvas updates live. Click Edit ROI to adjust boxes.'}
             </span>
             <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+              {isPlaying && (
+                <span style={{ color: '#10b981', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981' }} />
+                  Playing ({Math.round(currentTime)}s)
+                </span>
+              )}
               <span>
-                🎮 Box 1: <strong style={{ color: '#34d399' }}>{Math.round(gameplayRoi.width * 1920)}×{Math.round(gameplayRoi.height * 1080)} px</strong>
+                🎮 Box 1: <strong style={{ color: '#34d399' }}>{Math.round(gameplayRoi.width * videoDimensions.width)}×{Math.round(gameplayRoi.height * videoDimensions.height)} px</strong>
               </span>
               <span>•</span>
               <span>
-                👤 Box 2: <strong style={{ color: '#fbbf24' }}>{Math.round(facecamRoi.width * 1920)}×{Math.round(facecamRoi.height * 1080)} px</strong>
+                👤 Box 2: <strong style={{ color: '#fbbf24' }}>{Math.round(facecamRoi.width * videoDimensions.width)}×{Math.round(facecamRoi.height * videoDimensions.height)} px</strong>
               </span>
             </span>
           </div>
@@ -787,10 +1079,12 @@ export default function LiveGamingRegionSelector({
         >
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>9:16 Shorts Preview</span>
-            <span style={{ fontSize: 10, color: '#10b981', fontWeight: 600 }}>1080×1920</span>
+            <span style={{ fontSize: 10, color: isPlaying ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
+              {isPlaying ? '● Live 60fps' : '1080×1920'}
+            </span>
           </div>
 
-          {/* Canvas Component */}
+          {/* Canvas Component with Connected HTML5 Video Element */}
           <div
             style={{
               width: 180,
@@ -798,14 +1092,20 @@ export default function LiveGamingRegionSelector({
               borderRadius: 8,
               overflow: 'hidden',
               boxShadow: '0 4px 20px rgba(0, 0, 0, 0.8)',
+              position: 'relative',
             }}
           >
             <GamingCompositeCanvas
+              videoRef={videoRef}
+              videoElement={videoElement}
+              isPlaying={isPlaying}
+              videoWidth={videoDimensions.width}
+              videoHeight={videoDimensions.height}
               gameplayRoi={gameplayRoi}
               facecamRoi={facecamRoi}
               facecamOutputRect={facecamOutputRect}
               facecamPlacement={facecamPlacement}
-              youtubeVideoId={youtubeVideoId}
+              youtubeVideoId={effectiveVideoId}
               showPresets={false}
               showReset={false}
               onFacecamOutputRectChange={(rect, preset) => {
