@@ -801,3 +801,45 @@
 - **Method & Path:** `GET /api/publish/clips/{id}/targets`, `POST /api/publish/targets/{target_id}/retry`
 - **Router / Handler:** `backend/api/routes/publish.py`
 - **Purpose:** Tracks independent per-target publishing states and executes idempotent retries without duplicating successful uploads.
+
+---
+
+### Group 15: Live Streaming Studio & Real-Time Monitoring (`livestream.py`)
+
+#### `BE-LIVE-001` — Start Live Stream Monitoring
+- **Method & Path:** `POST /api/livestream/start`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`start_monitoring_endpoint`)
+- **Purpose:** Ingests live stream URL (or YouTube video ID), configures reframe mode (`blur` or `gaming` with dual ROI), multi-channel destination routing, default caption style inheritance, and launches Celery monitoring task.
+- **Request Input:** JSON `StartMonitoringRequest` (`url`, `clip_count`, `clip_generation_mode`, `reframe_mode`, `gaming_layout`, `gameplay_roi`, `facecam_roi`, `destination_channel_ids`, `auto_publish`, `publish_privacy`, etc.).
+- **Response:** `200 OK` -> `{"success": true, "job_id": str, "session_id": str, "video_id": str, "status": "monitoring"}`.
+
+#### `BE-LIVE-002` — List Active Livestream Jobs
+- **Method & Path:** `GET /api/livestream/active`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`get_active_livestream_jobs`)
+- **Purpose:** Returns list of active livestream jobs currently monitoring or processing.
+- **Response:** `200 OK` -> `{"active_jobs": list, "count": int}`.
+
+#### `BE-LIVE-003` — Get Livestream Job Status & Details
+- **Method & Path:** `GET /api/livestream/{job_id}`, `GET /api/livestream/status/{job_id}`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`get_livestream_job_details`)
+- **Purpose:** Returns complete job status, metrics (`monitored_duration`, `newly_detected_duration`, `clips_count`), generated clips, active Celery task ID, and stream metadata.
+- **Response:** `200 OK` -> `LiveStreamJobDetailsResponse`.
+
+#### `BE-LIVE-004` — Stop Livestream Monitoring
+- **Method & Path:** `POST /api/livestream/{job_id}/stop`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`stop_monitoring_endpoint`)
+- **Purpose:** Stops continuous monitoring, terminates background polling, and finalizes job state.
+- **Response:** `200 OK` -> `{"success": true, "message": str}`.
+
+#### `BE-LIVE-005` — Immediate Poll Livestream
+- **Method & Path:** `POST /api/livestream/{job_id}/poll-now`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`poll_now_endpoint`)
+- **Purpose:** Bypasses scheduled poll interval to trigger immediate stream segment inspection.
+- **Response:** `200 OK` -> `{"success": true, "task_id": str}`.
+
+#### `BE-LIVE-006` — Generate Clips on Demand
+- **Method & Path:** `POST /api/livestream/{job_id}/generate-clips`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`generate_clips_endpoint`)
+- **Purpose:** Manually triggers clip generation from accumulated livestream footage.
+- **Response:** `200 OK` -> `{"success": true, "task_id": str}`.
+

@@ -345,3 +345,14 @@
 - **Page / Component:** `/youtube-channels` (`app/youtube-channels/page.tsx`)
 - **Interactive Control:** Publishing Settings modal "Default Caption Style" dropdown (Hormozi, MrBeast, Devin, Cyber Neon, Heavy Stroke, Clean Minimal) with live chip on destination cards.
 - **Backend Endpoints:** `GET /api/youtube-channels/`, `PATCH /api/youtube-channels/{id}/settings`.
+
+#### `FE-DEST-007` — Interactive Visual Caption Style Preview Selector
+- **Page / Component:** `/youtube-channels` (`CaptionPreviewSelector.tsx` in `app/youtube-channels/page.tsx`), `/live-streaming` (`CaptionPreviewSelector.tsx` in `app/live-streaming/page.tsx`)
+- **Interactive Control:** Visual card grid featuring miniature live animated video simulations displaying kinetic typography, font styling, electric pop, glow, and shadow effects for all 6 canonical styles (*Hormozi Bold*, *MrBeast Dynamic*, *Devin Modern*, *Cyber Neon*, *Heavy Stroke*, *Clean Subtitles*), full WAI-ARIA keyboard navigation (ArrowUp/Down/Left/Right), checkmark badges, and instant selection feedback.
+- **Backend Endpoints:** `PATCH /api/youtube-channels/{id}/settings`, `PATCH /api/clips/{clip_id}`.
+
+#### `FE-LIVE-001` — Live Gaming Region Selector with Dual-Mode Video Player & 60fps Composite Preview
+- **Page / Component:** `/live-streaming` (`components/livestream/LiveGamingRegionSelector.tsx`)
+- **Interactive Control:** Live video playback with dual interaction mode toggle (`✏️ Edit ROI` with drag shield preventing iframe event loss vs `▶️ Watch Stream` allowing native video scrubbing), 8-point corner/edge resize handles, Box 1 (Gameplay) and Box 2 (Facecam) coordinate indicators, and dynamic 60fps 9:16 Composite Canvas preview rendered directly from the active HTML5 video element.
+- **Backend Endpoints:** `GET /api/videos/preview-stream?url=...`, `POST /api/livestream/start`.
+

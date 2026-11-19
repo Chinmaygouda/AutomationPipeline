@@ -1563,3 +1563,43 @@ Every agent must respect these immutable invariants:
   5. Backend Grace Period Tests: `test_grace_period_and_seo.py`: **3/3 PASSED**.
   6. Backend Channels Management Tests: `test_youtube_channels_management.py`: **17/17 PASSED**.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
+---
+
+## 41. Milestone 53: Live Stream Dual-Region Interactive Player Overhaul, Live Video Playback & End-to-End Pipeline Verification (`2026-11-19`)
+- **Objective:**
+  1. Achieve complete feature parity between the Live Streaming Studio Dual-Region ROI cropping interface (`LiveGamingRegionSelector.tsx`) and the Gaming Studio (`GamingSelectionModal.tsx`).
+  2. Implement an active video playback environment allowing users to scrub, play, drag, and resize Box 1 (Gameplay) and Box 2 (Facecam) directly over live stream footage without iframe mouse-event hijacking.
+  3. Feed live frames directly into `<GamingCompositeCanvas>` to deliver real-time 60fps composite 9:16 vertical shorts preview.
+  4. Execute and verify the complete live streaming clipping, transcription, curiosity-gap SEO hook generation, 10s grace period countdown, and auto-publishing pipeline with live YouTube streams to the authorized destination channel **GTA Vibes** (`UCH90024qrJHA4amGRxnTldw`).
+- **Architectural & Code Implementations:**
+  1. **Frontend Architecture (`clipforge/frontend/`):**
+     - `components/livestream/LiveGamingRegionSelector.tsx`: Added dual interaction mode switcher (`✏️ Edit ROI` mode activates an invisible drag shield over the iframe to allow smooth dragging and 8-point resizing of Box 1 and Box 2; `▶️ Watch Stream` mode enables native YouTube playback controls).
+     - Wired an HTML5 background video element powered by `/api/videos/preview-stream?url=...` with YouTube Iframe API handshake listening bridge.
+     - Connected `videoRef`, `videoElement`, `isPlaying`, `videoWidth`, and `videoHeight` directly into `<GamingCompositeCanvas>` to feed live video frames to the 9:16 vertical canvas.
+  2. **Backend Architecture (`clipforge/backend/`):**
+     - `api/routes/livestream.py`: Updated `StartMonitoringRequest` to support normalized ROI coordinates (`gameplay_roi`, `facecam_roi`, `facecam_placement`, `resolution`, `clip_duration`). Added route alias `/status/{job_id}`.
+     - `tasks/livestream_tasks.py`: Updated destination channel resolution across both database UUID and YouTube channel ID via `or_(Channel.id.in_(selected_dest_ids), Channel.youtube_channel_id.in_(selected_dest_ids))`.
+- **End-to-End Pipeline Execution Evidence:**
+  1. **Stream 1 (`https://www.youtube.com/live/QjbepgVChIA` — Live Insaan GTA 6):**
+     - HLS slice extracted, Groq Whisper transcribed 14 speech segments.
+     - SEO Engine generated high-CTR curiosity-gap hook title: `"HE DID NOT! GTA 6 😱 #Shorts"`.
+     - FFmpeg 9:16 vertical reframe executed with zero caption burn (`-sn`).
+     - 10-second grace period buffer counted down to zero.
+     - Published to YouTube: **https://www.youtube.com/shorts/IDAgKqqWzu4** (ID: `IDAgKqqWzu4`, `privacy="private"`).
+     - Verified in database: Clip `a2881a55-f903-4ca4-bf28-d898a3f3e809`, `status="published"`.
+  2. **Stream 2 (`https://www.youtube.com/live/N0b-ToNZZak` — Dattrax Plays GTA 6):**
+     - HLS slice extracted, Groq Whisper transcribed 12 speech segments.
+     - SEO Engine generated high-CTR curiosity-gap hook title: `"WAIT FOR IT! EXPLORING GTA 6 GAMEPLAY LIVE 😱 #Shorts"`.
+     - FFmpeg 9:16 vertical reframe executed with zero caption burn (`-sn`).
+     - 10-second grace period buffer counted down to zero.
+     - Published to YouTube: **https://www.youtube.com/shorts/W2-DKrcIxXY** (ID: `W2-DKrcIxXY`, `privacy="private"`).
+     - Verified in database: Clip `88ba7939-2f6c-4080-8910-f565723a94b1`, `status="published"`.
+- **Verification Evidence:**
+  1. Full Frontend Unit Test Suite: `npm test`: **146/146 PASSED (100% pass rate)**.
+  2. Frontend Static Generation & Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+  3. Backend Tests: `pytest test_grace_period_and_seo.py test_youtube_channels_management.py`: **20/20 PASSED**.
+  4. Playwright Browser Tests: `test/verify_livestream_roi_player.cjs` **PASSED**.
+  5. Playwright Screenshot: `livestream_interactive_player_verified.png` verified.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
