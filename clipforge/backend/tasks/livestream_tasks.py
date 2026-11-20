@@ -102,6 +102,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         youtube_url = job.youtube_url
         video_id = job.video_id
         video_title = job.video_title
+        channel_name = job.channel_name or "Streamer"
+        custom_hashtags = (job.custom_hashtags or "").strip()
         processed_until = float(job.processed_until or 0.0)
         clips_count = int(job.clips_count or 10)
         clip_mode = job.clip_generation_mode or "ai_highlights"
@@ -146,6 +148,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         logger.warning(f"[LiveStreamTask] Failed to inspect stream metadata: {e}")
 
     # Immediately update job total_duration in DB so UI reflects actual stream length
+    total_duration = 0.0
     with SyncSessionLocal() as session:
         job = session.query(LiveStreamJob).filter_by(id=job_id).first()
         if job:
@@ -155,39 +158,35 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             if effective_duration > 0:
                 job.total_duration = max(float(job.total_duration or 0.0), effective_duration)
                 session.commit()
+            total_duration = float(job.total_duration or 0.0)
 
-    # 3. Determine segment boundaries
-    # ── ARCHITECTURAL PROTOCOL: 20-Minute Video Download & Processing Architecture ──
-    # Problem & YouTube Network Realities:
-    #   YouTube throttles live HLS playlist manifest (.m3u8) downloads to near 1:1 real-time speed
-    #   (benchmarked: downloading 120s takes ~117s). Attempting to download an entire 20-minute (1,200s, ~700MB)
-    #   chunk in a single operation takes ~15–20 minutes. Setting an aggressive sub-process timeout (e.g. 180s)
-    #   invariably causes TimeoutExpired, aborts the task, deletes partial downloads, and leaves jobs stranded.
-    #
-    # How Footage is Downloaded & Processed:
-    #   1. Bounded Footage Slicing:
-    #      The monitoring interval (e.g. 20m) specifies how frequently Celery checks for new footage.
-    #      To produce the target batch (e.g. 10 clips of 30-40s), the task downloads a bounded slice
-    #      scaled to target needs: target_needed = clips_count * 35s (e.g. 350s for 10 clips), clamped
-    #      between 180s (3m) and 420s (7m). This completes in ~2–3 minutes over HLS, preventing pipeline stalls.
-    #   2. Dynamic FFmpeg Timeout & Footage Preservation:
-    #      The FFmpeg timeout is dynamically calculated as max(420, int(chunk_seconds * 2.5)).
-    #      If a network timeout ever occurs, any captured video with duration >= 20.0s is preserved
-    #      and processed rather than unlinked/discarded, eliminating wasted network bandwidth.
-    #   3. Downstream Processing:
-    #      - Audio extraction: Fast MP3 demux via ffmpeg libmp3lame.
-    #      - Transcription: Whisper speech-to-text with word-level timestamps.
-    #      - Silence detection: Skips intro silent wallpapers (< -48dB with no speech).
-    #      - Candidate selection: Non-overlapping slot-based distribution ensuring all requested clips are generated.
-    #      - Rendering: Dual-Region Gaming (facecam PIP overlay) or 9:16 vertical blur crop.
-    #      - Subtitles & Hook: Automatic simultaneous burning of top viral curiosity-gap hook heading
-    #        and synchronized kinetic spoken captions directly into final.mp4.
-    target_needed_duration = float(max(1, clips_count) * 35.0)
-    chunk_seconds = max(180.0, min(420.0, target_needed_duration))
+    # 3. Determine segment boundaries (Rolling Interval Window Architecture)
+    # User's Mental Model & Continuous Monitoring Protocol:
+    # 1. On initial submission (is_initial=True) for an ongoing stream:
+    #    Capture the preceding interval (e.g. last 20 minutes) up to the current broadcast time [T_live - interval, T_live].
+    # 2. Extract requested number of clips (e.g. 10 clips) across that exact window.
+    # 3. Then, wait for the interval timer (e.g. 20m) to elapse.
+    # 4. On recurring checks (is_initial=False):
+    #    Capture the newly broadcast 20-minute interval [T_prev, T_prev + interval], extract clips, and continue!
+    interval_sec = float(max(1, interval_min) * 60.0)
     overlap = 10.0 if (not is_initial and processed_until > 10.0) else 0.0
 
-    start_sec = max(0.0, processed_until - overlap)
-    end_sec = start_sec + chunk_seconds
+    effective_dur = max(total_duration, current_stream_duration)
+    # Check if this is initial capture OR if processed_until is severely lagged behind the live broadcast window
+    is_lagged = (not stream_ended) and (effective_dur > interval_sec) and ((effective_dur - processed_until) > (interval_sec * 2.0))
+
+    if (is_initial and processed_until == 0.0) or is_lagged:
+        if effective_dur > interval_sec:
+            start_sec = max(0.0, effective_dur - interval_sec)
+            end_sec = effective_dur
+        else:
+            start_sec = 0.0
+            end_sec = max(60.0, effective_dur)
+        chunk_seconds = end_sec - start_sec
+    else:
+        start_sec = max(0.0, processed_until - overlap)
+        chunk_seconds = interval_sec
+        end_sec = start_sec + chunk_seconds
 
     # Create temporary directory for segment processing
     temp_dir = Path(tempfile.mkdtemp(prefix=f"clipforge_live_{job_id[:8]}_"))
@@ -209,7 +208,6 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 "yt-dlp",
                 "-g",
                 "--no-playlist",
-                "--extractor-args", "youtube:player_client=android,web",
             ]
             url_cmd.extend(get_yt_dlp_base_args())
             url_cmd.append(youtube_url)
@@ -221,32 +219,141 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         except Exception as u_err:
             logger.warning(f"[LiveStreamTask] M3U8 URL extraction failed: {u_err}")
 
-        # Scale download timeout generously based on chunk duration (at least 420s)
-        ff_timeout = max(420, int(chunk_seconds * 2.5))
+        # Maximum download timeout set to 1 hour (3600 seconds) as specifically required
+        ff_timeout = 3600
 
         if stream_m3u8 and stream_m3u8.startswith("http"):
-            logger.info(f"[LiveStreamTask] Downloading segment {start_sec}-{end_sec} directly from HLS manifest with ffmpeg (timeout={ff_timeout}s)...")
+            # Inspect available rolling buffer duration in the HLS manifest
+            avail_dur = 0.0
+            try:
+                import urllib.request
+                m_req = urllib.request.Request(stream_m3u8, headers={"User-Agent": "Mozilla/5.0"})
+                manifest_text = urllib.request.urlopen(m_req, timeout=8).read().decode("utf-8")
+                durs = [float(l.split(":")[1].split(",")[0]) for l in manifest_text.splitlines() if l.startswith("#EXTINF:")]
+                if durs:
+                    avail_dur = sum(durs)
+            except Exception as m_err:
+                logger.warning(f"[LiveStreamTask] Could not inspect manifest duration: {m_err}")
+
+            if not stream_ended and avail_dur > 0:
+                # Live stream rolling window: seek relative to available manifest buffer
+                seek_offset = max(0.0, avail_dur - chunk_seconds)
+                download_target_dur = min(avail_dur, chunk_seconds)
+                logger.info(f"[LiveStreamTask] Live HLS window: {avail_dur:.1f}s available. Seeking {seek_offset:.1f}s, copying {download_target_dur:.1f}s.")
+            else:
+                # Completed stream or VOD: seek using absolute start timestamp
+                seek_offset = start_sec
+                download_target_dur = chunk_seconds
+
+            logger.info(f"[LiveStreamTask] Downloading segment ({format_seconds(start_sec)} - {format_seconds(end_sec)}) directly from HLS manifest with ffmpeg (1-hour timeout)...")
             ff_slice_cmd = [
                 "ffmpeg", "-y",
-                "-ss", str(start_sec),
+                "-ss", str(seek_offset),
                 "-i", stream_m3u8,
-                "-t", str(chunk_seconds),
+                "-t", str(download_target_dur),
                 "-c", "copy",
+                "-progress", "pipe:1",
+                "-nostats",
                 str(segment_video_path)
             ]
+            
+            import time
+            t_start = time.time()
+            last_db_update = 0.0
+            last_size = 0
+            last_advance_time = time.time()
+            out_time_ms = 0
+            total_size = 0
+            speed_val = "1.0x"
+
+            proc = subprocess.Popen(
+                ff_slice_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+                universal_newlines=True,
+            )
+
             try:
-                ff_res = subprocess.run(ff_slice_cmd, capture_output=True, text=True, timeout=ff_timeout)
-                if ff_res.returncode != 0:
-                    logger.warning(f"[LiveStreamTask] Direct ffmpeg copy failed (code {ff_res.returncode}): {ff_res.stderr[-200:]}")
-                    if segment_video_path.exists() and segment_video_path.stat().st_size < 10000:
-                        segment_video_path.unlink(missing_ok=True)
-            except subprocess.TimeoutExpired:
-                logger.warning(f"[LiveStreamTask] Direct ffmpeg copy reached timeout ({ff_timeout}s) for section {start_sec}-{end_sec}")
-                part_dur = get_media_duration(segment_video_path) if segment_video_path.exists() else 0.0
-                if part_dur >= 20.0:
-                    logger.info(f"[LiveStreamTask] Preserving {part_dur:.1f}s of downloaded footage captured before timeout.")
-                elif segment_video_path.exists():
-                    segment_video_path.unlink(missing_ok=True)
+                while True:
+                    if proc.poll() is not None:
+                        break
+
+                    now = time.time()
+                    if (now - t_start) > ff_timeout:
+                        logger.warning(f"[LiveStreamTask] FFmpeg download reached 1-hour timeout ({ff_timeout}s). Terminating.")
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                        break
+
+                    # Read progress lines from stdout
+                    line = proc.stdout.readline()
+                    if line:
+                        line_str = line.strip()
+                        if "=" in line_str:
+                            k, v = line_str.split("=", 1)
+                            k, v = k.strip(), v.strip()
+                            if k == "out_time_ms":
+                                try:
+                                    out_time_ms = int(v)
+                                except ValueError:
+                                    pass
+                            elif k == "total_size":
+                                try:
+                                    total_size = int(v)
+                                except ValueError:
+                                    pass
+                            elif k == "speed":
+                                speed_val = v
+                            elif k == "progress" and v == "continue":
+                                if total_size > last_size:
+                                    last_size = total_size
+                                    last_advance_time = now
+
+                                if (now - last_db_update) >= 2.0:
+                                    last_db_update = now
+                                    downloaded_sec = max(0.0, out_time_ms / 1_000_000.0)
+                                    pct = min(99, max(0, int((downloaded_sec / max(1.0, download_target_dur)) * 100)))
+                                    mb_downloaded = total_size / (1024.0 * 1024.0)
+                                    est_mb = (mb_downloaded * 100.0) / max(1, pct) if pct > 0 else 0.0
+                                    progress_msg = f"Downloading footage segment ({format_seconds(start_sec)} - {format_seconds(end_sec)}) • {pct}% ({mb_downloaded:.1f} MB / ~{est_mb:.1f} MB) [{speed_val}]"
+                                    
+                                    try:
+                                        with SyncSessionLocal() as session:
+                                            db_job = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                                            if db_job:
+                                                db_job.current_step = progress_msg
+                                                db_job.updated_at = datetime.now(timezone.utc)
+                                                session.commit()
+                                    except Exception as db_err:
+                                        logger.debug(f"[LiveStreamTask] Progress DB write note: {db_err}")
+
+                    # Stall detection: no new bytes for > 45 seconds
+                    if (now - last_advance_time) > 45.0:
+                        part_dur = get_media_duration(segment_video_path) if segment_video_path.exists() else 0.0
+                        if part_dur >= 30.0 and (now - last_advance_time) > 90.0:
+                            logger.warning(f"[LiveStreamTask] Download stalled for >90s with {part_dur:.1f}s captured. Proceeding with captured media.")
+                            proc.terminate()
+                            break
+
+                proc.wait(timeout=10)
+            except Exception as loop_err:
+                logger.warning(f"[LiveStreamTask] FFmpeg progress monitor note: {loop_err}")
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+            # Validate captured media duration
+            part_dur = get_media_duration(segment_video_path) if segment_video_path.exists() else 0.0
+            if part_dur >= 20.0:
+                logger.info(f"[LiveStreamTask] Direct HLS download completed: captured {part_dur:.1f}s of footage.")
+            elif segment_video_path.exists():
+                segment_video_path.unlink(missing_ok=True)
 
         # Strategy B: Fallback to yt-dlp section download if direct HLS copy did not produce a valid file
         if not segment_video_path.exists() or segment_video_path.stat().st_size < 10000:
@@ -265,7 +372,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             dl_cmd.append(youtube_url)
 
             logger.info(f"[LiveStreamTask] Executing fallback download: {' '.join(dl_cmd[:8])} ...")
-            dl_proc = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=300)
+            dl_proc = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=600)
             if dl_proc.returncode != 0:
                 logger.warning(f"[LiveStreamTask] Fallback yt-dlp returned {dl_proc.returncode}: {dl_proc.stderr}")
 
@@ -676,7 +783,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 seo_meta = generate_shorts_seo_sync(
                     transcript_text=c_win.get("text", ""),
                     source_title=video_title,
-                    channel_name=video_author,
+                    channel_name=channel_name,
                     category="gaming",
                     custom_hashtags=custom_hashtags,
                 )

@@ -1937,5 +1937,24 @@ Every agent must respect these immutable invariants:
   4. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 19. Livestream Rolling Interval Window, 1-Hour Timeout & Real-Time Download Progress Architecture (2026-11-20)
+- **Objective:**
+  1. Increase download timeout to 1 hour (3600 seconds) so high-definition livestream segments never time out prematurely.
+  2. Implement continuous rolling interval window architecture: on initial monitoring of an ongoing live stream, capture from `[T_live - interval, T_live]` (e.g. preceding 20 minutes) and split into requested clips (e.g. 10 clips). On recurring checks, capture the newly broadcast 20-minute interval and continue.
+  3. Implement real-time download progress tracking (showing percentage, downloaded MBs, estimated total MBs, and download speed) with an animated gradient progress bar in the UI.
+- **Root Cause & Technical Resolution:**
+  - **Deadlock in Subprocess Pipes:** `subprocess.Popen` with both `stdout=PIPE` and `stderr=PIPE` filled Linux's 64KB pipe buffer with FFmpeg connection logs, causing FFmpeg to sleep in `pipe_write` while Python was waiting on `readline()`. Resolved by setting `stderr=subprocess.DEVNULL`, allowing unblocked progress streaming over stdout.
+  - **HLS Live Rolling Window Seeking:** Passing absolute broadcast timestamp (e.g. 15 hours / 56,000s) to an HLS live manifest that only contains a 15-minute rolling buffer caused FFmpeg to fail seeking. Resolved by inspecting the available manifest duration via `#EXTINF` and seeking relative to the manifest buffer.
+  - **yt-dlp Extractor Arguments:** Removed `player_client=android,web` which forced a 30-second low-latency chunk buffer, restoring access to the full 15-minute (900s) HLS master manifest.
+  - **Frontend Real-Time Progress Bar:** Added regex parser `match(/(\d+)%\s*\(([^)]+)\)\s*\[([^\]]+)\]/)` in `clipforge/frontend/app/live-streaming/page.tsx` rendering an animated gradient progress bar with MBs and speed metrics.
+- **Verification Evidence:**
+  1. Backend Unit Suite (`pytest backend/tests/test_livestream_tasks.py backend/tests/test_publishing_destination_repair.py`): **13/13 PASSED (100%)**.
+  2. TypeScript Compiler (`npx tsc --noEmit` in frontend): **0 errors**.
+  3. Live Stream HLS Download Verification: Verified download progress updates every 2s in postgres (`current_step: Downloading footage segment... • {pct}% ({mb} MB / ~{est} MB) [{speed}]`).
+  4. Governance Invariant: `GamingSelectionModal.tsx` maintained **0 git diff**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 

@@ -1808,25 +1808,55 @@ export default function LiveStreamingPage() {
               )}
             </div>
 
-            {/* Current Step Banner with Status */}
+            {/* Current Step Banner with Status & Real-Time Download Progress */}
             <div
               style={{
-                padding: '10px 14px',
-                borderRadius: 8,
+                padding: '12px 16px',
+                borderRadius: 10,
                 background: isJobActive ? 'rgba(99, 102, 241, 0.12)' : 'rgba(255, 255, 255, 0.03)',
                 border: isJobActive ? '1px solid rgba(99, 102, 241, 0.3)' : '1px solid rgba(255, 255, 255, 0.06)',
                 display: 'flex',
-                alignItems: 'center',
-                gap: 10,
+                flexDirection: 'column',
+                gap: 8,
                 marginBottom: 16,
               }}
             >
-              <span style={{ fontSize: 18 }}>
-                {jobDetails.status === 'processing' ? '⚙️' : jobDetails.status === 'waiting' ? '⏳' : isJobCompleted ? '✅' : '⏹️'}
-              </span>
-              <span style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 600 }}>
-                {jobDetails.current_step || 'Monitoring stream status...'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 18 }}>
+                  {jobDetails.status === 'processing' ? '⚙️' : jobDetails.status === 'waiting' ? '⏳' : isJobCompleted ? '✅' : '⏹️'}
+                </span>
+                <span style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 600 }}>
+                  {jobDetails.current_step || 'Monitoring stream status...'}
+                </span>
+              </div>
+
+              {/* Real-time Streaming Download Progress Bar */}
+              {(() => {
+                const match = jobDetails.current_step?.match(/(\d+)%\s*\(([^)]+)\)\s*\[([^\]]+)\]/);
+                if (!match) return null;
+                const pct = parseInt(match[1], 10);
+                const mbInfo = match[2];
+                const speed = match[3];
+                return (
+                  <div style={{ marginTop: 4, width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4, color: '#a5b4fc', fontFamily: 'monospace' }}>
+                      <span>📥 {mbInfo} • Speed: {speed}</span>
+                      <span style={{ fontWeight: 700, color: '#34d399' }}>{pct}%</span>
+                    </div>
+                    <div style={{ width: '100%', height: 6, background: 'rgba(255, 255, 255, 0.1)', borderRadius: 4, overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${pct}%`,
+                          height: '100%',
+                          background: 'linear-gradient(90deg, #6366f1 0%, #10b981 100%)',
+                          borderRadius: 4,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 6 Step Progress Stepper Pills */}
