@@ -1394,6 +1394,36 @@
   5. Invariant: `GamingSelectionModal.tsx` strictly 0 git diff.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
 
+---
+
+### Milestone 67: Multi-Stream Profile Sidebar Dock, View Toggling & Dynamic On-The-Fly Region Re-Framing (2026-11-20)
+- Objective:
+  1. Multi-Stream Profile Sidebar Dock: Automatically persist every submitted or monitored livestream link in a dedicated side rail (`Profile 1`, `Profile 2`, etc.) with channel logo/avatar, live pulse dot, clips counter, and duration.
+  2. One-Click Profile Switching & View Toggling: Clicking any profile card opens its dedicated monitoring hub (status, animated download progress bar %, speed, clips count, clips library). Clicking "← Back to Main Studio" or clicking the active profile card again closes the profile view and returns to the Main Studio setup interface.
+  3. Dynamic On-The-Fly Region Re-Framing: Allow creators to click "Change Selected Area / Framing" on any active profile, opening an interactive modal with the live stream video playing, adjustable Gameplay and Facecam boxes, and real-time 9:16 Shorts preview.
+  4. Dynamic Backend Layout Loading & Dual-Stream HLS Muxing: Ensure `process_livestream_segment_task` dynamically reloads updated layout configurations before rendering each clip; mux 1080p60 video and stereo audio streams via `-map 0:v:0 -map 1:a:0 -c copy`.
+- Architectural & Code Implementations:
+  1. `clipforge/backend/api/routes/livestream.py`: Implemented `PATCH /api/livestream/{job_id}/layout` with `UpdateLiveStreamLayoutRequest` and validation.
+  2. `clipforge/backend/tasks/livestream_tasks.py`: Added dynamic layout reloading from postgres prior to each clip render; upgraded HLS download to mux video stream (`lines[0]`, 1080p60) and audio stream (`lines[1]`, stereo 128 kbps).
+  3. `clipforge/frontend/lib/api.ts`: Added `updateLiveStreamLayout(jobId, layout, reframeMode)` client method.
+  4. `clipforge/frontend/app/live-streaming/page.tsx`:
+     - Added Stream Profiles Sidebar Dock (`aside`) displaying all profiles with live status, clips, and duration.
+     - Added view toggling: clicking Profile opens dashboard; clicking "Back to Main Studio" returns to setup.
+     - Added On-The-Fly Re-Framing modal (`isAdjustLayoutModalOpen`) embedding `LiveGamingRegionSelector` with live video playing and `💾 Save & Apply New Framing` button.
+- Verification Evidence:
+  1. Backend Unit Suite: `pytest backend/tests/test_livestream_tasks.py backend/tests/test_publishing_destination_repair.py`: **13/13 PASSED (100%)**.
+  2. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  3. Playwright E2E UI Suite (`verify_livestream_ui.py`):
+     - Navigated to `/live-streaming`, verified Stream Profiles Sidebar Dock rendered with profiles.
+     - Clicked Profile 1: Opened dashboard with `← Back to Main Studio` and `🎮 Change Selected Area / Framing`.
+     - Clicked `Change Selected Area / Framing`: Interactive framing modal opened with live stream video playing and Box 1/Box 2 interactive manipulation.
+     - Clicked `Save & Apply New Framing`: Successfully updated layout via `PATCH /api/livestream/{job_id}/layout`.
+     - Clicked `← Back to Main Studio`: Profile dashboard closed and returned to URL submission and setup studio.
+     - Clicked Profile 2 (IShowSpeed): Loaded IShowSpeed's active monitoring dashboard with 2 clips and live checkpoint.
+  4. Repository Governance: `GamingSelectionModal.tsx` strictly maintained **0 git diff**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+
 
 
 

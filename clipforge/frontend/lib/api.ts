@@ -2241,6 +2241,7 @@ export const startLiveStreamMonitoring = (data: {
   reframe_mode?: string;
   gaming_layout?: any;
   start_offset_seconds?: number;
+  monitoring_interval_minutes?: number;
   auto_publish?: boolean;
   destination_channel_ids?: string[];
   custom_hashtags?: string;
@@ -2300,6 +2301,31 @@ export const deleteLiveStreamJob = (jobId: string) =>
   request<{ success: boolean; message: string }>(
     `/api/livestream/${encodeURIComponent(jobId)}`,
     { method: 'DELETE' }
+  );
+
+export interface UpdateLiveStreamLayoutResponse {
+  success: boolean;
+  job_id: string;
+  status: string;
+  reframe_mode: string;
+  gaming_layout: GamingLayoutConfig | null;
+  message: string;
+}
+
+export const updateLiveStreamLayout = (
+  jobId: string,
+  layout: GamingLayoutConfig,
+  reframeMode: string = 'gaming'
+) =>
+  request<UpdateLiveStreamLayoutResponse>(
+    `/api/livestream/${encodeURIComponent(jobId)}/layout`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        gaming_layout: layout,
+        reframe_mode: reframeMode,
+      }),
+    }
   );
 
 export const pauseGracePeriod = (clipId: string) =>

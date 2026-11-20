@@ -843,3 +843,11 @@
 - **Purpose:** Manually triggers clip generation from accumulated livestream footage.
 - **Response:** `200 OK` -> `{"success": true, "task_id": str}`.
 
+#### `BE-LIVE-007` — Update Livestream Gaming Layout / ROI
+- **Method & Path:** `PATCH /api/livestream/{job_id}/layout`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`update_livestream_layout_endpoint`)
+- **Purpose:** Dynamically updates gaming ROI regions (gameplay and facecam boxes, placement, and canvas) for an active livestream monitoring job on-the-fly without restarting the stream; future 20m cycle clips immediately render using the updated layout.
+- **Request Body:** `UpdateLiveStreamLayoutRequest` (`gaming_layout: GamingLayoutPayload`, `reframe_mode: str`).
+- **Response:** `200 OK` -> `{"success": true, "job_id": str, "reframe_mode": str, "gaming_layout": dict}`.
+
+

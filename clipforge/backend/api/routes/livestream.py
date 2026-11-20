@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from backend.models.database import get_db
 from backend.models.models import LiveStreamJob, LiveStreamSegment, Video, Clip
 from backend.services.livestream_service import validate_livestream, get_livestream_metadata
+from backend.services.gaming_geometry import validate_gaming_layout
 from backend.tasks.livestream_tasks import process_livestream_segment_task
 from backend.tasks.celery_app import celery_app
 
@@ -43,6 +44,7 @@ class StartMonitoringRequest(BaseModel):
     poll_interval_seconds: Optional[int] = None
     max_duration_hours: Optional[float] = None
     start_offset_seconds: float = 0.0
+    monitoring_interval_minutes: int = 20
     auto_publish: bool = True
     destination_channel_ids: Optional[List[str]] = None
     custom_hashtags: Optional[str] = None
@@ -262,12 +264,12 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         clip_generation_mode="equal_split" if req.clip_generation_mode == "equal_split" else "ai_highlights",
         reframe_mode=reframe_mode,
         gaming_layout=json.dumps(layout_data) if layout_data else None,
-        monitoring_interval_minutes=20,
+        monitoring_interval_minutes=max(5, min(120, int(req.monitoring_interval_minutes or 20))),
         auto_publish=req.auto_publish,
         destination_channel_ids=json.dumps(dest_channels) if dest_channels else None,
         custom_hashtags=req.custom_hashtags or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts",
         publish_privacy=req.publish_privacy or "public",
-        next_check_at=datetime.now(timezone.utc) + timedelta(minutes=20),
+        next_check_at=datetime.now(timezone.utc) + timedelta(minutes=max(5, min(120, int(req.monitoring_interval_minutes or 20)))),
         stop_requested=False,
     )
     db.add(job)
@@ -641,3 +643,71 @@ async def check_livestream_now_endpoint(job_id: str, db: AsyncSession = Depends(
         "status": job.status,
         "message": "Immediate footage check triggered."
     }
+
+
+class UpdateLiveStreamLayoutRequest(BaseModel):
+    gaming_layout: Optional[Dict[str, Any]] = None
+    reframe_mode: Optional[str] = "gaming"
+    gameplay_roi: Optional[Dict[str, Any]] = None
+    facecam_roi: Optional[Dict[str, Any]] = None
+    facecam_placement: Optional[str] = None
+    facecam_output_rect: Optional[Dict[str, Any]] = None
+
+
+@router.patch("/{job_id}/layout")
+async def update_livestream_layout_endpoint(
+    job_id: str,
+    req: UpdateLiveStreamLayoutRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Updates the gaming framing layout (and reframe mode) for an active or existing live stream job.
+    Validates coordinates via validate_gaming_layout and persists to database so future cycles
+    immediately use the updated layout.
+    """
+    stmt = select(LiveStreamJob).where(LiveStreamJob.id == job_id)
+    res = await db.execute(stmt)
+    job = res.scalars().first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Live stream job not found")
+
+    layout_data = req.gaming_layout
+    if not layout_data and req.gameplay_roi and req.facecam_roi:
+        layout_data = {
+            "mode": "gaming",
+            "gameplay_roi": req.gameplay_roi,
+            "facecam_roi": req.facecam_roi,
+            "facecam_placement": req.facecam_placement or "bottom-right",
+        }
+        if req.facecam_output_rect:
+            layout_data["facecam_output_rect"] = req.facecam_output_rect
+
+    target_reframe_mode = req.reframe_mode or ("gaming" if layout_data else "blur")
+
+    if target_reframe_mode == "gaming":
+        if not layout_data:
+            raise HTTPException(status_code=422, detail="gaming_layout is required when reframe_mode is gaming")
+        try:
+            validate_gaming_layout(layout_data)
+        except (ValueError, TypeError) as ve:
+            raise HTTPException(status_code=422, detail=f"Invalid gaming_layout configuration: {str(ve)}")
+
+    job.reframe_mode = target_reframe_mode
+    if layout_data and target_reframe_mode == "gaming":
+        job.gaming_layout = json.dumps(layout_data)
+    elif target_reframe_mode == "blur":
+        job.gaming_layout = None
+
+    job.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(job)
+
+    return {
+        "success": True,
+        "job_id": job.id,
+        "status": job.status,
+        "reframe_mode": job.reframe_mode,
+        "gaming_layout": json.loads(job.gaming_layout) if job.gaming_layout else None,
+        "message": "Live stream layout updated successfully."
+    }
+

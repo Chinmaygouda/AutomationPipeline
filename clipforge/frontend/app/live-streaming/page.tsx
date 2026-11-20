@@ -18,6 +18,8 @@ import {
   updateClipDetails,
   burnClipCaptions,
   publishNow,
+  updateLiveStreamLayout,
+  type GamingLayoutConfig,
   type LiveStreamValidation,
   type LiveStreamJobSummary,
   type LiveStreamJobDetails,
@@ -228,6 +230,17 @@ export default function LiveStreamingPage() {
   const [jobDetails, setJobDetails] = useState<LiveStreamJobDetails | null>(null);
   const [allJobs, setAllJobs] = useState<LiveStreamJobSummary[]>([]);
   const [loadingDetails, setLoadingDetails] = useState(false);
+
+  // Active Profile View toggling & Dynamic layout adjustment
+  const [activeProfileViewOpen, setActiveProfileViewOpen] = useState(false);
+  const [isAdjustLayoutModalOpen, setIsAdjustLayoutModalOpen] = useState(false);
+  const [adjustGameplayRoi, setAdjustGameplayRoi] = useState<NormalizedRect>(getCenteredPortraitRoi(1920, 1080));
+  const [adjustFacecamRoi, setAdjustFacecamRoi] = useState<NormalizedRect>(getDefaultFacecamRoi());
+  const [adjustFacecamPlacement, setAdjustFacecamPlacement] = useState<FacecamPreset | 'custom'>('top-right');
+  const [adjustFacecamOutputRect, setAdjustFacecamOutputRect] = useState<NormalizedRect>(getDefaultFacecamOutputRect('top-right'));
+  const [isSavingLayout, setIsSavingLayout] = useState(false);
+  const [roiSaveError, setRoiSaveError] = useState<string | null>(null);
+  const [roiSaveSuccess, setRoiSaveSuccess] = useState(false);
 
   // Stop confirmation modal
   const [showStopModal, setShowStopModal] = useState(false);
@@ -528,6 +541,7 @@ export default function LiveStreamingPage() {
       });
 
       setActiveJobId(res.job_id);
+      setActiveProfileViewOpen(true);
       setUrl('');
       setValidation(null);
       await refreshJobsList();
@@ -569,6 +583,110 @@ export default function LiveStreamingPage() {
     }
   };
 
+  const handleOpenAdjustLayoutModal = () => {
+    setRoiSaveError(null);
+    setRoiSaveSuccess(false);
+    if (jobDetails?.gaming_layout) {
+      const gl = jobDetails.gaming_layout;
+      if (gl.gameplay_roi) setAdjustGameplayRoi(gl.gameplay_roi);
+      if (gl.facecam_roi) setAdjustFacecamRoi(gl.facecam_roi);
+      if (gl.facecam_placement) setAdjustFacecamPlacement(gl.facecam_placement);
+      if (gl.facecam_output_rect) setAdjustFacecamOutputRect(gl.facecam_output_rect);
+    } else {
+      setAdjustGameplayRoi(getCenteredPortraitRoi(1920, 1080));
+      setAdjustFacecamRoi(getDefaultFacecamRoi());
+      setAdjustFacecamPlacement('top-right');
+      setAdjustFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
+    }
+    setIsAdjustLayoutModalOpen(true);
+  };
+
+  const handleResetAdjustBoxes = () => {
+    setAdjustGameplayRoi(getCenteredPortraitRoi(1920, 1080));
+    setAdjustFacecamRoi(getDefaultFacecamRoi());
+    setAdjustFacecamPlacement('top-right');
+    setAdjustFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
+  };
+
+  const handleSaveAdjustedLayout = async () => {
+    if (!activeJobId) return;
+    setIsSavingLayout(true);
+    setRoiSaveError(null);
+    try {
+      const layoutConfig: GamingLayoutConfig = {
+        mode: 'gaming',
+        gameplay_roi: adjustGameplayRoi,
+        facecam_roi: adjustFacecamRoi,
+        facecam_placement: adjustFacecamPlacement,
+        facecam_output_rect: adjustFacecamOutputRect,
+        canvas_width: 1080,
+        canvas_height: 1920,
+      };
+      const res = await updateLiveStreamLayout(activeJobId, layoutConfig, 'gaming');
+      setRoiSaveSuccess(true);
+      if (jobDetails) {
+        setJobDetails({
+          ...jobDetails,
+          reframe_mode: 'gaming',
+          gaming_layout: res.gaming_layout || layoutConfig,
+        });
+      }
+      await refreshJobsList();
+      setTimeout(() => {
+        setIsAdjustLayoutModalOpen(false);
+        setRoiSaveSuccess(false);
+      }, 1500);
+    } catch (err: any) {
+      setRoiSaveError(err.message || 'Failed to save updated layout');
+    } finally {
+      setIsSavingLayout(false);
+    }
+  };
+
+  const handleSelectProfile = (jobId: string) => {
+    if (activeJobId === jobId && activeProfileViewOpen) {
+      setActiveProfileViewOpen(false);
+    } else {
+      setActiveJobId(jobId);
+      setActiveProfileViewOpen(true);
+      fetchJobDetails(jobId);
+    }
+  };
+
+  const handleNewStreamClick = () => {
+    setActiveProfileViewOpen(false);
+    setUrl('');
+    setValidation(null);
+    setValidationError(null);
+    const inputEl = document.getElementById('livestream-url-input');
+    if (inputEl) {
+      inputEl.focus();
+      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const getProfileStatusInfo = (status: string) => {
+    if (['monitoring', 'waiting'].includes(status)) {
+      return {
+        dotColor: '#10b981',
+        pulseClass: 'pulse-green',
+        label: 'Monitoring',
+      };
+    }
+    if (status === 'processing') {
+      return {
+        dotColor: '#a855f7',
+        pulseClass: 'pulse-purple',
+        label: 'Processing',
+      };
+    }
+    return {
+      dotColor: '#64748b',
+      pulseClass: '',
+      label: status === 'completed' ? 'Completed' : status === 'stopped' ? 'Stopped' : status,
+    };
+  };
+
   // Calculate timeline percentages
   const totalDur = Math.max(jobDetails?.total_duration || 0, jobDetails?.processed_until || 0, 1);
   const processedSec = jobDetails?.processed_until || 0;
@@ -595,8 +713,11 @@ export default function LiveStreamingPage() {
     ? 'Start Live Stream Monitoring'
     : 'Start Clipping Stream Video';
 
+  const activeProfileIndex = allJobs.findIndex((j) => j.id === activeJobId) + 1;
+  const profileNumStr = activeProfileIndex > 0 ? `Profile ${activeProfileIndex}` : 'Profile 1';
+
   return (
-    <div style={{ maxWidth: 1280, margin: '0 auto', padding: '24px 20px 80px' }}>
+    <div style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 20px 80px' }}>
       {/* Header */}
       <div style={{ marginBottom: 32 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
@@ -626,152 +747,1027 @@ export default function LiveStreamingPage() {
         </div>
       </div>
 
-      {/* Active Livestreams Concurrent Tab Bar */}
-      {allJobs.length > 0 && (
-        <div
-          style={{
-            marginBottom: 24,
-            background: 'rgba(18, 22, 38, 0.85)',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
-            borderRadius: 14,
-            padding: '14px 18px',
-            backdropFilter: 'blur(16px)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span
+            {/* 2-Column Responsive Studio Layout: Left Stream Profiles Rail + Right Main Studio/Dashboard */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: allJobs.length > 0 ? '300px 1fr' : '1fr',
+          gap: 24,
+          alignItems: 'start',
+        }}
+      >
+        {/* LEFT COLUMN: Stream Profiles Sidebar Dock */}
+        {allJobs.length > 0 && (
+          <aside
+            style={{
+              background: 'rgba(18, 22, 38, 0.85)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: 16,
+              padding: '16px 14px',
+              backdropFilter: 'blur(16px)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              position: 'sticky',
+              top: 24,
+              maxHeight: 'calc(100vh - 48px)',
+              overflowY: 'auto',
+            }}
+          >
+            {/* Profiles Dock Header */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: '#ef4444',
+                    boxShadow: '0 0 10px #ef4444',
+                  }}
+                />
+                <span style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', letterSpacing: '0.01em', textTransform: 'uppercase' }}>
+                  Stream Profiles ({allJobs.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleNewStreamClick}
+                title="Add and monitor another livestream"
                 style={{
-                  display: 'inline-block',
-                  width: 9,
-                  height: 9,
-                  borderRadius: '50%',
-                  background: '#ef4444',
-                  boxShadow: '0 0 10px #ef4444',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  background: 'rgba(99, 102, 241, 0.2)',
+                  border: '1px solid rgba(99, 102, 241, 0.4)',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  color: '#c7d2fe',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
                 }}
-              />
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', letterSpacing: '0.01em' }}>
-                Active Livestreams & Sessions ({allJobs.filter((j) => ['monitoring', 'processing', 'waiting'].includes(j.status)).length} Running)
-              </span>
-              <span style={{ fontSize: 12, color: '#64748b' }}>
-                • Run multiple streams simultaneously and switch between active sessions
-              </span>
+              >
+                <span>➕</span>
+                <span>New Stream</span>
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setUrl('');
-                setValidation(null);
-                setValidationError(null);
-                const inputEl = document.getElementById('livestream-url-input');
-                if (inputEl) {
-                  inputEl.focus();
-                  inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                background: 'rgba(99, 102, 241, 0.18)',
-                border: '1px solid rgba(99, 102, 241, 0.4)',
-                borderRadius: 8,
-                padding: '6px 14px',
-                color: '#c7d2fe',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'all 0.2s',
-              }}
-            >
-              <span>➕</span>
-              <span>Monitor Another Livestream</span>
-            </button>
-          </div>
+            <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.4 }}>
+              Click any profile to view its real-time clips & progress, or click again to return to studio.
+            </div>
 
-          <div style={{ display: 'flex', gap: 10, overflowX: 'auto', paddingBottom: 6 }}>
-            {allJobs.map((j) => {
-              const isActive = activeJobId === j.id;
-              const isRunning = ['monitoring', 'processing', 'waiting'].includes(j.status);
-              return (
-                <div
-                  key={j.id}
-                  onClick={() => setActiveJobId(j.id)}
-                  style={{
-                    flex: '0 0 auto',
-                    minWidth: 240,
-                    maxWidth: 300,
-                    background: isActive
-                      ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(239, 68, 68, 0.18))'
-                      : 'rgba(255, 255, 255, 0.03)',
-                    border: isActive ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
-                    boxShadow: isActive ? '0 0 16px rgba(99, 102, 241, 0.3)' : 'none',
-                    borderRadius: 10,
-                    padding: '10px 12px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    cursor: 'pointer',
-                    transition: 'all 0.18s ease',
-                  }}
-                >
-                  {j.thumbnail_url ? (
-                    <img
-                      src={j.thumbnail_url}
-                      alt=""
-                      style={{ width: 44, height: 28, borderRadius: 5, objectFit: 'cover' }}
-                    />
-                  ) : (
-                    <div style={{ width: 44, height: 28, borderRadius: 5, background: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13 }}>
-                      📡
-                    </div>
-                  )}
+            {/* List of Profile Cards */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {allJobs.map((j, idx) => {
+                const isSelected = activeJobId === j.id && activeProfileViewOpen;
+                const statusInfo = getProfileStatusInfo(j.status);
+                const isRunning = ['monitoring', 'processing', 'waiting'].includes(j.status);
+                const profileNumber = idx + 1;
 
-                  <div style={{ overflow: 'hidden', flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                return (
+                  <div
+                    key={j.id}
+                    onClick={() => handleSelectProfile(j.id)}
+                    style={{
+                      background: isSelected
+                        ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(239, 68, 68, 0.15))'
+                        : 'rgba(255, 255, 255, 0.03)',
+                      border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
+                      boxShadow: isSelected ? '0 0 16px rgba(99, 102, 241, 0.25)' : 'none',
+                      borderRadius: 12,
+                      padding: '12px 14px',
+                      cursor: 'pointer',
+                      transition: 'all 0.2s ease',
+                      position: 'relative',
+                    }}
+                  >
+                    {/* Top Row: Profile Number & Status Badge */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                       <span
                         style={{
-                          display: 'inline-block',
-                          width: 6,
-                          height: 6,
-                          borderRadius: '50%',
-                          background: isRunning ? '#ef4444' : j.status === 'completed' ? '#10b981' : '#64748b',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: isSelected ? '#a5b4fc' : '#94a3b8',
+                          background: isSelected ? 'rgba(99, 102, 241, 0.3)' : 'rgba(255, 255, 255, 0.06)',
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          letterSpacing: 0.5,
                         }}
-                      />
-                      <span
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: isActive ? '#fff' : '#cbd5e1',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          maxWidth: 170,
-                        }}
-                        title={j.video_title}
                       >
-                        {j.video_title || 'Livestream'}
+                        PROFILE {profileNumber}
+                      </span>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: statusInfo.dotColor,
+                            boxShadow: isRunning ? `0 0 8px ${statusInfo.dotColor}` : 'none',
+                          }}
+                        />
+                        <span style={{ fontSize: 10, fontWeight: 700, color: statusInfo.dotColor, textTransform: 'uppercase' }}>
+                          {statusInfo.label}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Middle Row: Channel Logo/Avatar + Name + Title */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                      {j.thumbnail_url ? (
+                        <img
+                          src={j.thumbnail_url}
+                          alt=""
+                          style={{ width: 44, height: 28, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            width: 44,
+                            height: 28,
+                            borderRadius: 6,
+                            background: '#1e293b',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 13,
+                            flexShrink: 0,
+                          }}
+                        >
+                          📡
+                        </div>
+                      )}
+
+                      <div style={{ overflow: 'hidden', flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 700,
+                            color: isSelected ? '#fff' : '#e2e8f0',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {j.channel_name || 'YouTube Stream'}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: '#94a3b8',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                          title={j.video_title}
+                        >
+                          {j.video_title || 'Livestream'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Bottom Row: Clips Count & Processed Duration */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, color: '#94a3b8', borderTop: '1px solid rgba(255, 255, 255, 0.05)', paddingTop: 6 }}>
+                      <span style={{ color: '#a5b4fc', fontWeight: 600 }}>
+                        🎬 {j.clips_generated || 0} clips
+                      </span>
+                      <span>
+                        ⏱️ {formatSeconds(j.processed_until)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 10, color: '#94a3b8', display: 'flex', gap: 6 }}>
-                      <span style={{ fontWeight: 600, color: isRunning ? '#f87171' : '#94a3b8' }}>
-                        {j.status.toUpperCase()}
-                      </span>
-                      <span>•</span>
-                      <span>{formatSeconds(j.processed_until)}</span>
-                      <span>•</span>
-                      <span style={{ color: '#a5b4fc', fontWeight: 600 }}>{j.clips_generated || 0} clips</span>
-                    </div>
+
+                    {/* Active Selection Indicator */}
+                    {isSelected && (
+                      <div style={{ marginTop: 6, fontSize: 10, color: '#818cf8', fontWeight: 600, textAlign: 'center' }}>
+                        ● Active Profile (Click to close)
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        )}
+
+        {/* RIGHT COLUMN: Active Profile Dashboard OR Main Live Studio */}
+        <main style={{ minWidth: 0, width: '100%' }}>
+          {activeProfileViewOpen && jobDetails ? (
+            /* ═══════════════════════════════════════════════════════════
+               ACTIVE PROFILE DASHBOARD VIEW
+            ═══════════════════════════════════════════════════════════ */
+            <div>
+              {/* Profile Top Navigation Bar */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  background: 'rgba(18, 22, 38, 0.85)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: 14,
+                  padding: '12px 18px',
+                  marginBottom: 20,
+                  backdropFilter: 'blur(16px)',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveProfileViewOpen(false)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      background: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.12)',
+                      borderRadius: 8,
+                      padding: '8px 14px',
+                      color: '#cbd5e1',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      transition: 'all 0.2s',
+                    }}
+                  >
+                    <span>←</span>
+                    <span>Back to Main Studio</span>
+                  </button>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span
+                      style={{
+                        background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                        color: '#fff',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        letterSpacing: 0.5,
+                      }}
+                    >
+                      {profileNumStr.toUpperCase()}
+                    </span>
+                    <span style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
+                      {jobDetails.channel_name || 'Streamer'}
+                    </span>
                   </div>
                 </div>
-              );
-            })}
+
+                {/* Quick Action: Change Selected Area / Framing */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={handleOpenAdjustLayoutModal}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(6, 182, 212, 0.2))',
+                      border: '1px solid rgba(16, 185, 129, 0.4)',
+                      borderRadius: 8,
+                      padding: '8px 16px',
+                      color: '#6ee7b7',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      transition: 'all 0.2s',
+                    }}
+                  >
+                    <span>🎮</span>
+                    <span>Change Selected Area / Framing</span>
+                  </button>
+                </div>
+              </div>
+
+{/* Progress Monitoring Dashboard */}
+      {jobDetails && (
+        <div
+          style={{
+            background: 'rgba(18, 22, 38, 0.9)',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            borderRadius: 16,
+            padding: 24,
+            marginBottom: 32,
+            backdropFilter: 'blur(20px)',
+          }}
+        >
+          {/* Dashboard Header */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              {jobDetails.thumbnail_url && (
+                <img
+                  src={jobDetails.thumbnail_url}
+                  alt={jobDetails.video_title}
+                  style={{ width: 68, height: 42, borderRadius: 8, objectFit: 'cover' }}
+                />
+              )}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                  {/* Status Badge */}
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '3px 10px',
+                      borderRadius: 6,
+                      textTransform: 'uppercase',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      background: isJobActive
+                        ? 'rgba(239, 68, 68, 0.2)'
+                        : isJobCompleted
+                        ? 'rgba(16, 185, 129, 0.2)'
+                        : 'rgba(148, 163, 184, 0.2)',
+                      color: isJobActive
+                        ? '#f87171'
+                        : isJobCompleted
+                        ? '#34d399'
+                        : '#94a3b8',
+                    }}
+                  >
+                    {isJobActive && (
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background: '#ef4444',
+                          animation: 'pulse 1.5s infinite',
+                        }}
+                      />
+                    )}
+                    {jobDetails.status.toUpperCase()}
+                  </span>
+                  <span style={{ fontSize: 13, color: '#94a3b8' }}>
+                    {jobDetails.channel_name || 'YouTube Stream'}
+                  </span>
+                  {jobDetails.reframe_mode === 'gaming' ? (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 10,
+                        background: 'rgba(16, 185, 129, 0.15)',
+                        color: '#10b981',
+                        border: '1px solid rgba(16, 185, 129, 0.3)',
+                      }}
+                    >
+                      🎮 Dual-Region Gaming
+                    </span>
+                  ) : (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 10,
+                        background: 'rgba(99, 102, 241, 0.15)',
+                        color: '#a5b4fc',
+                        border: '1px solid rgba(99, 102, 241, 0.3)',
+                      }}
+                    >
+                      📱 Smart Vertical
+                    </span>
+                  )}
+                </div>
+                <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc', margin: 0 }}>
+                  {jobDetails.video_title}
+                </h2>
+              </div>
+            </div>
+
+            {/* Actions: Stop / Resume / Clips Library */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <button
+                type="button"
+                onClick={handleOpenAdjustLayoutModal}
+                style={{
+                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(6, 182, 212, 0.2))',
+                  border: '1px solid rgba(16, 185, 129, 0.4)',
+                  color: '#6ee7b7',
+                  borderRadius: 8,
+                  padding: '8px 14px',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                🎮 Adjust Framing (ROI)
+              </button>
+              {isJobActive && (
+                <button
+                  type="button"
+                  onClick={() => setShowStopModal(true)}
+                  style={{
+                    background: 'rgba(239, 68, 68, 0.15)',
+                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                    color: '#f87171',
+                    borderRadius: 8,
+                    padding: '8px 16px',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  ⏹️ Stop Monitoring
+                </button>
+              )}
+
+              {isJobStopped && (
+                <button
+                  type="button"
+                  onClick={() => handleResume(jobDetails.id)}
+                  disabled={resuming}
+                  style={{
+                    background: 'linear-gradient(135deg, #10b981, #059669)',
+                    border: 'none',
+                    color: '#fff',
+                    borderRadius: 8,
+                    padding: '8px 16px',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: resuming ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  ▶️ Resume Monitoring
+                </button>
+              )}
+
+              {jobDetails.status === 'waiting' && !isJobStopped && (
+                <button
+                  type="button"
+                  onClick={handleCheckNow}
+                  disabled={triggeringCheck}
+                  style={{
+                    background: 'linear-gradient(135deg, #3b82f6, #2563eb)',
+                    border: 'none',
+                    color: '#fff',
+                    borderRadius: 8,
+                    padding: '8px 16px',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: triggeringCheck ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    boxShadow: '0 2px 8px rgba(59, 130, 246, 0.3)',
+                  }}
+                >
+                  {triggeringCheck ? '⏳ Triggering...' : '⚡ Process Next Footage Now'}
+                </button>
+              )}
+
+              <Link
+                href="/clips"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  color: '#cbd5e1',
+                  borderRadius: 8,
+                  padding: '8px 16px',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                🎬 View Clips Library
+              </Link>
+            </div>
+          </div>
+
+          {/* Visual Timeline Progress Bar */}
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#94a3b8', marginBottom: 6 }}>
+              <span>Already Processed: <strong style={{ color: '#a5b4fc' }}>{formatSeconds(jobDetails.processed_until)}</strong></span>
+              <span>Total Available Footage: <strong style={{ color: '#f8fafc' }}>{formatSeconds(jobDetails.total_duration)}</strong></span>
+            </div>
+
+            <div
+              style={{
+                height: 12,
+                borderRadius: 6,
+                background: 'rgba(0, 0, 0, 0.5)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                overflow: 'hidden',
+                position: 'relative',
+              }}
+            >
+              <div
+                style={{
+                  width: `${processedPercent}%`,
+                  height: '100%',
+                  background: 'linear-gradient(90deg, #6366f1, #8b5cf6)',
+                  borderRadius: 6,
+                  transition: 'width 0.4s ease',
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#64748b', marginTop: 4 }}>
+              <span>00:00:00 (Stream Start)</span>
+              <span>Checkpoint: {formatSeconds(jobDetails.processed_until)}</span>
+              <span>Stream Live Edge</span>
+            </div>
+          </div>
+
+          {/* Active Processing Stage Stepper & Live Status Ticker */}
+          <div
+            style={{
+              background: 'rgba(0, 0, 0, 0.4)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: 12,
+              padding: '16px 20px',
+              marginBottom: 20,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: isJobActive ? '#10b981' : '#64748b',
+                    boxShadow: isJobActive ? '0 0 8px #10b981' : 'none',
+                  }}
+                />
+                <span style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                  Live Pipeline Steps & Real-Time Status
+                </span>
+                {isJobActive && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: '#a5b4fc',
+                      background: 'rgba(99, 102, 241, 0.15)',
+                      padding: '2px 8px',
+                      borderRadius: 12,
+                      border: '1px solid rgba(99, 102, 241, 0.3)',
+                    }}
+                  >
+                    Live Auto-Polling (2s)
+                  </span>
+                )}
+              </div>
+
+              {jobDetails.next_check_at && isJobActive && jobDetails.status === 'waiting' && (
+                <span style={{ fontSize: 12, color: '#f59e0b', fontWeight: 600 }}>
+                  Next automatic check: {formatRelativeTime(jobDetails.next_check_at)}
+                </span>
+              )}
+            </div>
+
+            {/* Current Step Banner with Status & Real-Time Download Progress */}
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: 10,
+                background: isJobActive ? 'rgba(99, 102, 241, 0.12)' : 'rgba(255, 255, 255, 0.03)',
+                border: isJobActive ? '1px solid rgba(99, 102, 241, 0.3)' : '1px solid rgba(255, 255, 255, 0.06)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                marginBottom: 16,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 18 }}>
+                  {jobDetails.status === 'processing' ? '⚙️' : jobDetails.status === 'waiting' ? '⏳' : isJobCompleted ? '✅' : '⏹️'}
+                </span>
+                <span style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 600 }}>
+                  {jobDetails.current_step || 'Monitoring stream status...'}
+                </span>
+              </div>
+
+              {/* Real-time Streaming Download Progress Bar */}
+              {(() => {
+                const match = jobDetails.current_step?.match(/(\d+)%\s*\(([^)]+)\)\s*\[([^\]]+)\]/);
+                if (!match) return null;
+                const pct = parseInt(match[1], 10);
+                const mbInfo = match[2];
+                const speed = match[3];
+                return (
+                  <div style={{ marginTop: 4, width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4, color: '#a5b4fc', fontFamily: 'monospace' }}>
+                      <span>📥 {mbInfo} • Speed: {speed}</span>
+                      <span style={{ fontWeight: 700, color: '#34d399' }}>{pct}%</span>
+                    </div>
+                    <div style={{ width: '100%', height: 6, background: 'rgba(255, 255, 255, 0.1)', borderRadius: 4, overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${pct}%`,
+                          height: '100%',
+                          background: 'linear-gradient(90deg, #6366f1 0%, #10b981 100%)',
+                          borderRadius: 4,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 6 Step Progress Stepper Pills */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+              {PIPELINE_STAGES.map((stg) => {
+                const activeIdx = getActiveStageIndex(jobDetails.current_step, jobDetails.status);
+                const isCompleted = activeIdx > stg.id || (stg.id === 6 && jobDetails.clips_generated_count > 0);
+                const isCurrent = activeIdx === stg.id && jobDetails.status === 'processing';
+                return (
+                  <div
+                    key={stg.id}
+                    style={{
+                      background: isCurrent
+                        ? 'rgba(99, 102, 241, 0.18)'
+                        : isCompleted
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : 'rgba(255, 255, 255, 0.02)',
+                      border: isCurrent
+                        ? '1px solid #818cf8'
+                        : isCompleted
+                        ? '1px solid rgba(16, 185, 129, 0.3)'
+                        : '1px solid rgba(255, 255, 255, 0.05)',
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: 13 }}>{stg.icon}</span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          color: isCurrent ? '#a5b4fc' : isCompleted ? '#34d399' : '#64748b',
+                        }}
+                      >
+                        {isCompleted ? '✓ Done' : isCurrent ? '● Active' : `Step ${stg.id}`}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: isCurrent ? '#fff' : isCompleted ? '#e2e8f0' : '#94a3b8' }}>
+                      {stg.label}
+                    </div>
+                    <div style={{ fontSize: 10, color: '#64748b' }}>
+                      {stg.desc}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Stats Metrics Grid */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>TOTAL CLIPS GENERATED</div>
+              <div style={{ fontSize: 22, fontWeight: 700, color: '#a5b4fc', display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                <span>{jobDetails.clips_generated_count} Total</span>
+                <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>({jobDetails.clips_count} / cycle)</span>
+              </div>
+            </div>
+
+            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>CHECKPOINT SECONDS</div>
+              <div style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
+                {formatSeconds(jobDetails.processed_until)}
+              </div>
+            </div>
+
+            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>CHECK INTERVAL</div>
+              <div style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
+                {jobDetails.monitoring_interval_minutes}m
+              </div>
+            </div>
+
+            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>DISTRIBUTION MODE</div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: '#cbd5e1', textTransform: 'capitalize' }}>
+                {jobDetails.clip_generation_mode === 'equal_split' ? 'Evenly Distributed' : 'AI Highlights'}
+              </div>
+            </div>
+
+            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <div style={{ fontSize: 11, color: '#94a3b8' }}>FRAMING MODE</div>
+                <button
+                  type="button"
+                  onClick={handleOpenAdjustLayoutModal}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#34d399',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    padding: 0,
+                    textDecoration: 'underline',
+                  }}
+                >
+                  ✏️ Change Area
+                </button>
+              </div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: jobDetails.reframe_mode === 'gaming' ? '#34d399' : '#a5b4fc', display: 'flex', alignItems: 'center', gap: 6 }}>
+                {jobDetails.reframe_mode === 'gaming' ? '🎮 Dual-Region Gaming' : '📱 Smart Vertical'}
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Grid: Submission & Settings */}
+      {/* Generated Clips in Current Session */}
+      {jobDetails && jobDetails.clips && jobDetails.clips.length > 0 && (
+        <div style={{ marginBottom: 40 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+            <h2 style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc', margin: 0 }}>
+              Generated 9:16 Shorts ({jobDetails.clips.length})
+            </h2>
+            <Link
+              href="/clips"
+              style={{ color: '#a5b4fc', fontSize: 13, textDecoration: 'none', fontWeight: 600 }}
+            >
+              Manage in Clips Library →
+            </Link>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 20,
+            }}
+          >
+            {jobDetails.clips.map((clip) => (
+              <div
+                key={clip.id}
+                style={{
+                  background: 'rgba(18, 22, 38, 0.85)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: 14,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {/* 9:16 Vertical Thumbnail Preview */}
+                <div
+                  style={{
+                    position: 'relative',
+                    aspectRatio: '9/16',
+                    background: '#000',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {clip.thumbnail_path ? (
+                    <img
+                      src={`/api/clips/${clip.id}/thumbnail`}
+                      alt={clip.title}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}>
+                      🎬
+                    </div>
+                  )}
+
+                  {/* Viral Score Badge */}
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      right: 10,
+                      background: 'rgba(0, 0, 0, 0.75)',
+                      backdropFilter: 'blur(8px)',
+                      color: '#fbbf24',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      border: '1px solid rgba(251, 191, 36, 0.4)',
+                    }}
+                  >
+                    ★ {clip.score?.toFixed(1) || '8.5'}
+                  </span>
+
+                  {/* Timestamp & Duration Badge */}
+                  <span
+                    style={{
+                      position: 'absolute',
+                      bottom: 10,
+                      left: 10,
+                      background: 'rgba(0, 0, 0, 0.75)',
+                      color: '#f8fafc',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '2px 6px',
+                      borderRadius: 4,
+                    }}
+                  >
+                    {formatSeconds(clip.duration)}
+                  </span>
+                </div>
+
+                <div style={{ padding: 14, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                  <div>
+                    {/* Persistent Viral Hook Heading Overlay Badge */}
+                    {clip.hook_headline && (
+                      <div
+                        style={{
+                          background: clip.hook_style === 'top_clean'
+                            ? 'rgba(255, 255, 255, 0.08)'
+                            : 'linear-gradient(135deg, rgba(255,255,255,0.95), rgba(241,245,249,0.9))',
+                          color: clip.hook_style === 'top_clean' ? '#f8fafc' : '#0f172a',
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          fontWeight: 800,
+                          marginBottom: 8,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => handleOpenEditClip(clip)}
+                        title="Click to edit persistent on-screen hook heading"
+                      >
+                        <span style={{ fontSize: 13 }}>🔥</span>
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {clip.hook_headline}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 9,
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            background: clip.hook_style === 'top_clean' ? 'rgba(99,102,241,0.3)' : 'rgba(0,0,0,0.1)',
+                            color: clip.hook_style === 'top_clean' ? '#a5b4fc' : '#475569',
+                            padding: '2px 4px',
+                            borderRadius: 4,
+                          }}
+                        >
+                          {clip.hook_style === 'top_clean' ? 'Top Clean' : 'White Card'}
+                        </span>
+                      </div>
+                    )}
+
+                    <h4
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 600,
+                        color: '#f8fafc',
+                        margin: '0 0 4px',
+                        lineHeight: 1.3,
+                      }}
+                    >
+                      {clip.title}
+                    </h4>
+                    <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 8px' }}>
+                      Range: {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
+                    </p>
+
+                    {/* Caption Style Chip */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          textTransform: 'uppercase',
+                          background: 'rgba(99, 102, 241, 0.15)',
+                          color: '#a5b4fc',
+                          padding: '2px 6px',
+                          borderRadius: 4,
+                          border: '1px solid rgba(99, 102, 241, 0.3)',
+                        }}
+                      >
+                        Style: {formatCaptionStyleName(clip.caption_style)}
+                      </span>
+                    </div>
+
+                    {/* 10-Second Auto-Publish Countdown & Pause Buffer */}
+                    <ClipCountdownBadge
+                      clip={clip}
+                      onPauseEdit={() => handleOpenEditClip(clip)}
+                      onResume={() => handleQuickResume(clip.id)}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewClip(clip)}
+                      style={{
+                        flex: 1,
+                        background: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.12)',
+                        borderRadius: 8,
+                        padding: '6px',
+                        color: '#fff',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ▶ Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditClip(clip)}
+                      style={{
+                        flex: 1.4,
+                        background: 'rgba(99, 102, 241, 0.2)',
+                        border: '1px solid rgba(99, 102, 241, 0.4)',
+                        borderRadius: 8,
+                        padding: '6px',
+                        color: '#c7d2fe',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ✏️ Edit &amp; Captions
+                    </button>
+                    <Link
+                      href={`/publish?clip=${clip.id}`}
+                      style={{
+                        background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                        border: 'none',
+                        borderRadius: 8,
+                        padding: '6px 10px',
+                        color: '#fff',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        textDecoration: 'none',
+                        textAlign: 'center',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                      title="Full Publishing Studio"
+                    >
+                      🚀
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+                  </div>
+          ) : (
+            /* ═══════════════════════════════════════════════════════════
+               MAIN LIVE STREAMING STUDIO (URL Input & Initial Framing)
+            ═══════════════════════════════════════════════════════════ */
+            <div>
+              {allJobs.length > 0 && (
+                <div
+                  style={{
+                    background: 'rgba(99, 102, 241, 0.08)',
+                    border: '1px solid rgba(99, 102, 241, 0.2)',
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                    marginBottom: 20,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div style={{ fontSize: 13, color: '#c7d2fe', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>💡</span>
+                    <span>
+                      You have <strong>{allJobs.length} stream profile(s)</strong> saved in the left dock. Click any profile to view its real-time clips or change its layout. Or configure and launch another stream below:
+                    </span>
+                  </div>
+                </div>
+              )}
+{/* Grid: Submission & Settings */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 24, marginBottom: 32 }}>
         {/* Left Column: URL Input & Validation */}
         <div
@@ -1534,764 +2530,12 @@ export default function LiveStreamingPage() {
         />
       )}
 
-      {/* Progress Monitoring Dashboard */}
-      {jobDetails && (
-        <div
-          style={{
-            background: 'rgba(18, 22, 38, 0.9)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            borderRadius: 16,
-            padding: 24,
-            marginBottom: 32,
-            backdropFilter: 'blur(20px)',
-          }}
-        >
-          {/* Dashboard Header */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginBottom: 20 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              {jobDetails.thumbnail_url && (
-                <img
-                  src={jobDetails.thumbnail_url}
-                  alt={jobDetails.video_title}
-                  style={{ width: 68, height: 42, borderRadius: 8, objectFit: 'cover' }}
-                />
-              )}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                  {/* Status Badge */}
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '3px 10px',
-                      borderRadius: 6,
-                      textTransform: 'uppercase',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      background: isJobActive
-                        ? 'rgba(239, 68, 68, 0.2)'
-                        : isJobCompleted
-                        ? 'rgba(16, 185, 129, 0.2)'
-                        : 'rgba(148, 163, 184, 0.2)',
-                      color: isJobActive
-                        ? '#f87171'
-                        : isJobCompleted
-                        ? '#34d399'
-                        : '#94a3b8',
-                    }}
-                  >
-                    {isJobActive && (
-                      <span
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: '50%',
-                          background: '#ef4444',
-                          animation: 'pulse 1.5s infinite',
-                        }}
-                      />
-                    )}
-                    {jobDetails.status.toUpperCase()}
-                  </span>
-                  <span style={{ fontSize: 13, color: '#94a3b8' }}>
-                    {jobDetails.channel_name || 'YouTube Stream'}
-                  </span>
-                  {jobDetails.reframe_mode === 'gaming' ? (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: 10,
-                        background: 'rgba(16, 185, 129, 0.15)',
-                        color: '#10b981',
-                        border: '1px solid rgba(16, 185, 129, 0.3)',
-                      }}
-                    >
-                      🎮 Dual-Region Gaming
-                    </span>
-                  ) : (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: 10,
-                        background: 'rgba(99, 102, 241, 0.15)',
-                        color: '#a5b4fc',
-                        border: '1px solid rgba(99, 102, 241, 0.3)',
-                      }}
-                    >
-                      📱 Smart Vertical
-                    </span>
-                  )}
-                </div>
-                <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc', margin: 0 }}>
-                  {jobDetails.video_title}
-                </h2>
-              </div>
-            </div>
-
-            {/* Actions: Stop / Resume / Clips Library */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {isJobActive && (
-                <button
-                  type="button"
-                  onClick={() => setShowStopModal(true)}
-                  style={{
-                    background: 'rgba(239, 68, 68, 0.15)',
-                    border: '1px solid rgba(239, 68, 68, 0.4)',
-                    color: '#f87171',
-                    borderRadius: 8,
-                    padding: '8px 16px',
-                    fontSize: 13,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  ⏹️ Stop Monitoring
-                </button>
-              )}
-
-              {isJobStopped && (
-                <button
-                  type="button"
-                  onClick={() => handleResume(jobDetails.id)}
-                  disabled={resuming}
-                  style={{
-                    background: 'linear-gradient(135deg, #10b981, #059669)',
-                    border: 'none',
-                    color: '#fff',
-                    borderRadius: 8,
-                    padding: '8px 16px',
-                    fontSize: 13,
-                    fontWeight: 600,
-                    cursor: resuming ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  ▶️ Resume Monitoring
-                </button>
-              )}
-
-              {jobDetails.status === 'waiting' && !isJobStopped && (
-                <button
-                  type="button"
-                  onClick={handleCheckNow}
-                  disabled={triggeringCheck}
-                  style={{
-                    background: 'linear-gradient(135deg, #3b82f6, #2563eb)',
-                    border: 'none',
-                    color: '#fff',
-                    borderRadius: 8,
-                    padding: '8px 16px',
-                    fontSize: 13,
-                    fontWeight: 700,
-                    cursor: triggeringCheck ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    boxShadow: '0 2px 8px rgba(59, 130, 246, 0.3)',
-                  }}
-                >
-                  {triggeringCheck ? '⏳ Triggering...' : '⚡ Process Next Footage Now'}
-                </button>
-              )}
-
-              <Link
-                href="/clips"
-                style={{
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  color: '#cbd5e1',
-                  borderRadius: 8,
-                  padding: '8px 16px',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  textDecoration: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                🎬 View Clips Library
-              </Link>
-            </div>
-          </div>
-
-          {/* Visual Timeline Progress Bar */}
-          <div style={{ marginBottom: 20 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#94a3b8', marginBottom: 6 }}>
-              <span>Already Processed: <strong style={{ color: '#a5b4fc' }}>{formatSeconds(jobDetails.processed_until)}</strong></span>
-              <span>Total Available Footage: <strong style={{ color: '#f8fafc' }}>{formatSeconds(jobDetails.total_duration)}</strong></span>
-            </div>
-
-            <div
-              style={{
-                height: 12,
-                borderRadius: 6,
-                background: 'rgba(0, 0, 0, 0.5)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                overflow: 'hidden',
-                position: 'relative',
-              }}
-            >
-              <div
-                style={{
-                  width: `${processedPercent}%`,
-                  height: '100%',
-                  background: 'linear-gradient(90deg, #6366f1, #8b5cf6)',
-                  borderRadius: 6,
-                  transition: 'width 0.4s ease',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#64748b', marginTop: 4 }}>
-              <span>00:00:00 (Stream Start)</span>
-              <span>Checkpoint: {formatSeconds(jobDetails.processed_until)}</span>
-              <span>Stream Live Edge</span>
-            </div>
-          </div>
-
-          {/* Active Processing Stage Stepper & Live Status Ticker */}
-          <div
-            style={{
-              background: 'rgba(0, 0, 0, 0.4)',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: 12,
-              padding: '16px 20px',
-              marginBottom: 20,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span
-                  style={{
-                    display: 'inline-block',
-                    width: 8,
-                    height: 8,
-                    borderRadius: '50%',
-                    background: isJobActive ? '#10b981' : '#64748b',
-                    boxShadow: isJobActive ? '0 0 8px #10b981' : 'none',
-                  }}
-                />
-                <span style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                  Live Pipeline Steps & Real-Time Status
-                </span>
-                {isJobActive && (
-                  <span
-                    style={{
-                      fontSize: 11,
-                      color: '#a5b4fc',
-                      background: 'rgba(99, 102, 241, 0.15)',
-                      padding: '2px 8px',
-                      borderRadius: 12,
-                      border: '1px solid rgba(99, 102, 241, 0.3)',
-                    }}
-                  >
-                    Live Auto-Polling (2s)
-                  </span>
-                )}
-              </div>
-
-              {jobDetails.next_check_at && isJobActive && jobDetails.status === 'waiting' && (
-                <span style={{ fontSize: 12, color: '#f59e0b', fontWeight: 600 }}>
-                  Next automatic check: {formatRelativeTime(jobDetails.next_check_at)}
-                </span>
-              )}
-            </div>
-
-            {/* Current Step Banner with Status & Real-Time Download Progress */}
-            <div
-              style={{
-                padding: '12px 16px',
-                borderRadius: 10,
-                background: isJobActive ? 'rgba(99, 102, 241, 0.12)' : 'rgba(255, 255, 255, 0.03)',
-                border: isJobActive ? '1px solid rgba(99, 102, 241, 0.3)' : '1px solid rgba(255, 255, 255, 0.06)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                marginBottom: 16,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span style={{ fontSize: 18 }}>
-                  {jobDetails.status === 'processing' ? '⚙️' : jobDetails.status === 'waiting' ? '⏳' : isJobCompleted ? '✅' : '⏹️'}
-                </span>
-                <span style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 600 }}>
-                  {jobDetails.current_step || 'Monitoring stream status...'}
-                </span>
-              </div>
-
-              {/* Real-time Streaming Download Progress Bar */}
-              {(() => {
-                const match = jobDetails.current_step?.match(/(\d+)%\s*\(([^)]+)\)\s*\[([^\]]+)\]/);
-                if (!match) return null;
-                const pct = parseInt(match[1], 10);
-                const mbInfo = match[2];
-                const speed = match[3];
-                return (
-                  <div style={{ marginTop: 4, width: '100%' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4, color: '#a5b4fc', fontFamily: 'monospace' }}>
-                      <span>📥 {mbInfo} • Speed: {speed}</span>
-                      <span style={{ fontWeight: 700, color: '#34d399' }}>{pct}%</span>
-                    </div>
-                    <div style={{ width: '100%', height: 6, background: 'rgba(255, 255, 255, 0.1)', borderRadius: 4, overflow: 'hidden' }}>
-                      <div
-                        style={{
-                          width: `${pct}%`,
-                          height: '100%',
-                          background: 'linear-gradient(90deg, #6366f1 0%, #10b981 100%)',
-                          borderRadius: 4,
-                          transition: 'width 0.3s ease',
-                        }}
-                      />
-                    </div>
                   </div>
-                );
-              })()}
-            </div>
+          )}
+        </main>
+      </div>
 
-            {/* 6 Step Progress Stepper Pills */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
-              {PIPELINE_STAGES.map((stg) => {
-                const activeIdx = getActiveStageIndex(jobDetails.current_step, jobDetails.status);
-                const isCompleted = activeIdx > stg.id || (stg.id === 6 && jobDetails.clips_generated_count > 0);
-                const isCurrent = activeIdx === stg.id && jobDetails.status === 'processing';
-                return (
-                  <div
-                    key={stg.id}
-                    style={{
-                      background: isCurrent
-                        ? 'rgba(99, 102, 241, 0.18)'
-                        : isCompleted
-                        ? 'rgba(16, 185, 129, 0.08)'
-                        : 'rgba(255, 255, 255, 0.02)',
-                      border: isCurrent
-                        ? '1px solid #818cf8'
-                        : isCompleted
-                        ? '1px solid rgba(16, 185, 129, 0.3)'
-                        : '1px solid rgba(255, 255, 255, 0.05)',
-                      borderRadius: 8,
-                      padding: '8px 10px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 2,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span style={{ fontSize: 13 }}>{stg.icon}</span>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          color: isCurrent ? '#a5b4fc' : isCompleted ? '#34d399' : '#64748b',
-                        }}
-                      >
-                        {isCompleted ? '✓ Done' : isCurrent ? '● Active' : `Step ${stg.id}`}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color: isCurrent ? '#fff' : isCompleted ? '#e2e8f0' : '#94a3b8' }}>
-                      {stg.label}
-                    </div>
-                    <div style={{ fontSize: 10, color: '#64748b' }}>
-                      {stg.desc}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Stats Metrics Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>TOTAL CLIPS GENERATED</div>
-              <div style={{ fontSize: 22, fontWeight: 700, color: '#a5b4fc', display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                <span>{jobDetails.clips_generated_count} Total</span>
-                <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>({jobDetails.clips_count} / cycle)</span>
-              </div>
-            </div>
-
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>CHECKPOINT SECONDS</div>
-              <div style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
-                {formatSeconds(jobDetails.processed_until)}
-              </div>
-            </div>
-
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>CHECK INTERVAL</div>
-              <div style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
-                {jobDetails.monitoring_interval_minutes}m
-              </div>
-            </div>
-
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>DISTRIBUTION MODE</div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: '#cbd5e1', textTransform: 'capitalize' }}>
-                {jobDetails.clip_generation_mode === 'equal_split' ? 'Evenly Distributed' : 'AI Highlights'}
-              </div>
-            </div>
-
-            <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>FRAMING MODE</div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: jobDetails.reframe_mode === 'gaming' ? '#34d399' : '#a5b4fc', display: 'flex', alignItems: 'center', gap: 6 }}>
-                {jobDetails.reframe_mode === 'gaming' ? '🎮 Dual-Region Gaming' : '📱 Smart Vertical'}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Generated Clips in Current Session */}
-      {jobDetails && jobDetails.clips && jobDetails.clips.length > 0 && (
-        <div style={{ marginBottom: 40 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-            <h2 style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc', margin: 0 }}>
-              Generated 9:16 Shorts ({jobDetails.clips.length})
-            </h2>
-            <Link
-              href="/clips"
-              style={{ color: '#a5b4fc', fontSize: 13, textDecoration: 'none', fontWeight: 600 }}
-            >
-              Manage in Clips Library →
-            </Link>
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-              gap: 20,
-            }}
-          >
-            {jobDetails.clips.map((clip) => (
-              <div
-                key={clip.id}
-                style={{
-                  background: 'rgba(18, 22, 38, 0.85)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
-                  borderRadius: 14,
-                  overflow: 'hidden',
-                  display: 'flex',
-                  flexDirection: 'column',
-                }}
-              >
-                {/* 9:16 Vertical Thumbnail Preview */}
-                <div
-                  style={{
-                    position: 'relative',
-                    aspectRatio: '9/16',
-                    background: '#000',
-                    overflow: 'hidden',
-                  }}
-                >
-                  {clip.thumbnail_path ? (
-                    <img
-                      src={`/api/clips/${clip.id}/thumbnail`}
-                      alt={clip.title}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                    />
-                  ) : (
-                    <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}>
-                      🎬
-                    </div>
-                  )}
-
-                  {/* Viral Score Badge */}
-                  <span
-                    style={{
-                      position: 'absolute',
-                      top: 10,
-                      right: 10,
-                      background: 'rgba(0, 0, 0, 0.75)',
-                      backdropFilter: 'blur(8px)',
-                      color: '#fbbf24',
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '3px 8px',
-                      borderRadius: 6,
-                      border: '1px solid rgba(251, 191, 36, 0.4)',
-                    }}
-                  >
-                    ★ {clip.score?.toFixed(1) || '8.5'}
-                  </span>
-
-                  {/* Timestamp & Duration Badge */}
-                  <span
-                    style={{
-                      position: 'absolute',
-                      bottom: 10,
-                      left: 10,
-                      background: 'rgba(0, 0, 0, 0.75)',
-                      color: '#f8fafc',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      padding: '2px 6px',
-                      borderRadius: 4,
-                    }}
-                  >
-                    {formatSeconds(clip.duration)}
-                  </span>
-                </div>
-
-                <div style={{ padding: 14, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                  <div>
-                    {/* Persistent Viral Hook Heading Overlay Badge */}
-                    {clip.hook_headline && (
-                      <div
-                        style={{
-                          background: clip.hook_style === 'top_clean'
-                            ? 'rgba(255, 255, 255, 0.08)'
-                            : 'linear-gradient(135deg, rgba(255,255,255,0.95), rgba(241,245,249,0.9))',
-                          color: clip.hook_style === 'top_clean' ? '#f8fafc' : '#0f172a',
-                          padding: '5px 8px',
-                          borderRadius: 6,
-                          fontSize: 12,
-                          fontWeight: 800,
-                          marginBottom: 8,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          border: '1px solid rgba(255,255,255,0.2)',
-                          cursor: 'pointer',
-                        }}
-                        onClick={() => handleOpenEditClip(clip)}
-                        title="Click to edit persistent on-screen hook heading"
-                      >
-                        <span style={{ fontSize: 13 }}>🔥</span>
-                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {clip.hook_headline}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 9,
-                            fontWeight: 700,
-                            textTransform: 'uppercase',
-                            background: clip.hook_style === 'top_clean' ? 'rgba(99,102,241,0.3)' : 'rgba(0,0,0,0.1)',
-                            color: clip.hook_style === 'top_clean' ? '#a5b4fc' : '#475569',
-                            padding: '2px 4px',
-                            borderRadius: 4,
-                          }}
-                        >
-                          {clip.hook_style === 'top_clean' ? 'Top Clean' : 'White Card'}
-                        </span>
-                      </div>
-                    )}
-
-                    <h4
-                      style={{
-                        fontSize: 14,
-                        fontWeight: 600,
-                        color: '#f8fafc',
-                        margin: '0 0 4px',
-                        lineHeight: 1.3,
-                      }}
-                    >
-                      {clip.title}
-                    </h4>
-                    <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 8px' }}>
-                      Range: {formatSeconds(clip.start_time)} - {formatSeconds(clip.end_time)}
-                    </p>
-
-                    {/* Caption Style Chip */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          textTransform: 'uppercase',
-                          background: 'rgba(99, 102, 241, 0.15)',
-                          color: '#a5b4fc',
-                          padding: '2px 6px',
-                          borderRadius: 4,
-                          border: '1px solid rgba(99, 102, 241, 0.3)',
-                        }}
-                      >
-                        Style: {formatCaptionStyleName(clip.caption_style)}
-                      </span>
-                    </div>
-
-                    {/* 10-Second Auto-Publish Countdown & Pause Buffer */}
-                    <ClipCountdownBadge
-                      clip={clip}
-                      onPauseEdit={() => handleOpenEditClip(clip)}
-                      onResume={() => handleQuickResume(clip.id)}
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewClip(clip)}
-                      style={{
-                        flex: 1,
-                        background: 'rgba(255, 255, 255, 0.05)',
-                        border: '1px solid rgba(255, 255, 255, 0.12)',
-                        borderRadius: 8,
-                        padding: '6px',
-                        color: '#fff',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      ▶ Preview
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditClip(clip)}
-                      style={{
-                        flex: 1.4,
-                        background: 'rgba(99, 102, 241, 0.2)',
-                        border: '1px solid rgba(99, 102, 241, 0.4)',
-                        borderRadius: 8,
-                        padding: '6px',
-                        color: '#c7d2fe',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      ✏️ Edit &amp; Captions
-                    </button>
-                    <Link
-                      href={`/publish?clip=${clip.id}`}
-                      style={{
-                        background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                        border: 'none',
-                        borderRadius: 8,
-                        padding: '6px 10px',
-                        color: '#fff',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        textDecoration: 'none',
-                        textAlign: 'center',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                      title="Full Publishing Studio"
-                    >
-                      🚀
-                    </Link>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Monitoring History Table */}
-      {allJobs.length > 0 && (
-        <div
-          style={{
-            background: 'rgba(18, 22, 38, 0.85)',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
-            borderRadius: 16,
-            padding: 24,
-            backdropFilter: 'blur(16px)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-            <h3 style={{ fontSize: 16, fontWeight: 600, color: '#f8fafc', margin: 0 }}>
-              Live Monitoring History & Sessions
-            </h3>
-            <span style={{ fontSize: 12, color: '#64748b' }}>
-              {allJobs.length} session{allJobs.length !== 1 ? 's' : ''}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {allJobs.map((j) => (
-              <div
-                key={j.id}
-                onClick={() => setActiveJobId(j.id)}
-                style={{
-                  background: activeJobId === j.id ? 'rgba(99, 102, 241, 0.12)' : 'rgba(255, 255, 255, 0.02)',
-                  border: activeJobId === j.id ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.06)',
-                  borderRadius: 10,
-                  padding: '12px 16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  cursor: 'pointer',
-                  transition: 'background 0.2s',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  {j.thumbnail_url && (
-                    <img
-                      src={j.thumbnail_url}
-                      alt={j.video_title}
-                      style={{ width: 44, height: 28, borderRadius: 4, objectFit: 'cover' }}
-                    />
-                  )}
-                  <div>
-                    <h4 style={{ fontSize: 13, fontWeight: 600, color: '#f8fafc', margin: '0 0 2px' }}>
-                      {j.video_title}
-                    </h4>
-                    <span style={{ fontSize: 11, color: '#94a3b8' }}>
-                      {j.channel_name || 'YouTube Stream'} • Processed: {formatSeconds(j.processed_until)}
-                    </span>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 6px',
-                      borderRadius: 4,
-                      background: j.reframe_mode === 'gaming' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(99, 102, 241, 0.12)',
-                      color: j.reframe_mode === 'gaming' ? '#34d399' : '#a5b4fc',
-                      border: j.reframe_mode === 'gaming' ? '1px solid rgba(16, 185, 129, 0.25)' : '1px solid rgba(99, 102, 241, 0.25)',
-                    }}
-                  >
-                    {j.reframe_mode === 'gaming' ? '🎮 Gaming' : '📱 Vertical'}
-                  </span>
-                  <span style={{ fontSize: 12, color: '#a5b4fc', fontWeight: 600 }}>
-                    {j.clips_generated} clips
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 4,
-                      textTransform: 'uppercase',
-                      background: ['monitoring', 'processing', 'waiting'].includes(j.status)
-                        ? 'rgba(239, 68, 68, 0.2)'
-                        : j.status === 'completed'
-                        ? 'rgba(16, 185, 129, 0.2)'
-                        : 'rgba(148, 163, 184, 0.2)',
-                      color: ['monitoring', 'processing', 'waiting'].includes(j.status)
-                        ? '#f87171'
-                        : j.status === 'completed'
-                        ? '#34d399'
-                        : '#94a3b8',
-                    }}
-                  >
-                    {j.status}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Stop Monitoring Confirmation Modal */}
+{/* Stop Monitoring Confirmation Modal */}
       {showStopModal && (
         <div
           style={{
@@ -2807,6 +3051,188 @@ export default function LiveStreamingPage() {
                   ? '🚀 Replace & Publish Now'
                   : '🚀 Publish Now'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════
+          DYNAMIC ON-THE-FLY REFRAMING MODAL (Change Selected Area)
+      ═══════════════════════════════════════════════════════════ */}
+      {isAdjustLayoutModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.85)',
+            backdropFilter: 'blur(10px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100,
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              background: '#0d1117',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
+              borderRadius: 20,
+              maxWidth: 1200,
+              width: '100%',
+              maxHeight: '94vh',
+              overflowY: 'auto',
+              boxShadow: '0 25px 60px rgba(0, 0, 0, 0.8)',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            {/* Modal Header */}
+            <div
+              style={{
+                padding: '20px 24px',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                background: 'rgba(18, 22, 38, 0.6)',
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                  <span
+                    style={{
+                      background: 'linear-gradient(135deg, #10b981, #06b6d4)',
+                      color: '#fff',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                    }}
+                  >
+                    ON-THE-FLY RE-FRAMING
+                  </span>
+                  <h2 style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc', margin: 0 }}>
+                    Change Selected Area — {profileNumStr}: {jobDetails?.channel_name || 'Streamer'}
+                  </h2>
+                </div>
+                <p style={{ fontSize: 12, color: '#94a3b8', margin: 0 }}>
+                  Reposition and resize Gameplay (Box 1) & Facecam (Box 2) on the stream video below. Saved changes will immediately apply to all future 20-minute clip cycles!
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsAdjustLayoutModalOpen(false)}
+                style={{
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  border: 'none',
+                  borderRadius: '50%',
+                  width: 32,
+                  height: 32,
+                  color: '#94a3b8',
+                  fontSize: 16,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Body: Interactive LiveGamingRegionSelector */}
+            <div style={{ padding: '20px 24px' }}>
+              <LiveGamingRegionSelector
+                youtubeUrl={jobDetails?.youtube_url || ''}
+                youtubeVideoId={jobDetails?.youtube_id || extractYouTubeVideoId(jobDetails?.youtube_url || '')}
+                thumbnailUrl={jobDetails?.thumbnail_url}
+                gameplayRoi={adjustGameplayRoi}
+                facecamRoi={adjustFacecamRoi}
+                facecamPlacement={adjustFacecamPlacement}
+                facecamOutputRect={adjustFacecamOutputRect}
+                onChangeGameplayRoi={setAdjustGameplayRoi}
+                onChangeFacecamRoi={setAdjustFacecamRoi}
+                onChangePlacement={(preset, rect) => {
+                  setAdjustFacecamPlacement(preset);
+                  setAdjustFacecamOutputRect(rect);
+                }}
+                onResetBoxes={handleResetAdjustBoxes}
+                isStarting={isSavingLayout}
+                canStart={true}
+                startLabel={isSavingLayout ? 'Saving Layout...' : '💾 Save & Apply New Framing'}
+                onStartMonitoring={handleSaveAdjustedLayout}
+              />
+            </div>
+
+            {/* Modal Footer */}
+            <div
+              style={{
+                padding: '16px 24px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                background: 'rgba(18, 22, 38, 0.6)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 12,
+              }}
+            >
+              <div>
+                {roiSaveSuccess && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#34d399', fontSize: 13, fontWeight: 600 }}>
+                    <span>✅</span>
+                    <span>Layout updated successfully! Future 20-minute cycle clips will use this framing.</span>
+                  </div>
+                )}
+                {roiSaveError && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#f87171', fontSize: 13, fontWeight: 600 }}>
+                    <span>❌</span>
+                    <span>{roiSaveError}</span>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => setIsAdjustLayoutModalOpen(false)}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: 'none',
+                    borderRadius: 8,
+                    padding: '10px 18px',
+                    color: '#cbd5e1',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAdjustedLayout}
+                  disabled={isSavingLayout}
+                  style={{
+                    background: 'linear-gradient(135deg, #10b981, #059669)',
+                    border: 'none',
+                    borderRadius: 8,
+                    padding: '10px 22px',
+                    color: '#fff',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: isSavingLayout ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
+                  }}
+                >
+                  {isSavingLayout ? 'Saving...' : '💾 Save & Apply New Framing'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

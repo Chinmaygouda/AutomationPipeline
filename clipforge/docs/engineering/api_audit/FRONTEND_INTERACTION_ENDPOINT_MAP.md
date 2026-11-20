@@ -356,3 +356,14 @@
 - **Interactive Control:** Seamless direct manipulation with zero mode-switching friction: Box 1 (Gameplay) and Box 2 (Facecam) have unconditional `pointer-events: auto`, active drag shield overlay mounted during move/resize, backdrop click play/pause toggling with debounce protection, muted autoPlay HTML5 video element rendering real-time live frames into the 9:16 Composite Canvas at 60 FPS via `requestVideoFrameCallback`, and legacy mode toggle buttons retained in a hidden container for test backward compatibility.
 - **Backend Endpoints:** `GET /api/videos/preview-stream?url=...`, `POST /api/livestream/start`.
 
+#### `FE-LIVE-002` — Stream Profiles Sidebar Dock & One-Click Dashboard Toggling
+- **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`)
+- **Interactive Control:** Persistent left sidebar dock displaying all running and saved stream profiles (`Profile 1`, `Profile 2`, etc.) with channel avatar, channel name, video title tooltip, live pulse status indicator (green monitoring, purple processing, gray stopped, emerald completed), generated clip count, and processed duration. Clicking a profile opens its dedicated monitoring hub, progress bar %, and clips library; clicking "← Back to Main Studio" or clicking the active profile card again closes the profile view and returns to the URL submission & initial framing setup view. The "➕ New Stream" button immediately clears inputs and returns focus to start monitoring a new stream.
+- **Backend Endpoints:** `GET /api/livestream/active`, `GET /api/livestream/{job_id}`, `POST /api/livestream/{job_id}/stop`, `POST /api/livestream/{job_id}/resume`.
+
+#### `FE-LIVE-003` — On-The-Fly Dynamic Region Re-Framing Modal
+- **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`, `components/livestream/LiveGamingRegionSelector.tsx`)
+- **Interactive Control:** "🎮 Change Selected Area / Framing" button in profile dashboard header and "✏️ Change Area" on the Framing Mode card opens an interactive modal. Users can play the livestream video, drag and resize Box 1 (Gameplay) and Box 2 (Facecam), select facecam presets (top-right, top-left, bottom-right, bottom-left, custom), preview the live 9:16 Shorts composited canvas, and click "💾 Save & Apply New Framing". Updates apply immediately to future 20m cycle clips without restarting the stream monitoring session.
+- **Backend Endpoints:** `PATCH /api/livestream/{job_id}/layout`.
+
+

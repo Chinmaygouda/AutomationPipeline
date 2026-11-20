@@ -1939,22 +1939,38 @@ Every agent must respect these immutable invariants:
 
 ---
 
-## 19. Livestream Rolling Interval Window, 1-Hour Timeout & Real-Time Download Progress Architecture (2026-11-20)
+## 20. Multi-Stream Profile Sidebar Dock, View Toggling & On-The-Fly Dynamic Re-Framing (2026-11-20)
 - **Objective:**
-  1. Increase download timeout to 1 hour (3600 seconds) so high-definition livestream segments never time out prematurely.
-  2. Implement continuous rolling interval window architecture: on initial monitoring of an ongoing live stream, capture from `[T_live - interval, T_live]` (e.g. preceding 20 minutes) and split into requested clips (e.g. 10 clips). On recurring checks, capture the newly broadcast 20-minute interval and continue.
-  3. Implement real-time download progress tracking (showing percentage, downloaded MBs, estimated total MBs, and download speed) with an animated gradient progress bar in the UI.
-- **Root Cause & Technical Resolution:**
-  - **Deadlock in Subprocess Pipes:** `subprocess.Popen` with both `stdout=PIPE` and `stderr=PIPE` filled Linux's 64KB pipe buffer with FFmpeg connection logs, causing FFmpeg to sleep in `pipe_write` while Python was waiting on `readline()`. Resolved by setting `stderr=subprocess.DEVNULL`, allowing unblocked progress streaming over stdout.
-  - **HLS Live Rolling Window Seeking:** Passing absolute broadcast timestamp (e.g. 15 hours / 56,000s) to an HLS live manifest that only contains a 15-minute rolling buffer caused FFmpeg to fail seeking. Resolved by inspecting the available manifest duration via `#EXTINF` and seeking relative to the manifest buffer.
-  - **yt-dlp Extractor Arguments:** Removed `player_client=android,web` which forced a 30-second low-latency chunk buffer, restoring access to the full 15-minute (900s) HLS master manifest.
-  - **Frontend Real-Time Progress Bar:** Added regex parser `match(/(\d+)%\s*\(([^)]+)\)\s*\[([^\]]+)\]/)` in `clipforge/frontend/app/live-streaming/page.tsx` rendering an animated gradient progress bar with MBs and speed metrics.
+  1. **Multi-Stream Profile Sidebar Dock:** Allow creators monitoring multiple livestream links to have each stream saved in a persistent side profile rail (`Profile 1`, `Profile 2`, etc.) showing channel avatar/logo, profile number, channel name, live pulse status dot, clip count, and processed duration.
+  2. **One-Click Profile Switching & View Toggling:** Clicking any profile card opens that stream's monitoring hub (status, animated progress bar %, speed, clips count, clips library). Clicking "← Back to Main Studio" or clicking the active profile card again closes the profile view and smoothly returns to the main studio URL submission and initial framing interface.
+  3. **Dynamic On-The-Fly Region Re-Framing ("Change Selected Area / Framing"):** In any active profile view, provide an interactive modal where creators can play the livestream video, adjust Box 1 (Gameplay) and Box 2 (Facecam) with real-time 9:16 Shorts preview, and click "Save & Apply New Framing".
+  4. **Backend Dynamic Layout Loading & HLS Muxing:** Ensure the background Celery task re-queries the database before rendering each clip so saved layouts take effect immediately for pending clips and future 20m cycles; simultaneously mux 1080p60 video and stereo audio with `-map 0:v:0 -map 1:a:0 -c copy`.
+- **Architectural & Code Implementations:**
+  1. **Backend API (`clipforge/backend/api/routes/livestream.py`):**
+     - Implemented `PATCH /api/livestream/{job_id}/layout` accepting `UpdateLiveStreamLayoutRequest` (`gaming_layout`, `reframe_mode`, `gameplay_roi`, `facecam_roi`, `facecam_placement`, `facecam_output_rect`).
+     - Validated via `validate_gaming_layout` and updated database `job.gaming_layout_json` and `job.reframe_mode`.
+  2. **Backend Celery Worker (`clipforge/backend/tasks/livestream_tasks.py`):**
+     - In `process_livestream_segment_task`, re-queries `LiveStreamJob` from database immediately before rendering each clip in the batch loop, dynamically loading updated `gaming_layout_data` on-the-fly.
+     - Updated HLS download to capture both `video_m3u8` (`lines[0]`, 1080p60) and `audio_m3u8` (`lines[1]`, stereo 128 kbps), muxing them via FFmpeg `-map 0:v:0 -map 1:a:0 -c copy` into a ~560 MB pristine segment without re-encoding.
+  3. **Frontend API Client (`clipforge/frontend/lib/api.ts`):**
+     - Added `updateLiveStreamLayout(jobId, layout, reframeMode)` client method and `UpdateLiveStreamLayoutResponse` interface.
+  4. **Frontend Architecture (`clipforge/frontend/app/live-streaming/page.tsx`):**
+     - Added Stream Profiles Sidebar Dock (`aside`) listing all saved profiles with channel avatar, live pulse status dot, clip count, and processed time.
+     - Added view toggling state `activeProfileViewOpen`: when open, renders the Profile Dashboard with `← Back to Main Studio` button, `PROFILE X` tag, and `🎮 Change Selected Area / Framing` button; when closed, renders the Main Studio setup interface.
+     - Added On-The-Fly Re-Framing Modal (`isAdjustLayoutModalOpen`) embedding `LiveGamingRegionSelector` with live video playing, interactive Box 1 & Box 2, 9:16 Shorts preview, and `💾 Save & Apply New Framing` button.
 - **Verification Evidence:**
-  1. Backend Unit Suite (`pytest backend/tests/test_livestream_tasks.py backend/tests/test_publishing_destination_repair.py`): **13/13 PASSED (100%)**.
-  2. TypeScript Compiler (`npx tsc --noEmit` in frontend): **0 errors**.
-  3. Live Stream HLS Download Verification: Verified download progress updates every 2s in postgres (`current_step: Downloading footage segment... • {pct}% ({mb} MB / ~{est} MB) [{speed}]`).
-  4. Governance Invariant: `GamingSelectionModal.tsx` maintained **0 git diff**.
+  1. Backend Unit Suite: `pytest backend/tests/test_livestream_tasks.py backend/tests/test_publishing_destination_repair.py`: **13/13 PASSED (100%)**.
+  2. TypeScript Compiler: `npx tsc --noEmit` in `clipforge/frontend`: **0 errors**.
+  3. Playwright E2E UI Suite (`verify_livestream_ui.py`):
+     - Navigated to `/live-streaming`, verified Stream Profiles Sidebar Dock rendered with Profile 1, Profile 2, etc.
+     - Clicked Profile 1: Profile Dashboard opened with `← Back to Main Studio` and `🎮 Change Selected Area / Framing`.
+     - Clicked `Change Selected Area / Framing`: Interactive framing modal opened with live stream video playing and Box 1/Box 2 interactive manipulation.
+     - Clicked `Save & Apply New Framing`: Successfully updated layout via `PATCH /api/livestream/{job_id}/layout`.
+     - Clicked `← Back to Main Studio`: Profile dashboard closed and returned to URL submission and setup studio.
+     - Clicked Profile 2 (IShowSpeed): Loaded IShowSpeed's active monitoring dashboard with 2 clips and live checkpoint.
+  4. Repository Governance: `GamingSelectionModal.tsx` maintained strictly **0 git diff**.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
 

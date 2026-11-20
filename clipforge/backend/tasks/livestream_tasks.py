@@ -172,10 +172,10 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
     overlap = 10.0 if (not is_initial and processed_until > 10.0) else 0.0
 
     effective_dur = max(total_duration, current_stream_duration)
-    # Check if this is initial capture OR if processed_until is severely lagged behind the live broadcast window
-    is_lagged = (not stream_ended) and (effective_dur > interval_sec) and ((effective_dur - processed_until) > (interval_sec * 2.0))
+    # Contiguous Segment Queue: Only jump forward if processed_until has physically fallen out of YouTube's 4-hour DVR buffer (>14400s)
+    is_dvr_evicted = (not stream_ended) and (effective_dur > 14400.0) and ((effective_dur - processed_until) > 14400.0)
 
-    if (is_initial and processed_until == 0.0) or is_lagged:
+    if (is_initial and processed_until == 0.0) or is_dvr_evicted:
         if effective_dur > interval_sec:
             start_sec = max(0.0, effective_dur - interval_sec)
             end_sec = effective_dur
@@ -184,6 +184,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             end_sec = max(60.0, effective_dur)
         chunk_seconds = end_sec - start_sec
     else:
+        # Unbroken contiguous segment queue: next segment starts directly where previous segment ended
         start_sec = max(0.0, processed_until - overlap)
         chunk_seconds = interval_sec
         end_sec = start_sec + chunk_seconds
@@ -686,6 +687,10 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     logger.info(f"[LiveStreamTask] Stop requested during clip rendering. Halting.")
                     break
                 if chk_job:
+                    # Dynamically refresh layout and reframe mode in case user updated framing mid-cycle
+                    if chk_job.reframe_mode:
+                        reframe_mode = chk_job.reframe_mode
+                    gaming_layout_json = chk_job.gaming_layout
                     chk_job.current_step = f"Rendering 9:16 vertical short {idx + 1} of {len(selected_clip_windows)}..."
                     session.commit()
 
