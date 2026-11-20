@@ -65,13 +65,17 @@ async function main() {
   // Override durationInFrames based on dynamic transcript length
   composition.durationInFrames = durationInFrames;
 
-  console.log(`[Remotion Worker] Rendering transparent overlay to ${outputFile}...`);
+  const isWebm = outputFile.endsWith('.webm');
+  const isMov = outputFile.endsWith('.mov');
+  const codec = isWebm ? 'vp9' : isMov ? 'prores' : 'h264';
+  const imageFormat = (isWebm || isMov) ? 'png' : 'jpeg';
+
+  console.log(`[Remotion Worker] Rendering video with codec=${codec} to ${outputFile}...`);
   await renderMedia({
     composition,
     serveUrl: bundleLocation,
-    codec: 'webm',
-    imageFormat: 'png',
-    pixelFormat: 'yuva420p',
+    codec,
+    imageFormat,
     outputLocation: path.resolve(outputFile),
     inputProps,
     onProgress: ({ progress }) => {

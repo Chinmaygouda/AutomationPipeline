@@ -107,4 +107,7 @@ cache/
 *.dump
 *.bak
 *.bak_*
+.remotion/
+**/test_remotion_*
+
 

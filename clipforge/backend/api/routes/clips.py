@@ -40,6 +40,9 @@ class UpdateClipRequest(BaseModel):
     tags: str | None = None
     transcript_segment: str | None = None
     caption_style: str | None = None
+    hook_headline: str | None = None
+    hook_style: str | None = None
+    re_render_hook: bool | None = False
 
 
 # ── Storage Cleanup Pydantic Schemas ─────────────────────────────────────────
@@ -1061,8 +1064,31 @@ async def update_clip(clip_id: str, body: UpdateClipRequest, db: AsyncSession = 
         clip.transcript_segment = body.transcript_segment
     if body.caption_style is not None:
         clip.caption_style = body.caption_style
+    if body.hook_headline is not None:
+        clip.hook_headline = body.hook_headline
+    if body.hook_style is not None:
+        clip.hook_style = body.hook_style
+
+    if (body.re_render_hook or body.hook_headline is not None) and clip.output_path:
+        try:
+            from backend.api.routes.captions import render_clip_hook_and_captions_sync
+            burn_res = render_clip_hook_and_captions_sync(
+                clip_id=clip.id,
+                output_path=clip.output_path,
+                duration=float(clip.duration or 60.0),
+                hook_headline=clip.hook_headline,
+                hook_style=clip.hook_style or "white_banner",
+                caption_style=clip.caption_style or "hormozi",
+                blocks=[],
+            )
+            if burn_res.get("thumbnail_path"):
+                clip.thumbnail_path = burn_res["thumbnail_path"]
+        except Exception as e:
+            logger.warning(f"[ClipsRoute] Hook re-render note: {e}")
+
     await db.commit()
-    return {"message": "Clip updated"}
+    return {"message": "Clip updated", "hook_headline": clip.hook_headline, "hook_style": clip.hook_style}
+
 
 
 @router.delete("/{clip_id}")

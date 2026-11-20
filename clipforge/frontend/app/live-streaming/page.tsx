@@ -244,6 +244,8 @@ export default function LiveStreamingPage() {
   const [editDescription, setEditDescription] = useState('');
   const [editTags, setEditTags] = useState('');
   const [editCaptionStyle, setEditCaptionStyle] = useState('hormozi');
+  const [editHookHeadline, setEditHookHeadline] = useState('');
+  const [editHookStyle, setEditHookStyle] = useState('white_banner');
   const [editTranscript, setEditTranscript] = useState('');
   const [burnCaptions, setBurnCaptions] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -268,6 +270,8 @@ export default function LiveStreamingPage() {
     setEditDescription(clip.description || '');
     setEditTags(clip.tags ? (clip.tags.startsWith('[') ? JSON.parse(clip.tags).join(', ') : clip.tags) : '');
     setEditCaptionStyle(clip.caption_style || 'hormozi');
+    setEditHookHeadline(clip.hook_headline || '');
+    setEditHookStyle(clip.hook_style || 'white_banner');
     setEditTranscript(clip.transcript_segment || '');
     setBurnCaptions(false);
     setEditMessage(null);
@@ -288,6 +292,9 @@ export default function LiveStreamingPage() {
         tags: JSON.stringify(formattedTags),
         caption_style: editCaptionStyle,
         transcript_segment: editTranscript.trim(),
+        hook_headline: editHookHeadline.trim(),
+        hook_style: editHookStyle,
+        re_render_hook: true,
       });
 
       if (burnCaptions && editTranscript.trim()) {
@@ -296,6 +303,8 @@ export default function LiveStreamingPage() {
           blocks,
           preset_style: editCaptionStyle,
           full_text: editTranscript.trim(),
+          hook_headline: editHookHeadline.trim(),
+          hook_style: editHookStyle,
         });
       }
 
@@ -317,6 +326,7 @@ export default function LiveStreamingPage() {
         const updated = await getLiveStreamJobDetails(activeJobId);
         setJobDetails(updated);
       }
+
 
       setTimeout(() => {
         setEditingClip(null);
@@ -1990,6 +2000,48 @@ export default function LiveStreamingPage() {
 
                 <div style={{ padding: 14, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                   <div>
+                    {/* Persistent Viral Hook Heading Overlay Badge */}
+                    {clip.hook_headline && (
+                      <div
+                        style={{
+                          background: clip.hook_style === 'top_clean'
+                            ? 'rgba(255, 255, 255, 0.08)'
+                            : 'linear-gradient(135deg, rgba(255,255,255,0.95), rgba(241,245,249,0.9))',
+                          color: clip.hook_style === 'top_clean' ? '#f8fafc' : '#0f172a',
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          fontWeight: 800,
+                          marginBottom: 8,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => handleOpenEditClip(clip)}
+                        title="Click to edit persistent on-screen hook heading"
+                      >
+                        <span style={{ fontSize: 13 }}>🔥</span>
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {clip.hook_headline}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 9,
+                            fontWeight: 700,
+                            textTransform: 'uppercase',
+                            background: clip.hook_style === 'top_clean' ? 'rgba(99,102,241,0.3)' : 'rgba(0,0,0,0.1)',
+                            color: clip.hook_style === 'top_clean' ? '#a5b4fc' : '#475569',
+                            padding: '2px 4px',
+                            borderRadius: 4,
+                          }}
+                        >
+                          {clip.hook_style === 'top_clean' ? 'Top Clean' : 'White Card'}
+                        </span>
+                      </div>
+                    )}
+
                     <h4
                       style={{
                         fontSize: 14,
@@ -2403,6 +2455,100 @@ export default function LiveStreamingPage() {
                 {editMessage}
               </div>
             )}
+
+            {/* Persistent Viral Hook Heading Overlay (Reels/Shorts Format) */}
+            <div
+              style={{
+                marginBottom: 18,
+                background: 'rgba(99, 102, 241, 0.08)',
+                border: '1px solid rgba(99, 102, 241, 0.3)',
+                borderRadius: 12,
+                padding: 14,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>🔥 Persistent On-Screen Hook Heading</span>
+                </label>
+                <span style={{ fontSize: 11, color: '#a5b4fc', fontWeight: 600 }}>
+                  {editHookHeadline.length}/80 chars
+                </span>
+              </div>
+              <p style={{ fontSize: 11, color: '#94a3b8', margin: '0 0 10px' }}>
+                Displayed permanently throughout the clip (matching viral Kai Cenat &amp; Speed GTA 6 Reels formats).
+              </p>
+              <input
+                type="text"
+                value={editHookHeadline}
+                onChange={(e) => setEditHookHeadline(e.target.value)}
+                maxLength={80}
+                style={{
+                  width: '100%',
+                  background: 'rgba(255, 255, 255, 0.06)',
+                  border: '1px solid rgba(99, 102, 241, 0.4)',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  color: '#fff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  outline: 'none',
+                  marginBottom: 10,
+                }}
+                placeholder="e.g. Chicken fight in GTA 6 😭 or Speed can't believe GTA Added Family Shop 🤯🔥"
+              />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setEditHookStyle('white_banner')}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: 6,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: editHookStyle === 'white_banner' ? '#fff' : 'rgba(255,255,255,0.05)',
+                    color: editHookStyle === 'white_banner' ? '#0f172a' : '#cbd5e1',
+                    border: `1px solid ${editHookStyle === 'white_banner' ? '#fff' : 'rgba(255,255,255,0.1)'}`,
+                  }}
+                >
+                  🏷️ White Card Banner
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditHookStyle('top_clean')}
+                  style={{
+                    flex: 1,
+                    padding: '7px 10px',
+                    borderRadius: 6,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: editHookStyle === 'top_clean' ? 'rgba(99, 102, 241, 0.3)' : 'rgba(255,255,255,0.05)',
+                    color: editHookStyle === 'top_clean' ? '#a5b4fc' : '#cbd5e1',
+                    border: `1px solid ${editHookStyle === 'top_clean' ? '#6366f1' : 'rgba(255,255,255,0.1)'}`,
+                  }}
+                >
+                  ✨ Top Clean Text
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditHookStyle('none')}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 6,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: editHookStyle === 'none' ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255,255,255,0.05)',
+                    color: editHookStyle === 'none' ? '#fca5a5' : '#64748b',
+                    border: `1px solid ${editHookStyle === 'none' ? '#ef4444' : 'rgba(255,255,255,0.1)'}`,
+                  }}
+                >
+                  Off
+                </button>
+              </div>
+            </div>
 
             {/* Title Input with SEO Counter */}
             <div style={{ marginBottom: 16 }}>

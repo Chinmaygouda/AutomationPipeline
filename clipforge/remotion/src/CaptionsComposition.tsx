@@ -1,5 +1,5 @@
 import React from 'react';
-import { useCurrentFrame, useVideoConfig, Video } from 'remotion';
+import { useCurrentFrame, useVideoConfig, Video, staticFile } from 'remotion';
 import { CaptionsCompositionProps } from './types';
 import { SubmagicPill } from './SubmagicPill';
 import { KaraokeHighlighter } from './KaraokeHighlighter';
@@ -14,6 +14,12 @@ export const CaptionsComposition: React.FC<CaptionsCompositionProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const currentTime = frame / fps;
+
+  const resolvedVideoSrc = videoSrc
+    ? videoSrc.startsWith('http')
+      ? videoSrc
+      : staticFile(videoSrc)
+    : null;
 
   // Find active block
   const activeBlock = blocks.find(
@@ -46,9 +52,9 @@ export const CaptionsComposition: React.FC<CaptionsCompositionProps> = ({
       }}
     >
       {/* Background Video if provided */}
-      {videoSrc && (
+      {resolvedVideoSrc && (
         <Video
-          src={videoSrc}
+          src={resolvedVideoSrc}
           style={{
             position: 'absolute',
             inset: 0,

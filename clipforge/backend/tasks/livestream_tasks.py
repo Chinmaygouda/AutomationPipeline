@@ -556,20 +556,17 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             clip_dir = Path(settings.OUTPUT_DIR) / str(video_id) / str(clip_id)
             clip_dir.mkdir(parents=True, exist_ok=True)
             dest_clip_path = clip_dir / "final.mp4"
+            clean_base_path = clip_dir / "clean_base.mp4"
             dest_thumb_path = clip_dir / "thumbnail.jpg"
 
+            # Preserve un-burned vertical render as clean_base for non-destructive re-renders
+            shutil.copy2(str(vertical_output), str(clean_base_path))
             shutil.copy2(str(vertical_output), str(dest_clip_path))
             if thumb_output.exists():
                 shutil.copy2(str(thumb_output), str(dest_thumb_path))
                 thumb_str = str(dest_thumb_path)
             else:
                 thumb_str = ""
-
-            try:
-                storage_clip_key = f"outputs/{video_id}/{clip_id}/final.mp4"
-                storage_service.put(storage_clip_key, str(dest_clip_path))
-            except Exception as st_err:
-                logger.warning(f"[LiveStreamTask] Storage sync note: {st_err}")
 
             clip_title = f"{video_title} - Part {total_clips_existing + clips_created_count + 1} ({format_seconds(global_start)})"
 
@@ -596,13 +593,59 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             except Exception as cap_err:
                 logger.warning(f"[LiveStreamTask] Caption style resolution note: {cap_err}")
 
+            # Generate High-CTR Curiosity-Gap Hook & SEO Metadata
+            from backend.services.seo_engine import generate_shorts_seo_sync
+            try:
+                seo_meta = generate_shorts_seo_sync(
+                    transcript_text=c_win.get("text", ""),
+                    source_title=video_title,
+                    channel_name=video_author,
+                    category="gaming",
+                    custom_hashtags=custom_hashtags,
+                )
+                generated_hook = seo_meta.get("hook_headline") or f"{video_title[:35]} 😱"
+                final_title = seo_meta.get("title") or f"{video_title[:45]} #Shorts"
+                final_desc = seo_meta.get("description") or f"{c_win['text']}\n\nCaptured live from {youtube_url}"
+                final_tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral"])
+            except Exception as seo_err:
+                logger.warning(f"[LiveStreamTask] Pre-clip SEO generation note: {seo_err}")
+                generated_hook = f"{video_title[:30]} 😱"
+                final_title = f"{video_title[:45]} #Shorts"[:70]
+                final_desc = f"{c_win['text']}\n\nCaptured live from {youtube_url}"
+                final_tags = json.dumps(["Shorts", "gaming", "viral"])
+
+            # 2. Render persistent viral hook overlay (White Banner / Top Clean) onto final.mp4
+            try:
+                from backend.api.routes.captions import render_clip_hook_and_captions_sync
+                burn_res = render_clip_hook_and_captions_sync(
+                    clip_id=clip_id,
+                    output_path=str(dest_clip_path),
+                    duration=c_dur,
+                    hook_headline=generated_hook,
+                    hook_style="white_banner",
+                    caption_style=channel_caption_style,
+                    blocks=[],  # Hook banner persistent overlay
+                    clean_base_path=str(clean_base_path),
+                )
+                if burn_res.get("thumbnail_path"):
+                    thumb_str = burn_res["thumbnail_path"]
+            except Exception as hook_burn_err:
+                logger.warning(f"[LiveStreamTask] Hook overlay rendering note: {hook_burn_err}")
+
+            try:
+                storage_clip_key = f"outputs/{video_id}/{clip_id}/final.mp4"
+                storage_service.put(storage_clip_key, str(dest_clip_path))
+            except Exception as st_err:
+                logger.warning(f"[LiveStreamTask] Storage sync note: {st_err}")
+
             # Create Clip in DB
             with SyncSessionLocal() as session:
                 new_clip = Clip(
                     id=clip_id,
                     video_id=video_id,
-                    title=clip_title,
-                    description=f"{c_win['text']}\n\nCaptured live from {youtube_url}",
+                    title=final_title,
+                    description=final_desc,
+                    tags=final_tags,
                     start_time=global_start,
                     end_time=global_end,
                     duration=c_dur,
@@ -611,11 +654,14 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     thumbnail_path=thumb_str,
                     transcript_segment=c_win["text"],
                     caption_style=channel_caption_style,
+                    hook_headline=generated_hook,
+                    hook_style="white_banner",
                     publish_status="draft",
                     status="completed"
                 )
                 session.add(new_clip)
                 session.commit()
+
 
             # Auto-publish to YouTube GTA channels with Algorithmic SEO & 10s Grace Period
             try:

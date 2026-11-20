@@ -61,6 +61,8 @@ export interface GamingCompositeCanvasProps {
   showReset?: boolean;
   /** Whether controls are disabled */
   disabled?: boolean;
+  /** Callback fired when primary gameplay crop is panned or adjusted in 9:16 preview */
+  onGameplayRoiChange?: (roi: NormalizedRect) => void;
 }
 
 export default function GamingCompositeCanvas({
@@ -85,9 +87,14 @@ export default function GamingCompositeCanvas({
   showPresets = true,
   showReset = true,
   disabled = false,
+  onGameplayRoiChange,
 }: GamingCompositeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Snapshot buffer to retain the last valid video frame during pauses/scrubbing
+  const lastVideoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasCapturedVideoFrameRef = useRef<boolean>(false);
 
   // Optional frame preview image for YouTube videos
   const ytImageRef = useRef<HTMLImageElement | null>(null);
@@ -149,8 +156,30 @@ export default function GamingCompositeCanvas({
       activeVideo.videoWidth > 0 &&
       activeVideo.videoHeight > 0;
 
+    // Cache valid video frame to persistent offscreen canvas
+    if (isVideoReady && activeVideo) {
+      if (!lastVideoFrameCanvasRef.current) {
+        lastVideoFrameCanvasRef.current = document.createElement('canvas');
+      }
+      const offscreen = lastVideoFrameCanvasRef.current;
+      const vw = activeVideo.videoWidth || 1920;
+      const vh = activeVideo.videoHeight || 1080;
+      if (offscreen.width !== vw || offscreen.height !== vh) {
+        offscreen.width = vw;
+        offscreen.height = vh;
+      }
+      const offCtx = offscreen.getContext('2d');
+      if (offCtx) {
+        offCtx.drawImage(activeVideo, 0, 0, vw, vh);
+        hasCapturedVideoFrameRef.current = true;
+      }
+    }
+
+    // Never fall back to static poster if a real video frame has ever been received
     const sourceDrawable: CanvasImageSource | null = isVideoReady
       ? activeVideo
+      : hasCapturedVideoFrameRef.current && lastVideoFrameCanvasRef.current
+      ? lastVideoFrameCanvasRef.current
       : ytImageRef.current && ytImageLoaded
       ? ytImageRef.current
       : null;
@@ -266,11 +295,7 @@ export default function GamingCompositeCanvas({
       const vid = getActiveVideo();
       const isVideoPlaying = (vid && !vid.paused && !vid.ended);
       if (isVideoPlaying || isPlaying) {
-        if (vid && 'requestVideoFrameCallback' in vid && typeof (vid as any).requestVideoFrameCallback === 'function') {
-          rvfcId = (vid as any).requestVideoFrameCallback(() => loop());
-        } else {
-          animId = requestAnimationFrame(loop);
-        }
+        animId = requestAnimationFrame(loop);
       }
     };
 
@@ -321,14 +346,11 @@ export default function GamingCompositeCanvas({
     };
   }, [videoRef, videoElement, isPlaying, renderFrame]);
 
-  // ── Interactive Facecam Drag Handlers ──
+  // ── Interactive Facecam Drag Handlers (Window-level listeners for smooth PiP repositioning & resizing) ──
   const handlePointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
     if (disabled) return;
     e.preventDefault();
     e.stopPropagation();
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch (_) {}
 
     setDragState({
       type,
@@ -339,32 +361,112 @@ export default function GamingCompositeCanvas({
     });
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!dragState || !containerRef.current || disabled) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+  // ── Dynamic Primary Area (Gameplay) Pan Handlers directly inside 9:16 Preview Canvas ──
+  const [gameplayDragState, setGameplayDragState] = useState<{
+    startX: number;
+    startY: number;
+    initialRoi: NormalizedRect;
+  } | null>(null);
 
-    const deltaX = (e.clientX - dragState.startX) / rect.width;
-    const deltaY = (e.clientY - dragState.startY) / rect.height;
+  const handleGameplayPointerDown = (e: React.PointerEvent) => {
+    if (disabled || !onGameplayRoiChange) return;
+    const target = e.target as HTMLElement;
+    // Don't intercept if clicking facecam PiP box or its handles
+    if (target.closest('#facecam-pip-overlay-box')) return;
 
-    if (dragState.type === 'move') {
-      const nextRect = applyDrag(dragState.initialRect, deltaX, deltaY);
-      notifyChange(nextRect, 'custom');
-    } else if (dragState.type === 'resize' && dragState.handle) {
-      const resized = calculateResize(dragState.initialRect, dragState.handle, deltaX, deltaY, MIN_ROI_SIZE);
-      const clamped = clampNormalizedRect(resized, MIN_ROI_SIZE);
-      notifyChange(clamped, 'custom');
-    }
+    e.preventDefault();
+    setGameplayDragState({
+      startX: e.clientX,
+      startY: e.clientY,
+      initialRoi: { ...gameplayRoi },
+    });
   };
 
-  const handlePointerUp = (e: React.PointerEvent) => {
-    if (dragState) {
-      try {
-        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-      } catch (_) {}
+  useEffect(() => {
+    if (!gameplayDragState || disabled || !onGameplayRoiChange) return;
+
+    const handleWindowGameplayMove = (e: PointerEvent) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const deltaX = (e.clientX - gameplayDragState.startX) / rect.width;
+      const deltaY = (e.clientY - gameplayDragState.startY) / rect.height;
+
+      const maxOffsetX = Math.max(0, 1 - gameplayDragState.initialRoi.width);
+      const maxOffsetY = Math.max(0, 1 - gameplayDragState.initialRoi.height);
+
+      // Natural drag: dragging shifts gameplay crop across source video smoothly
+      const nextX = Math.max(
+        0,
+        Math.min(
+          maxOffsetX,
+          gameplayDragState.initialRoi.x - deltaX * Math.max(0.2, gameplayDragState.initialRoi.width * 1.3)
+        )
+      );
+      const nextY = Math.max(
+        0,
+        Math.min(
+          maxOffsetY,
+          gameplayDragState.initialRoi.y - deltaY * Math.max(0.2, gameplayDragState.initialRoi.height * 1.3)
+        )
+      );
+
+      onGameplayRoiChange({
+        ...gameplayDragState.initialRoi,
+        x: nextX,
+        y: nextY,
+      });
+    };
+
+    const handleWindowGameplayUp = () => {
+      setGameplayDragState(null);
+    };
+
+    window.addEventListener('pointermove', handleWindowGameplayMove);
+    window.addEventListener('pointerup', handleWindowGameplayUp);
+    window.addEventListener('pointercancel', handleWindowGameplayUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowGameplayMove);
+      window.removeEventListener('pointerup', handleWindowGameplayUp);
+      window.removeEventListener('pointercancel', handleWindowGameplayUp);
+    };
+  }, [gameplayDragState, disabled, onGameplayRoiChange]);
+
+  useEffect(() => {
+    if (!dragState || disabled) return;
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const deltaX = (e.clientX - dragState.startX) / rect.width;
+      const deltaY = (e.clientY - dragState.startY) / rect.height;
+
+      if (dragState.type === 'move') {
+        const nextRect = applyDrag(dragState.initialRect, deltaX, deltaY);
+        notifyChange(nextRect, 'custom');
+      } else if (dragState.type === 'resize' && dragState.handle) {
+        const resized = calculateResize(dragState.initialRect, dragState.handle, deltaX, deltaY, MIN_ROI_SIZE);
+        const clamped = clampNormalizedRect(resized, MIN_ROI_SIZE);
+        notifyChange(clamped, 'custom');
+      }
+    };
+
+    const handleWindowPointerUp = () => {
       setDragState(null);
-    }
-  };
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [dragState, disabled, notifyChange]);
 
   // ── Preset Selection ──
   const handleSelectPreset = (preset: FacecamPreset) => {
@@ -446,16 +548,21 @@ export default function GamingCompositeCanvas({
         <div
           ref={containerRef}
           id="composite-canvas-9-16-viewport"
-          className="relative rounded-2xl overflow-hidden border border-slate-700/80 bg-black shadow-2xl shadow-black ring-1 ring-white/10 select-none"
+          onPointerDown={handleGameplayPointerDown}
+          className="relative rounded-2xl overflow-hidden border border-slate-700/80 bg-black shadow-2xl shadow-black ring-1 ring-white/10 select-none group/viewport"
           style={{
             maxHeight: '100%',
             maxWidth: '100%',
             height: '100%',
             aspectRatio: '9 / 16',
+            cursor: disabled
+              ? 'default'
+              : onGameplayRoiChange
+              ? gameplayDragState
+                ? 'grabbing'
+                : 'grab'
+              : 'default',
           }}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
         >
           {/* Real-time HTML5 9:16 Canvas */}
           <canvas
@@ -466,76 +573,97 @@ export default function GamingCompositeCanvas({
             className="w-full h-full object-contain block pointer-events-none"
           />
 
+          {/* Dynamic Gameplay Pan Indicator / Status HUD */}
+          {Boolean(onGameplayRoiChange) && (
+            <div
+              id="gameplay-dynamic-pan-indicator"
+              className="absolute bottom-2 left-1/2 -translate-x-1/2 bg-emerald-950/85 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full pointer-events-none select-none flex items-center gap-1.5 shadow-lg tracking-tight z-10 transition-opacity"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  gameplayDragState ? 'bg-emerald-300 scale-125' : 'bg-emerald-400 animate-pulse'
+                }`}
+              />
+              <span>🎮 Gameplay Pan ({Math.round(gameplayRoi.x * 100)}%)</span>
+            </div>
+          )}
+
           {/* Interactive Facecam PiP Overlay Box */}
           {Boolean(videoElement || (videoRef && videoRef.current) || youtubeVideoId) && (
             <div
               id="facecam-pip-overlay-box"
-            tabIndex={disabled ? -1 : 0}
-            role="region"
-            aria-label="Facecam Picture-in-Picture overlay. Drag to reposition."
-            onPointerDown={(e) => handlePointerDown(e, 'move')}
-            style={{
-              position: 'absolute',
-              left: `${facecamOutputRect.x * 100}%`,
-              top: `${facecamOutputRect.y * 100}%`,
-              width: `${facecamOutputRect.width * 100}%`,
-              height: `${facecamOutputRect.height * 100}%`,
-              cursor: disabled ? 'default' : 'move',
-              boxSizing: 'border-box',
-            }}
-            className="border-2 border-amber-400/90 rounded-sm shadow-xl group hover:border-amber-300 transition-[border-color]"
-          >
-            {/* PiP Badge Label */}
-            <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight uppercase shadow-sm">
-              Facecam PiP
-            </div>
+              tabIndex={disabled ? -1 : 0}
+              role="region"
+              aria-label="Facecam Picture-in-Picture overlay. Drag to reposition."
+              onPointerDown={(e) => handlePointerDown(e, 'move')}
+              style={{
+                position: 'absolute',
+                left: `${facecamOutputRect.x * 100}%`,
+                top: `${facecamOutputRect.y * 100}%`,
+                width: `${facecamOutputRect.width * 100}%`,
+                height: `${facecamOutputRect.height * 100}%`,
+                cursor: disabled ? 'default' : 'move',
+                boxSizing: 'border-box',
+                pointerEvents: 'auto',
+                touchAction: 'none',
+              }}
+              className="border-2 border-amber-400/90 rounded-sm shadow-xl group hover:border-amber-300 transition-[border-color]"
+            >
+              {/* PiP Badge Label */}
+              <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight uppercase shadow-sm">
+                Facecam PiP
+              </div>
 
-            {/* 4 Corner Resize Handles */}
-            {!disabled && (
-              <>
-                {/* Northwest (Top-Left) */}
-                <div
-                  id="handle-nw"
-                  data-handle="nw"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Resize facecam from top-left handle"
-                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'nw')}
-                  className="absolute -top-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                />
-                {/* Northeast (Top-Right) */}
-                <div
-                  id="handle-ne"
-                  data-handle="ne"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Resize facecam from top-right handle"
-                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'ne')}
-                  className="absolute -top-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                />
-                {/* Southeast (Bottom-Right) */}
-                <div
-                  id="handle-se"
-                  data-handle="se"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Resize facecam from bottom-right handle"
-                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'se')}
-                  className="absolute -bottom-1.5 -right-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow hover:scale-125 transition-transform"
-                />
-                {/* Southwest (Bottom-Left) */}
-                <div
-                  id="handle-sw"
-                  data-handle="sw"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Resize facecam from bottom-left handle"
-                  onPointerDown={(e) => handlePointerDown(e, 'resize', 'sw')}
-                  className="absolute -bottom-1.5 -left-1.5 w-3 h-3 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow hover:scale-125 transition-transform"
-                />
-              </>
-            )}
-          </div>
+              {/* 4 Corner Resize Handles */}
+              {!disabled && (
+                <>
+                  {/* Northwest (Top-Left) */}
+                  <div
+                    id="handle-nw"
+                    data-handle="nw"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from top-left handle"
+                    onPointerDown={(e) => handlePointerDown(e, 'resize', 'nw')}
+                    className="absolute -top-1.5 -left-1.5 w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  {/* Northeast (Top-Right) */}
+                  <div
+                    id="handle-ne"
+                    data-handle="ne"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from top-right handle"
+                    onPointerDown={(e) => handlePointerDown(e, 'resize', 'ne')}
+                    className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  {/* Southeast (Bottom-Right) */}
+                  <div
+                    id="handle-se"
+                    data-handle="se"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from bottom-right handle"
+                    onPointerDown={(e) => handlePointerDown(e, 'resize', 'se')}
+                    className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-sm cursor-nwse-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  {/* Southwest (Bottom-Left) */}
+                  <div
+                    id="handle-sw"
+                    data-handle="sw"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize facecam from bottom-left handle"
+                    onPointerDown={(e) => handlePointerDown(e, 'resize', 'sw')}
+                    className="absolute -bottom-1.5 -left-1.5 w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                </>
+              )}
+            </div>
           )}
         </div>
       </div>

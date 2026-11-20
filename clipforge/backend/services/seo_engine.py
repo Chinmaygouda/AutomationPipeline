@@ -40,9 +40,22 @@ YouTube Shorts SEO & Algorithm Rules:
    - Tier 2: Specific niche & entity tags (game title, streamer name, genre).
    - Tier 3: Long-tail search queries ("insane gaming moment", "best stream highlights", "crazy live reaction").
 
+4. HOOK_HEADLINE (Persistent On-Screen Video Header / Banner):
+   - Strict length: 3 to 10 words (max 80 characters).
+   - A high-engagement viral hook heading displayed persistently on the video throughout the clip (Reels/Shorts viral format).
+   - Must capture the emotional punch, curiosity gap, or streamer reaction (e.g., Speed, Kai Cenat, CarryMinati).
+   - Must include 1-2 expressive emojis (e.g. 😭, 🤯🔥, 😳💔, 🥀, 💀, 😱).
+   - Reference examples from viral GTA 6 Reels:
+     * "Realistic game 🥀"
+     * "Chicken fight in GTA 6 😭"
+     * "The moment Kai Cenat realized Lucia was CHEATING on Jason the entire time 😳💔"
+     * "Speed can't believe GTA Added Speed's Family Shop in the Game 🤯🔥"
+     * "Speed vs Police in GTA 6 is UNHINGED 💀🚓"
+
 Return ONLY a valid JSON object with exact keys:
 {
   "title": "High CTR Hook Title #Shorts",
+  "hook_headline": "Speed can't believe GTA Added Speed's Family Shop in the Game 🤯🔥",
   "description": "Engaging description text with keywords and hashtags...",
   "tags": ["Shorts", "viral", "trending", "gaming", "stream moments", ...],
   "hashtags": ["#Shorts", "#GTA6", "#gaming", "#viral", "#highlights"]
@@ -73,6 +86,16 @@ def _sanitize_title(title: str, max_chars: int = 70) -> str:
     return t[:max_chars]
 
 
+def _sanitize_hook_headline(headline: str, max_chars: int = 80) -> str:
+    """Sanitize persistent on-screen hook headline: strip quotes/markdown, clean #Shorts, enforce length."""
+    h = re.sub(r'[*_"`]', '', str(headline or '')).strip()
+    h = re.sub(r'#shorts', '', h, flags=re.IGNORECASE).strip()
+    h = ' '.join(h.split())
+    if not h:
+        return "Must Watch Moment 😱"
+    return h[:max_chars].strip()
+
+
 def _build_fallback_seo(
     transcript_text: str,
     source_title: str = "",
@@ -82,7 +105,7 @@ def _build_fallback_seo(
 ) -> Dict[str, Any]:
     """
     Deterministic algorithmic fallback when cloud AI providers are offline or unconfigured.
-    Extracts key phrases and constructs high-converting Shorts metadata.
+    Extracts key phrases and constructs high-converting Shorts metadata and on-screen hook headline.
     """
     words = re.findall(r'[A-Za-z0-9]+', transcript_text or '')
     clean_title = re.sub(r'[*_"`|#]', '', source_title or '').strip()
@@ -97,6 +120,18 @@ def _build_fallback_seo(
 
     candidate_title = f"{chosen_hook}! {base_entity} 😱 #Shorts"
     final_title = _sanitize_title(candidate_title, max_chars=70)
+
+    # Dynamic streamer / action hook headlines matching viral GTA 6 Reels formats
+    hook_templates = [
+        f"{base_entity} in GTA 6 😭",
+        f"The moment {base_entity} realized... 💀",
+        f"{chosen_hook} moment in GTA 6 🤯🔥",
+        f"{base_entity} can't believe THIS happened 😱",
+        f"Realistic game 🥀",
+        f"{base_entity} vs Police is UNHINGED 💀🚓",
+    ]
+    fallback_hook = hook_templates[len(words) % len(hook_templates)]
+    final_hook = _sanitize_hook_headline(fallback_hook, max_chars=80)
 
     # Custom hashtags - prioritize user tags after #Shorts
     user_tags = [h.strip() for h in (custom_hashtags or "").split() if h.startswith("#")]
@@ -132,6 +167,7 @@ def _build_fallback_seo(
 
     return {
         "title": final_title,
+        "hook_headline": final_hook,
         "description": description,
         "tags": list(dict.fromkeys(tags))[:15],
         "hashtags": merged_hashtags,
@@ -184,8 +220,10 @@ Provide high-CTR curiosity-gap hook title (<70 chars with #Shorts), keyword-rich
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "{}")
                     parsed = json.loads(content)
                     if parsed.get("title"):
+                        hook_val = parsed.get("hook_headline") or parsed.get("title")
                         return {
                             "title": _sanitize_title(parsed["title"]),
+                            "hook_headline": _sanitize_hook_headline(hook_val),
                             "description": str(parsed.get("description", "")).strip(),
                             "tags": list(parsed.get("tags", []))[:15],
                             "hashtags": list(parsed.get("hashtags", ["#Shorts"])),
@@ -204,8 +242,10 @@ Provide high-CTR curiosity-gap hook title (<70 chars with #Shorts), keyword-rich
             if json_match:
                 parsed = json.loads(json_match.group(0))
                 if parsed.get("title"):
+                    hook_val = parsed.get("hook_headline") or parsed.get("title")
                     return {
                         "title": _sanitize_title(parsed["title"]),
+                        "hook_headline": _sanitize_hook_headline(hook_val),
                         "description": str(parsed.get("description", "")).strip(),
                         "tags": list(parsed.get("tags", []))[:15],
                         "hashtags": list(parsed.get("hashtags", ["#Shorts"])),
@@ -242,3 +282,20 @@ def generate_shorts_seo_sync(
         )
     except Exception:
         return _build_fallback_seo(transcript_text, source_title, channel_name, category, custom_hashtags)
+
+
+def generate_hook_headline_sync(
+    transcript_text: str,
+    source_title: str = "",
+    channel_name: str = "",
+    category: str = "gaming",
+) -> str:
+    """Convenience helper to generate an on-screen viral hook heading synchronously."""
+    seo = generate_shorts_seo_sync(
+        transcript_text=transcript_text,
+        source_title=source_title,
+        channel_name=channel_name,
+        category=category,
+    )
+    return seo.get("hook_headline") or f"{source_title[:30]} 😱"
+

@@ -255,6 +255,8 @@ class Clip(Base):
     license: Mapped[str | None] = mapped_column(String(100), default="youtube", server_default="youtube")
     status: Mapped[str] = mapped_column(String(50), default=ClipStatus.PENDING, server_default="pending")
     caption_style: Mapped[str | None] = mapped_column(String(50), default="hormozi", server_default="hormozi", nullable=True)
+    hook_headline: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    hook_style: Mapped[str | None] = mapped_column(String(50), default="white_banner", server_default="white_banner", nullable=True)
     grace_period_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     run_identity: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

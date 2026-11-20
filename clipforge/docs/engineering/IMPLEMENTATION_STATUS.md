@@ -1212,5 +1212,96 @@
   6. Backend Video Regression Suites: `pytest backend/tests/test_historical_video_selection.py backend/tests/test_c07_video_analytics.py backend/tests/test_channel_video_selection_workflow.py backend/tests/test_manual_video_concurrency_gate.py`: **41/41 PASSED (100%)**.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
 
+---
+
+### Milestone 59: Persistent Viral Hook Heading Overlay & Pre-Publish Editing (2026-11-20)
+- Changes Implemented:
+  1. `clipforge/backend/models/models.py` & Alembic Migration `e6b08e7ccc8c`:
+     - Added `hook_headline` (`sa.String(500)`) and `hook_style` (`sa.String(50)`, default `'white_banner'`) to `Clip` model.
+  2. `clipforge/backend/services/seo_engine.py`:
+     - Upgraded fallback heuristics with dynamic streamer hook generation matching viral GTA 6 Reels formats (`_sanitize_hook_headline`, `generate_hook_headline_sync`).
+  3. `clipforge/backend/api/routes/captions.py`:
+     - Added `format_hook_ass_text` for intelligent line-breaking (`\N`) across multi-word banners.
+     - Updated `generate_ass_subtitles` to render `HookWhiteBanner` and `HookTopClean` persistent across clip duration.
+     - Added `render_clip_hook_and_captions_sync` to perform server-side FFmpeg libass burns from `clean_base.mp4` -> `final.mp4`.
+  4. `clipforge/backend/tasks/livestream_tasks.py`:
+     - Preserved `clean_base.mp4` during clip extraction, called `generate_shorts_seo_sync` to generate `hook_headline`, and burned the initial hook overlay directly onto `final.mp4`.
+  5. `clipforge/backend/api/routes/clips.py`:
+     - Updated `UpdateClipRequest` and `PATCH /api/clips/{clip_id}` to accept `hook_headline`, `hook_style`, and `re_render_hook`.
+  6. `clipforge/frontend/app/live-streaming/page.tsx`:
+     - Added persistent viral hook badge on generated clip cards with direct click-to-edit action.
+     - Embedded a dedicated "🔥 Persistent On-Screen Hook Heading" editor inside the "✏️ Edit & Captions" modal.
+- Verification Evidence:
+  1. Backend SEO Engine Suite: `pytest backend/tests/test_seo_engine.py`: **9/9 PASSED (100%)**.
+  2. Backend Kinetic Captions Suite: `pytest backend/tests/test_kinetic_captions.py`: **8/8 PASSED (100%)**.
+  3. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  4. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  5. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+### Milestone 60: Remotion Engine Presets UI Exposure & Engine Filter Tabs (2026-11-20)
+- Changes Implemented:
+  1. `clipforge/frontend/lib/captionPresets.ts`:
+     - Added `REMOTION_CAPTION_PRESETS` metadata defining the 4 viral React templates: `submagic` (Submagic Glass Pill), `karaoke` (Karaoke Swipe), `two_line_box` (Newsroom Box), and `neon_glitch` (Neon Glitch Split).
+     - Preserved `CANONICAL_CAPTION_PRESETS` (6 items) strictly intact for test contract compatibility.
+     - Updated `resolveCaptionStyleId` and `formatCaptionStyleName` to recognize both native and Remotion preset IDs.
+  2. `clipforge/frontend/components/CaptionPreviewSelector.tsx`:
+     - Added visual React preview renderers for all 4 Remotion templates with animated CSS keyframes.
+     - Added engine filter pills: `All Styles (10)`, `⚡ Native Fast (libass)`, and `✨ Studio React (Remotion)`.
+     - Integrated `filteredPresets` for arrow key keyboard navigation.
+- Verification Evidence:
+  1. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  2. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  3. Backend Kinetic Captions Suite: `pytest backend/tests/test_kinetic_captions.py`: **8/8 PASSED (100%)**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+### Milestone 61: Live Preview Continuous 60fps Loop & Offscreen Throttling Resolution (2026-11-20)
+- Changes Implemented:
+  1. `clipforge/frontend/components/gaming/GamingCompositeCanvas.tsx`:
+     - Replaced `requestVideoFrameCallback` with an uninterrupted `requestAnimationFrame(loop)`.
+     - In Chromium browsers, `requestVideoFrameCallback` is paused/throttled on background or offscreen media elements, which caused the 9:16 Shorts monitor to freeze on a single initial frame (`Playing (0s)`).
+     - Preserved offscreen frame buffer caching so that transient live stream packet jitter retains the last active video frame rather than reverting to the static YouTube thumbnail poster (`hqdefault.jpg`).
+  2. `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`:
+     - Positioned the hidden sync `<video>` element inside the active player container (`position: absolute, inset: 0, width: 100%, height: 100%, opacity: 0.001, pointerEvents: none, zIndex: 0`) instead of `position: fixed, left: -9999px`.
+     - Ensures the media element remains inside the Chromium viewport bounding box, preventing the browser hardware decoder from throttling or suspending frame decoding.
+  3. `clipforge/frontend/components/gaming/GamingSelectionModal.tsx`:
+     - Applied matching in-viewport positioning to ensure Gaming Studio retains smooth decoding parity for YouTube URL sources.
+- Verification Evidence:
+  1. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  2. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  3. Backend Kinetic Captions Suite: `pytest backend/tests/test_kinetic_captions.py`: **8/8 PASSED (100%)**.
+  4. Backend SEO Engine Suite: `pytest backend/tests/test_seo_engine.py`: **9/9 PASSED (100%)**.
+  5. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+### Milestone 62: Dynamic Primary Area (Gameplay) Framing & Live Preview Fallback Elimination (2026-11-20)
+- Changes Implemented:
+  1. `clipforge/frontend/components/gaming/GamingCompositeCanvas.tsx`:
+     - Added `lastVideoFrameCanvasRef` offscreen snapshot buffer. When `activeVideo` is ready, frames are captured; during pause, seek, or buffering (`readyState < 2`), canvas draws the buffered frame rather than reverting to static poster `hqdefault.jpg`.
+     - Added `onGameplayRoiChange?: (roi: NormalizedRect) => void` prop.
+     - Implemented dynamic primary area drag-to-pan directly on the 9:16 viewport with natural delta panning across the source video.
+     - Added HUD indicator (`#gameplay-dynamic-pan-indicator`) on the 9:16 preview canvas showing active gameplay X position and pulsing indicator.
+  2. `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`:
+     - Passed `onGameplayRoiChange={onChangeGameplayRoi}` to `GamingCompositeCanvas` for full two-way synchronization between Box 1 on the 16:9 player and the 9:16 Shorts Preview.
+     - Added dynamic framing controls beneath the 9:16 preview: `◄ Left`, `⬍ Center`, `Right ►` alignment buttons, and a fine-tuning horizontal slider (`#live-gameplay-pan-slider`).
+     - Added 250ms active polling loop querying `getCurrentTime` from YouTube iframe and syncing `videoRef.current.currentTime = ytTime`.
+  3. `clipforge/backend/api/routes/videos.py`:
+     - Updated `stream_youtube_preview` FFmpeg command for HLS livestreams with `-f hls -live_start_index -3 -prefer_x_start 0`, ensuring live streams start immediately at the real-time broadcast edge.
+- Verification Evidence:
+  1. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  2. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  3. Backend Unit Suite: `pytest tests/test_seo_engine.py tests/test_kinetic_captions.py`: **17/17 PASSED (100%)**.
+  4. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  5. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+  6. Playwright Browser E2E Suite (`verify_livestream_gaming_selector.mjs`): **PASS** (motion verified on canvas, Pan Left/Center/Right buttons verified, direct 9:16 canvas drag verified).
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+
 
 

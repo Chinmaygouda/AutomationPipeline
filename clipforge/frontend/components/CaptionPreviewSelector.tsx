@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useId, useRef } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import {
   CANONICAL_CAPTION_PRESETS,
+  REMOTION_CAPTION_PRESETS,
   resolveCaptionStyleId,
   formatCaptionStyleName,
   type CaptionPresetMetadata,
@@ -10,6 +11,7 @@ import {
 
 export {
   CANONICAL_CAPTION_PRESETS,
+  REMOTION_CAPTION_PRESETS,
   resolveCaptionStyleId,
   formatCaptionStyleName,
   type CaptionPresetMetadata,
@@ -323,6 +325,200 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
       </div>
     ),
   },
+
+  // ── 7. Submagic Glass Pill (Remotion) ──────────────────────────────────────
+  {
+    ...REMOTION_CAPTION_PRESETS[0],
+    renderPreview: (selected: boolean) => (
+      <div
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'rgba(15, 23, 42, 0.75)',
+          backdropFilter: 'blur(12px)',
+          WebkitBackdropFilter: 'blur(12px)',
+          padding: '5px 14px',
+          borderRadius: 9999,
+          border: '1.5px solid rgba(56, 189, 248, 0.45)',
+          boxShadow: '0 4px 18px rgba(56, 189, 248, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2)',
+        }}
+      >
+        <span
+          style={{
+            fontFamily: "'Montserrat', 'Inter', -apple-system, sans-serif",
+            fontWeight: 800,
+            fontSize: '12px',
+            color: '#FFFFFF',
+            letterSpacing: '0.02em',
+          }}
+        >
+          NEXT LEVEL
+        </span>
+        <span
+          className="caption-anim-submagic"
+          style={{
+            fontFamily: "'Montserrat', 'Inter', -apple-system, sans-serif",
+            fontWeight: 900,
+            fontSize: '13px',
+            color: '#38BDF8',
+            letterSpacing: '0.04em',
+            textShadow: '0 0 10px rgba(56, 189, 248, 0.8)',
+            display: 'inline-block',
+          }}
+        >
+          CREATIVITY
+        </span>
+        <span style={{ fontSize: '11px', display: 'inline-block' }}>✨</span>
+      </div>
+    ),
+  },
+
+  // ── 8. Karaoke Swipe (Remotion) ────────────────────────────────────────────
+  {
+    ...REMOTION_CAPTION_PRESETS[1],
+    renderPreview: (selected: boolean) => (
+      <div
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'rgba(0, 0, 0, 0.85)',
+          padding: '4px 12px',
+          borderRadius: 8,
+          border: '1px solid rgba(250, 204, 21, 0.3)',
+          boxShadow: '0 4px 14px rgba(0, 0, 0, 0.65)',
+        }}
+      >
+        <span
+          style={{
+            fontFamily: "'Montserrat', 'Inter', -apple-system, sans-serif",
+            fontWeight: 800,
+            fontSize: '12.5px',
+            color: '#94A3B8',
+            letterSpacing: '0.02em',
+          }}
+        >
+          SING IT
+        </span>
+        <span
+          className="caption-anim-karaoke"
+          style={{
+            fontFamily: "'Montserrat', 'Inter', -apple-system, sans-serif",
+            fontWeight: 900,
+            fontSize: '13.5px',
+            color: '#000000',
+            background: 'linear-gradient(135deg, #FDE047 0%, #FACC15 100%)',
+            padding: '2px 7px',
+            borderRadius: 4,
+            boxShadow: '0 2px 8px rgba(250, 204, 21, 0.45)',
+            letterSpacing: '0.04em',
+            display: 'inline-block',
+          }}
+        >
+          LOUDER
+        </span>
+        <span style={{ fontSize: '11px', display: 'inline-block' }}>🎤</span>
+      </div>
+    ),
+  },
+
+  // ── 9. Newsroom Box (Remotion) ─────────────────────────────────────────────
+  {
+    ...REMOTION_CAPTION_PRESETS[2],
+    renderPreview: (selected: boolean) => (
+      <div
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'rgba(24, 24, 27, 0.95)',
+          padding: '5px 12px',
+          borderRadius: 6,
+          border: '1px solid rgba(255, 255, 255, 0.1)',
+          boxShadow: '0 4px 14px rgba(0, 0, 0, 0.8)',
+        }}
+      >
+        <span
+          style={{
+            fontFamily: "'Inter', -apple-system, sans-serif",
+            fontWeight: 700,
+            fontSize: '11.5px',
+            color: '#E4E4E7',
+            letterSpacing: '0.04em',
+            textTransform: 'uppercase',
+          }}
+        >
+          BREAKING
+        </span>
+        <span
+          className="caption-anim-newsroom"
+          style={{
+            fontFamily: "'Inter', -apple-system, sans-serif",
+            fontWeight: 800,
+            fontSize: '11.5px',
+            color: '#000000',
+            background: '#F59E0B',
+            padding: '2px 6px',
+            borderRadius: 3,
+            letterSpacing: '0.04em',
+            display: 'inline-block',
+            textTransform: 'uppercase',
+          }}
+        >
+          UPDATE
+        </span>
+        <span style={{ fontSize: '10px', display: 'inline-block' }}>📰</span>
+      </div>
+    ),
+  },
+
+  // ── 10. Neon Glitch Split (Remotion) ───────────────────────────────────────
+  {
+    ...REMOTION_CAPTION_PRESETS[3],
+    renderPreview: (selected: boolean) => (
+      <div
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          background: 'rgba(5, 5, 10, 0.9)',
+          padding: '4px 10px',
+          borderRadius: 6,
+          border: '1px solid rgba(236, 72, 153, 0.35)',
+          boxShadow: '0 0 16px rgba(236, 72, 153, 0.25)',
+        }}
+      >
+        <span
+          style={{
+            fontFamily: "'Anton', 'Impact', sans-serif",
+            fontSize: '14px',
+            color: '#00F0FF',
+            letterSpacing: '0.06em',
+            textShadow: '-1.5px 0 #FF0055, 1.5px 0 #00FFFF',
+            textTransform: 'uppercase',
+          }}
+        >
+          SYSTEM
+        </span>
+        <span
+          className="caption-anim-glitch"
+          style={{
+            fontFamily: "'Anton', 'Impact', sans-serif",
+            fontSize: '15px',
+            color: '#FFFFFF',
+            letterSpacing: '0.07em',
+            textShadow: '-2px 0 #EC4899, 2px 0 #00F0FF',
+            display: 'inline-block',
+            textTransform: 'uppercase',
+          }}
+        >
+          OVERRIDE
+        </span>
+        <span style={{ fontSize: '11px', display: 'inline-block' }}>⚡</span>
+      </div>
+    ),
+  },
 ];
 
 export default function CaptionPreviewSelector({
@@ -334,9 +530,16 @@ export default function CaptionPreviewSelector({
   badge = 'Kinetic ASS Engine',
   className = '',
 }: CaptionPreviewSelectorProps) {
+  const [engineFilter, setEngineFilter] = useState<'all' | 'libass' | 'remotion'>('all');
   const selectedId = resolveCaptionStyleId(value);
   const groupId = useId();
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  const filteredPresets = CAPTION_PRESETS.filter((p) => {
+    if (engineFilter === 'all') return true;
+    const isRemotion = REMOTION_CAPTION_PRESETS.some((rp) => rp.id === p.id);
+    return engineFilter === 'remotion' ? isRemotion : !isRemotion;
+  });
 
   const handleSelect = (id: string) => {
     if (disabled) return;
@@ -350,15 +553,15 @@ export default function CaptionPreviewSelector({
       onChange(id);
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
-      const currentIndex = CAPTION_PRESETS.findIndex((p) => p.id === id);
-      const nextIndex = (currentIndex + 1) % CAPTION_PRESETS.length;
-      onChange(CAPTION_PRESETS[nextIndex].id);
+      const currentIndex = filteredPresets.findIndex((p) => p.id === id);
+      const nextIndex = (currentIndex + 1) % filteredPresets.length;
+      onChange(filteredPresets[nextIndex].id);
       itemRefs.current[nextIndex]?.focus();
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const currentIndex = CAPTION_PRESETS.findIndex((p) => p.id === id);
-      const prevIndex = (currentIndex - 1 + CAPTION_PRESETS.length) % CAPTION_PRESETS.length;
-      onChange(CAPTION_PRESETS[prevIndex].id);
+      const currentIndex = filteredPresets.findIndex((p) => p.id === id);
+      const prevIndex = (currentIndex - 1 + filteredPresets.length) % filteredPresets.length;
+      onChange(filteredPresets[prevIndex].id);
       itemRefs.current[prevIndex]?.focus();
     }
   };
@@ -421,6 +624,34 @@ export default function CaptionPreviewSelector({
         .caption-anim-neon { animation: captionNeonPulse 1.9s infinite ease-in-out; }
         .caption-anim-stroke { animation: captionStrokePop 1.7s infinite ease-in-out; }
         .caption-anim-clean { animation: captionCleanBreathe 2.4s infinite ease-in-out; }
+        .caption-anim-submagic { animation: captionSubmagicGlow 2s infinite ease-in-out; }
+        .caption-anim-karaoke { animation: captionKaraokeSwipe 1.6s infinite ease-in-out; }
+        .caption-anim-newsroom { animation: captionNewsroomFlash 2.2s infinite ease-in-out; }
+        .caption-anim-glitch { animation: captionGlitchSplit 1.2s infinite ease-in-out; }
+
+        @keyframes captionSubmagicGlow {
+          0%, 100% {
+            filter: drop-shadow(0 0 3px rgba(56, 189, 248, 0.5));
+            transform: scale(1);
+          }
+          50% {
+            filter: drop-shadow(0 0 10px rgba(56, 189, 248, 1)) drop-shadow(0 0 18px rgba(56, 189, 248, 0.6));
+            transform: scale(1.05);
+          }
+        }
+        @keyframes captionKaraokeSwipe {
+          0%, 100% { transform: scale(1); filter: brightness(1); }
+          50% { transform: scale(1.08); filter: brightness(1.2); }
+        }
+        @keyframes captionNewsroomFlash {
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.04); }
+        }
+        @keyframes captionGlitchSplit {
+          0%, 100% { text-shadow: -2px 0 #EC4899, 2px 0 #00F0FF; transform: translate(0); }
+          25% { text-shadow: -3px 0 #EC4899, 3px 0 #00F0FF; transform: translate(-1px, 0.5px); }
+          75% { text-shadow: 2px 0 #EC4899, -2px 0 #00F0FF; transform: translate(1px, -0.5px); }
+        }
 
         .caption-card-hover {
           transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
@@ -479,6 +710,61 @@ export default function CaptionPreviewSelector({
         </div>
       )}
 
+      {/* Engine Filter Pills */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={() => setEngineFilter('all')}
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '3px 10px',
+            borderRadius: 20,
+            border: engineFilter === 'all' ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
+            background: engineFilter === 'all' ? 'rgba(99, 102, 241, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+            color: engineFilter === 'all' ? '#a5b4fc' : '#94a3b8',
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          All Styles (10)
+        </button>
+        <button
+          type="button"
+          onClick={() => setEngineFilter('libass')}
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '3px 10px',
+            borderRadius: 20,
+            border: engineFilter === 'libass' ? '1px solid #10b981' : '1px solid rgba(255, 255, 255, 0.08)',
+            background: engineFilter === 'libass' ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+            color: engineFilter === 'libass' ? '#34d399' : '#94a3b8',
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          ⚡ Native Fast (libass)
+        </button>
+        <button
+          type="button"
+          onClick={() => setEngineFilter('remotion')}
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            padding: '3px 10px',
+            borderRadius: 20,
+            border: engineFilter === 'remotion' ? '1px solid #a855f7' : '1px solid rgba(255, 255, 255, 0.08)',
+            background: engineFilter === 'remotion' ? 'rgba(168, 85, 247, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+            color: engineFilter === 'remotion' ? '#d8b4fe' : '#94a3b8',
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+          }}
+        >
+          ✨ Studio React (Remotion)
+        </button>
+      </div>
+
       {/* Responsive Grid of Visual Caption Preview Cards */}
       <div
         role="radiogroup"
@@ -490,7 +776,7 @@ export default function CaptionPreviewSelector({
           marginBottom: 4,
         }}
       >
-        {CAPTION_PRESETS.map((preset, index) => {
+        {filteredPresets.map((preset, index) => {
           const isSelected = selectedId === preset.id;
 
           // Simulated video background moods tailored to preset personality
@@ -505,6 +791,14 @@ export default function CaptionPreviewSelector({
               ? 'radial-gradient(ellipse at 50% 20%, #3b0764 0%, #1e1b4b 65%, #05020c 100%)'
               : preset.id === 'bold_stroke'
               ? 'radial-gradient(ellipse at 50% 20%, #1e3a8a 0%, #18181b 65%, #09090b 100%)'
+              : preset.id === 'submagic'
+              ? 'radial-gradient(ellipse at 50% 20%, #0369a1 0%, #0c4a6e 60%, #020617 100%)'
+              : preset.id === 'karaoke'
+              ? 'radial-gradient(ellipse at 50% 20%, #713f12 0%, #451a03 60%, #0a0a0a 100%)'
+              : preset.id === 'two_line_box'
+              ? 'radial-gradient(ellipse at 50% 20%, #3f3f46 0%, #27272a 60%, #09090b 100%)'
+              : preset.id === 'neon_glitch'
+              ? 'radial-gradient(ellipse at 50% 20%, #831843 0%, #3b0764 60%, #05020c 100%)'
               : 'radial-gradient(ellipse at 50% 20%, #27272a 0%, #18181b 65%, #09090b 100%)';
 
           return (

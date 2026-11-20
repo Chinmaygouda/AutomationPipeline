@@ -1276,9 +1276,15 @@ async def stream_youtube_preview(url: str, request: Request):
 
         ffmpeg_cmd = [
             "ffmpeg",
+            "-reconnect", "1",
+            "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "4",
+            "-f", "hls",
+            "-live_start_index", "-3",
+            "-prefer_x_start", "0",
             "-i", stream_url,
             "-c:v", "copy",
-            "-c:a", "aac",
+            "-an",
             "-f", "mp4",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof",
             "pipe:1"

@@ -85,12 +85,24 @@ export default function LiveGamingRegionSelector({
     height: 1080,
   });
 
+  // Stream auto-reconnect state for persistent live preview keep-alive
+  const [streamRetryCount, setStreamRetryCount] = useState<number>(0);
+  const streamRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
+
   // Effective YouTube ID & Stream Proxy URL
   const effectiveVideoId = youtubeVideoId || (youtubeUrl ? extractYouTubeVideoId(youtubeUrl) : null);
   const targetStreamUrl = youtubeUrl?.trim() || (effectiveVideoId ? `https://www.youtube.com/watch?v=${effectiveVideoId}` : '');
   const sourceVideoUrl = targetStreamUrl
-    ? `/api/videos/preview-stream?url=${encodeURIComponent(targetStreamUrl)}`
+    ? `/api/videos/preview-stream?url=${encodeURIComponent(targetStreamUrl)}${streamRetryCount > 0 ? `&_r=${streamRetryCount}` : ''}`
     : '';
+
+  const handleStreamStallOrError = () => {
+    if (streamRetryTimerRef.current) return;
+    streamRetryTimerRef.current = setTimeout(() => {
+      streamRetryTimerRef.current = null;
+      setStreamRetryCount((c) => c + 1);
+    }, 2500);
+  };
 
   // ── YouTube Iframe API Listening Bridge Handshake ──
   useEffect(() => {
@@ -135,6 +147,16 @@ export default function LiveGamingRegionSelector({
           if (typeof data.info.currentTime === 'number') {
             const ytTime = data.info.currentTime;
             setCurrentTime(ytTime);
+            if (videoRef.current) {
+              const dur = videoRef.current.duration;
+              const isVod = Number.isFinite(dur) && dur > 0;
+              if (isVod && Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
+                videoRef.current.currentTime = ytTime;
+              }
+              if (isPlaying && videoRef.current.paused) {
+                videoRef.current.play().catch(() => {});
+              }
+            }
           }
           if (typeof data.info.duration === 'number' && data.info.duration > 0) {
             setDuration(data.info.duration);
@@ -145,7 +167,25 @@ export default function LiveGamingRegionSelector({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, []);
+  }, [isPlaying]);
+
+  // ── Active playback query to keep background video in exact sync with YouTube ──
+  useEffect(() => {
+    if (!effectiveVideoId || !isPlaying) return;
+
+    const syncInterval = setInterval(() => {
+      if (iframeRef.current?.contentWindow) {
+        try {
+          iframeRef.current.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func: 'getCurrentTime', args: [] }),
+            '*'
+          );
+        } catch (_) {}
+      }
+    }, 250);
+
+    return () => clearInterval(syncInterval);
+  }, [effectiveVideoId, isPlaying]);
 
   const handleIframeLoad = () => {
     if (iframeRef.current?.contentWindow) {
@@ -833,6 +873,10 @@ export default function LiveGamingRegionSelector({
                 crossOrigin="anonymous"
                 onLoadedMetadata={handleLoadedMetadata}
                 onCanPlay={() => {
+                  if (streamRetryTimerRef.current) {
+                    clearTimeout(streamRetryTimerRef.current);
+                    streamRetryTimerRef.current = null;
+                  }
                   if (videoRef.current && videoRef.current.paused) {
                     videoRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
                   }
@@ -841,18 +885,17 @@ export default function LiveGamingRegionSelector({
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
                 onEnded={() => setIsPlaying(false)}
-                onError={() => {
-                  console.warn('[LiveGamingRegionSelector] Live preview stream unavailable');
-                }}
+                onError={handleStreamStallOrError}
+                onStalled={handleStreamStallOrError}
+                onWaiting={handleStreamStallOrError}
                 style={{
-                  position: 'fixed',
-                  left: '-9999px',
-                  top: '-9999px',
-                  width: '640px',
-                  height: '360px',
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
                   opacity: 0.001,
                   pointerEvents: 'none',
-                  zIndex: -1,
+                  zIndex: 0,
                 }}
               />
             )}
@@ -1064,6 +1107,115 @@ export default function LiveGamingRegionSelector({
               showReset={false}
               onFacecamOutputRectChange={(rect, preset) => {
                 onChangePlacement(preset || 'custom', rect);
+              }}
+              onGameplayRoiChange={onChangeGameplayRoi}
+            />
+          </div>
+
+          {/* ── Dynamic Primary Area (Gameplay) Framing & Alignment Controls ── */}
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <label
+                style={{
+                  fontSize: 11,
+                  color: '#34d399',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <span>🎮 Gameplay Framing (Pan)</span>
+              </label>
+              <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace' }}>
+                X: {Math.round(gameplayRoi.x * 100)}%
+              </span>
+            </div>
+            {/* Quick 3-Way Framing Alignment */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <button
+                type="button"
+                id="live-gameplay-pan-left-btn"
+                onClick={() => {
+                  onChangeGameplayRoi({ ...gameplayRoi, x: 0 });
+                }}
+                style={{
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  borderRadius: 6,
+                  padding: '4px 6px',
+                  color: '#6ee7b7',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'center',
+                }}
+                title="Pan Gameplay Framing to Left Edge"
+              >
+                ◄ Left
+              </button>
+              <button
+                type="button"
+                id="live-gameplay-pan-center-btn"
+                onClick={() => {
+                  const centerX = Math.max(0, (1 - gameplayRoi.width) / 2);
+                  onChangeGameplayRoi({ ...gameplayRoi, x: centerX });
+                }}
+                style={{
+                  background: 'rgba(16, 185, 129, 0.16)',
+                  border: '1px solid rgba(16, 185, 129, 0.5)',
+                  borderRadius: 6,
+                  padding: '4px 6px',
+                  color: '#34d399',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  textAlign: 'center',
+                }}
+                title="Center Gameplay Framing"
+              >
+                ⬍ Center
+              </button>
+              <button
+                type="button"
+                id="live-gameplay-pan-right-btn"
+                onClick={() => {
+                  const rightX = Math.max(0, 1 - gameplayRoi.width);
+                  onChangeGameplayRoi({ ...gameplayRoi, x: rightX });
+                }}
+                style={{
+                  background: 'rgba(16, 185, 129, 0.1)',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  borderRadius: 6,
+                  padding: '4px 6px',
+                  color: '#6ee7b7',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'center',
+                }}
+                title="Pan Gameplay Framing to Right Edge"
+              >
+                Right ►
+              </button>
+            </div>
+            {/* Fine-Tuning Pan Slider */}
+            <input
+              type="range"
+              id="live-gameplay-pan-slider"
+              min="0"
+              max={Math.max(1, Math.round(Math.max(0, 1 - gameplayRoi.width) * 1000))}
+              value={Math.round(gameplayRoi.x * 1000)}
+              onChange={(e) => {
+                const nextX = Number(e.target.value) / 1000;
+                onChangeGameplayRoi({ ...gameplayRoi, x: nextX });
+              }}
+              aria-label="Gameplay horizontal framing position"
+              style={{
+                width: '100%',
+                accentColor: '#10b981',
+                cursor: 'ew-resize',
+                height: 4,
               }}
             />
           </div>

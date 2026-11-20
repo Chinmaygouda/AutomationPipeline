@@ -220,13 +220,65 @@ async function verifyLiveStreamGamingSelector() {
     console.log(`  HTML5 video currentTime advanced > 0: ${timeAdvanced}`);
     assert.ok(timeAdvanced, 'HTML5 video currentTime must advance during playback');
 
+    // 8. Verify Dynamic Primary Area (Gameplay) Framing & Real-Time Sync
+    console.log('[Verify] Testing Dynamic Primary Area (Gameplay) Framing Controls...');
+    const panLeftBtn = page.locator('#live-gameplay-pan-left-btn');
+    const panCenterBtn = page.locator('#live-gameplay-pan-center-btn');
+    const panRightBtn = page.locator('#live-gameplay-pan-right-btn');
+    const panSlider = page.locator('#live-gameplay-pan-slider');
+    const panIndicator = page.locator('#gameplay-dynamic-pan-indicator');
+
+    await panLeftBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await panCenterBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await panRightBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await panSlider.waitFor({ state: 'visible', timeout: 5000 });
+    await panIndicator.waitFor({ state: 'visible', timeout: 5000 });
+
+    console.log('  Testing ◄ Left framing alignment...');
+    await panLeftBtn.click();
+    await page.waitForTimeout(300);
+    const boxAfterLeft = await gameplayBox.boundingBox();
+    console.log(`  Box 1 x after Pan Left: ${boxAfterLeft?.x.toFixed(1)}`);
+
+    console.log('  Testing Right ► framing alignment...');
+    await panRightBtn.click();
+    await page.waitForTimeout(300);
+    const boxAfterRight = await gameplayBox.boundingBox();
+    console.log(`  Box 1 x after Pan Right: ${boxAfterRight?.x.toFixed(1)}`);
+    assert.ok(boxAfterRight && boxAfterLeft && boxAfterRight.x > boxAfterLeft.x, 'Right alignment must position Box 1 further right than Left alignment');
+
+    console.log('  Testing ⬍ Center framing alignment...');
+    await panCenterBtn.click();
+    await page.waitForTimeout(300);
+    const boxAfterCenter = await gameplayBox.boundingBox();
+    console.log(`  Box 1 x after Pan Center: ${boxAfterCenter?.x.toFixed(1)}`);
+    assert.ok(boxAfterCenter && boxAfterLeft && boxAfterRight && boxAfterCenter.x > boxAfterLeft.x && boxAfterCenter.x < boxAfterRight.x, 'Center alignment must place Box 1 between Left and Right');
+
+    // 9. Test Direct Drag-to-Pan on 9:16 Preview Viewport
+    console.log('[Verify] Testing direct drag-to-pan on 9:16 Preview Viewport...');
+    const viewport916 = page.locator('#composite-canvas-9-16-viewport');
+    const vpBox = await viewport916.boundingBox();
+    assert.ok(vpBox, '9:16 viewport bounding box must exist');
+
+    const boxBeforePan = await gameplayBox.boundingBox();
+    // Drag on the bottom half of the 9:16 viewport (away from Facecam PiP top-right)
+    await page.mouse.move(vpBox.x + vpBox.width * 0.5, vpBox.y + vpBox.height * 0.7);
+    await page.mouse.down();
+    await page.mouse.move(vpBox.x + vpBox.width * 0.2, vpBox.y + vpBox.height * 0.7, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+
+    const boxAfterPan = await gameplayBox.boundingBox();
+    console.log(`  Box 1 x before 9:16 canvas drag: ${boxBeforePan?.x.toFixed(1)}, after canvas drag: ${boxAfterPan?.x.toFixed(1)}`);
+    assert.ok(boxBeforePan && boxAfterPan && boxBeforePan.x !== boxAfterPan.x, 'Direct drag on 9:16 canvas must dynamically update primary gameplay position');
+
     // Screenshot evidence
     const screenshotPath = 'clipforge/frontend/livestream_moving_preview_verified.png';
     await page.screenshot({ path: screenshotPath });
     console.log(`  Saved screenshot to ${screenshotPath}`);
 
     console.log('\n==========================================');
-    console.log('VERDICT: PASS — All Live Gaming Selector & Default Channel tests verified!');
+    console.log('VERDICT: PASS — All Live Gaming Selector, Moving Video, & Dynamic Primary Area tests verified!');
     console.log('==========================================');
   } finally {
     await browser.close();

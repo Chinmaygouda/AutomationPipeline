@@ -90,11 +90,13 @@ class DirectorPassRequest(BaseModel):
 
 
 class BurnClipCaptionsRequest(BaseModel):
-    blocks: List[Dict[str, Any]]
+    blocks: List[Dict[str, Any]] = []
     preset_style: Optional[str] = "hormozi"
     layout: Optional[Dict[str, Any]] = None
     full_text: Optional[str] = None
     engine: Optional[str] = "auto"  # "auto", "ass", or "remotion"
+    hook_headline: Optional[str] = None
+    hook_style: Optional[str] = "white_banner"
 
 
 # ── Constants for Deterministic Break Scoring ────────────────────────────────
@@ -1328,10 +1330,43 @@ def _chunk_words_list(words: list, max_words_per_chunk: int = 2, max_chars: int 
     return chunks
 
 
-def generate_ass_subtitles(blocks: list, preset_style: str = "hormozi", layout: dict = None) -> str:
+def format_hook_ass_text(text: str, max_chars_per_line: int = 34) -> str:
+    """Wraps hook headline text into balanced 1-2 lines using ASS \\N line break tag."""
+    t = re.sub(r'[*_"`]', '', str(text or '')).strip()
+    words = t.split()
+    if not words:
+        return ""
+    if len(t) <= max_chars_per_line or len(words) <= 4:
+        return t
+
+    mid = len(t) // 2
+    best_split_idx = 1
+    best_diff = 999
+    cur_len = 0
+    for idx, w in enumerate(words[:-1]):
+        cur_len += len(w) + 1
+        diff = abs(cur_len - mid)
+        if diff < best_diff:
+            best_diff = diff
+            best_split_idx = idx + 1
+
+    line1 = " ".join(words[:best_split_idx])
+    line2 = " ".join(words[best_split_idx:])
+    return f"{line1}\\N{line2}"
+
+
+def generate_ass_subtitles(
+    blocks: list,
+    preset_style: str = "hormozi",
+    layout: dict = None,
+    hook_headline: Optional[str] = None,
+    hook_style: str = "white_banner",
+    clip_duration: float = 60.0,
+) -> str:
     """
     Generates high-retention kinetic Advanced SubStation Alpha (ASS) subtitles.
     Features:
+    - Persistent viral hook heading overlay (Top Clean or White Banner) matching Reels formats
     - Micro-chunking (1-3 words per frame) for high engagement
     - Kinetic bounce transforms: active spoken word scales 115-122% dynamically
     - Viral typography (Montserrat, Bangers, Anton, Impact) with thick 360° stroke borders
@@ -1432,6 +1467,8 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{font_name},{font_size},{primary_color},&H000000FF,{outline_color},{back_color},-1,0,0,0,100,100,{spacing},{angle},1,{outline_w},{shadow_w},{alignment},40,40,{margin_v},1
+Style: HookWhiteBanner,Montserrat Black,46,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,20,0,8,60,60,200,1
+Style: HookTopClean,Montserrat Black,56,&H00FFFFFF,&H00000000,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,10,4,8,40,40,160,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1443,6 +1480,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return f"&H{clean}&"
 
     dialogues = []
+
+    # 1. Render persistent visual hook heading if provided
+    if hook_headline and str(hook_style or '').lower() != 'none':
+        hook_style_name = 'HookTopClean' if str(hook_style).lower() == 'top_clean' else 'HookWhiteBanner'
+        formatted_hook = format_hook_ass_text(hook_headline)
+        t_end_hook = format_ass_time(max(1.0, float(clip_duration or 60.0)))
+        dialogues.append(f"Dialogue: 1,0:00:00.00,{t_end_hook},{hook_style_name},,0,0,0,,{formatted_hook}")
+
     for block in blocks:
         block_start = float(block.get("start", 0))
         block_end = float(block.get("end", block_start + 1.0))
@@ -1544,7 +1589,10 @@ async def burn_clip_captions_endpoint(
     thumb_path = clip_dir / "thumb_a.jpg"
 
     remotion_used = False
-    if payload.engine == "remotion" or (payload.preset_style and "remotion" in payload.preset_style.lower()):
+    is_remotion_style = bool(
+        payload.preset_style and any(p in payload.preset_style.lower() for p in ["remotion", "submagic", "karaoke", "glitch", "two_line_box"])
+    )
+    if payload.engine == "remotion" or is_remotion_style:
         remotion_script = Path(__file__).resolve().parent.parent.parent / "remotion" / "render_captions.mjs"
         if remotion_script.exists():
             transcript_json = clip_dir / "remotion_transcript.json"
@@ -1563,24 +1611,59 @@ async def burn_clip_captions_endpoint(
             else:
                 remotion_preset = "submagic"
 
+            overlay_webm = clip_dir / f"remotion_{uuid.uuid4().hex[:6]}.webm"
             remotion_cmd = [
                 "node", str(remotion_script),
                 f"--input={str(transcript_json)}",
-                f"--output={str(final_mp4)}",
+                f"--output={str(overlay_webm)}",
                 f"--preset={remotion_preset}"
             ]
             try:
                 proc = subprocess.run(remotion_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240)
-                if proc.returncode == 0 and final_mp4.exists() and final_mp4.stat().st_size > 0:
-                    remotion_used = True
-                    logger.info(f"[Captions] Successfully rendered clip {clip_id} using headless Remotion engine")
+                clean_base = clip_dir / "clean_base.mp4"
+                if not clean_base.exists() and final_mp4.exists():
+                    shutil.copyfile(final_mp4, clean_base)
+
+                base_video = clean_base if clean_base.exists() else final_mp4
+                if proc.returncode == 0 and overlay_webm.exists() and overlay_webm.stat().st_size > 0 and base_video.exists():
+                    composite_cmd = [
+                        "ffmpeg", "-y",
+                        "-i", str(base_video),
+                        "-c:v", "libvpx-vp9",
+                        "-i", str(overlay_webm),
+                        "-filter_complex", "[0:v][1:v]overlay=0:0:shortest=1",
+                        "-c:v", "libx264",
+                        "-preset", "fast",
+                        "-crf", "18",
+                        "-pix_fmt", "yuv420p",
+                        "-c:a", "aac",
+                        "-b:a", "192k",
+                        "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                        "-movflags", "+faststart",
+                        str(final_mp4)
+                    ]
+                    comp_proc = subprocess.run(composite_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+                    if comp_proc.returncode == 0 and final_mp4.exists() and final_mp4.stat().st_size > 0:
+                        remotion_used = True
+                        logger.info(f"[Captions] Successfully rendered clip {clip_id} using headless Remotion engine + FFmpeg composite")
+                    else:
+                        logger.warning(f"[Captions] FFmpeg Remotion composite failed: {comp_proc.stderr[:200]}, falling back to libass")
                 else:
                     logger.warning(f"[Captions] Remotion returned {proc.returncode}: {proc.stderr[:200]}, falling back to libass")
             except Exception as e:
                 logger.warning(f"[Captions] Remotion execution error: {e}, falling back to libass")
 
     if not remotion_used:
-        ass_content = generate_ass_subtitles(payload.blocks, payload.preset_style or "hormozi", payload.layout)
+        active_hook = payload.hook_headline if payload.hook_headline is not None else clip.hook_headline
+        active_hook_style = payload.hook_style if payload.hook_style is not None else (clip.hook_style or "white_banner")
+        ass_content = generate_ass_subtitles(
+            blocks=payload.blocks,
+            preset_style=payload.preset_style or clip.caption_style or "hormozi",
+            layout=payload.layout,
+            hook_headline=active_hook,
+            hook_style=active_hook_style,
+            clip_duration=float(clip.duration or 60.0),
+        )
         ass_path = clip_dir / f"captions_{uuid.uuid4().hex[:6]}.ass"
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write(ass_content)
@@ -1661,7 +1744,13 @@ async def burn_clip_captions_endpoint(
         clip.output_path = str(final_mp4)
         if payload.preset_style:
             clip.caption_style = payload.preset_style
-        clip.transcript_segment = json.dumps(payload.blocks)
+        if payload.hook_headline is not None:
+            clip.hook_headline = payload.hook_headline
+        if payload.hook_style is not None:
+            clip.hook_style = payload.hook_style
+        if payload.blocks:
+            clip.transcript_segment = json.dumps(payload.blocks)
+
         clip.publish_status = "draft"
         clip.publish_error = None
         clip.publish_stage = None
@@ -1689,4 +1778,99 @@ async def burn_clip_captions_endpoint(
             "duration": clip.duration,
             "message": "Full-length captioned video successfully burned, drafted to library, and ready to publish!"
         }
+
+
+def render_clip_hook_and_captions_sync(
+    clip_id: str,
+    output_path: str,
+    duration: float,
+    hook_headline: Optional[str] = None,
+    hook_style: str = "white_banner",
+    caption_style: str = "hormozi",
+    blocks: Optional[List[Dict[str, Any]]] = None,
+    clean_base_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Renders the persistent viral hook heading and/or kinetic captions server-side with FFmpeg libass.
+    Guarantees clean_base.mp4 preservation for non-destructive re-rendering.
+    """
+    final_mp4 = Path(output_path)
+    clip_dir = final_mp4.parent
+    clip_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_base = Path(clean_base_path) if clean_base_path else (clip_dir / "clean_base.mp4")
+    if not clean_base.exists() and final_mp4.exists():
+        shutil.copyfile(final_mp4, clean_base)
+    src_file = clean_base if clean_base.exists() else final_mp4
+
+    ass_content = generate_ass_subtitles(
+        blocks=blocks or [],
+        preset_style=caption_style or "hormozi",
+        hook_headline=hook_headline,
+        hook_style=hook_style,
+        clip_duration=duration,
+    )
+    ass_path = clip_dir / f"hook_{uuid.uuid4().hex[:6]}.ass"
+    with open(ass_path, "w", encoding="utf-8") as f:
+        f.write(ass_content)
+
+    fonts_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+    ass_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
+    if fonts_dir.exists():
+        fonts_escaped = str(fonts_dir).replace("\\", "/").replace(":", r"\:")
+        vf_param = f"ass=filename='{ass_escaped}':fontsdir='{fonts_escaped}'"
+    else:
+        vf_param = f"ass=filename='{ass_escaped}'"
+
+    temp_render = clip_dir / f"render_{uuid.uuid4().hex[:6]}.mp4"
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", str(src_file),
+        "-vf", vf_param,
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "18",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+        "-movflags", "+faststart",
+        str(temp_render)
+    ]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
+        if proc.returncode != 0:
+            logger.error(f"[HookRenderer] FFmpeg burn error: {proc.stderr}")
+            raise RuntimeError(f"FFmpeg subtitle burn failed: {proc.stderr[-300:]}")
+
+        shutil.move(str(temp_render), str(final_mp4))
+
+        # Re-generate thumbnail at 2s
+        thumb_path = clip_dir / "thumbnail.jpg"
+        thumb_cmd = [
+            "ffmpeg", "-y",
+            "-ss", "00:00:02",
+            "-i", str(final_mp4),
+            "-vframes", "1",
+            "-q:v", "2",
+            str(thumb_path)
+        ]
+        subprocess.run(thumb_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        return {
+            "status": "success",
+            "output_path": str(final_mp4),
+            "thumbnail_path": str(thumb_path) if thumb_path.exists() else None,
+        }
+    finally:
+        if ass_path.exists():
+            try:
+                ass_path.unlink()
+            except Exception:
+                pass
+        if temp_render.exists():
+            try:
+                temp_render.unlink()
+            except Exception:
+                pass
+
 

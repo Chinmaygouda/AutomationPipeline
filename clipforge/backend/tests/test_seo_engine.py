@@ -132,3 +132,28 @@ def test_generate_shorts_seo_sync_wrapper():
         assert isinstance(result, dict)
         assert result["title"].endswith("#Shorts")
         assert len(result["title"]) <= 70
+        assert "hook_headline" in result
+        assert len(result["hook_headline"]) > 0
+
+
+def test_hook_headline_generation():
+    from backend.services.seo_engine import generate_hook_headline_sync, _sanitize_hook_headline
+
+    # Test sanitization
+    dirty = "  \"\"**Speed can't believe GTA Added Family Shop #Shorts**\"\"  "
+    cleaned = _sanitize_hook_headline(dirty)
+    assert "**" not in cleaned
+    assert '"' not in cleaned
+    assert "#shorts" not in cleaned.lower()
+    assert "Speed can't believe GTA Added Family Shop" in cleaned
+
+    # Test generator helper
+    hook = generate_hook_headline_sync(
+        transcript_text="Look at the chickens fighting over here bro this is insane",
+        source_title="Speed Plays GTA 6",
+        channel_name="IShowSpeed",
+    )
+    assert isinstance(hook, str)
+    assert len(hook) > 0
+    assert len(hook) <= 80
+

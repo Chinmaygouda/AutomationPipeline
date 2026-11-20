@@ -2214,6 +2214,8 @@ export interface LiveStreamClipItem {
   publish_stage?: string | null;
   grace_period_expires_at?: string | null;
   caption_style?: string | null;
+  hook_headline?: string | null;
+  hook_style?: string | null;
   transcript_segment?: string | null;
   tags?: string | null;
   youtube_short_id?: string | null;
@@ -2320,9 +2322,12 @@ export const updateClipDetails = (
     tags?: string;
     transcript_segment?: string;
     caption_style?: string;
+    hook_headline?: string;
+    hook_style?: string;
+    re_render_hook?: boolean;
   }
 ) =>
-  request<{ message: string }>(`/api/clips/${encodeURIComponent(clipId)}`, {
+  request<{ message: string; hook_headline?: string; hook_style?: string }>(`/api/clips/${encodeURIComponent(clipId)}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
   });
@@ -2334,6 +2339,8 @@ export const burnClipCaptions = (
     preset_style?: string;
     layout?: any;
     full_text?: string;
+    hook_headline?: string;
+    hook_style?: string;
   }
 ) =>
   request<{ status: string; clip_id: string; output_path: string; thumbnail_path: string; message: string }>(
@@ -2343,6 +2350,7 @@ export const burnClipCaptions = (
       body: JSON.stringify(data),
     }
   );
+
 
 
 

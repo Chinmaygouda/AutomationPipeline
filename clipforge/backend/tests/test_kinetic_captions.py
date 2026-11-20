@@ -131,3 +131,38 @@ def test_layout_scale_and_norm_y():
     assert ",123," in ass
     # margin_v: (1.0 - 0.8) * 1920 = 384
     assert ",384,1" in ass
+
+
+def test_hook_headline_persistent_overlay_ass():
+    from backend.api.routes.captions import format_hook_ass_text
+
+    # Test line break formatting for long viral headlines
+    long_hook = "Speed can't believe GTA Added Speed's Family Shop in the Game 🤯🔥"
+    formatted = format_hook_ass_text(long_hook, max_chars_per_line=34)
+    assert r"\N" in formatted
+
+    short_hook = "Chicken fight in GTA 6 😭"
+    assert format_hook_ass_text(short_hook) == short_hook
+
+    # Test ASS script generation with HookWhiteBanner
+    blocks = [{"text": "LOOK AT THAT", "start": 0.0, "end": 2.0}]
+    ass_white = generate_ass_subtitles(
+        blocks=blocks,
+        preset_style="hormozi",
+        hook_headline=long_hook,
+        hook_style="white_banner",
+        clip_duration=45.0,
+    )
+    assert "Style: HookWhiteBanner" in ass_white
+    assert "Dialogue: 1,0:00:00.00,0:00:45.00,HookWhiteBanner" in ass_white
+
+    # Test ASS script generation with HookTopClean
+    ass_clean = generate_ass_subtitles(
+        blocks=[],
+        hook_headline="Realistic game 🥀",
+        hook_style="top_clean",
+        clip_duration=30.0,
+    )
+    assert "Style: HookTopClean" in ass_clean
+    assert "Dialogue: 1,0:00:00.00,0:00:30.00,HookTopClean,,0,0,0,,Realistic game 🥀" in ass_clean
+
