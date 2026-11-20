@@ -1201,7 +1201,7 @@ async def resolve_youtube_stream_url(url: str) -> str:
         "yt-dlp",
         "--extractor-args", "youtube:player_client=android,web",
         "-g",
-        "-f", "18/best[ext=mp4]/best/b",
+        "-f", "best[ext=mp4]/best/18/b",
         "--no-playlist",
         "--quiet",
     ]
@@ -1224,19 +1224,24 @@ async def resolve_youtube_stream_url(url: str) -> str:
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
+        _PREVIEW_STREAM_CACHE.pop(yt_id, None)
         raise HTTPException(status_code=504, detail="Resolving YouTube stream URL timed out")
 
     if proc.returncode != 0:
+        _PREVIEW_STREAM_CACHE.pop(yt_id, None)
         err_msg = stderr.decode(errors="replace")[:300] if stderr else "Failed to extract stream"
         raise HTTPException(status_code=502, detail=f"yt-dlp stream extraction failed: {err_msg}")
 
     lines = stdout.decode().strip().splitlines()
     direct_url = lines[0].strip() if lines else ""
     if not direct_url.startswith("http"):
+        _PREVIEW_STREAM_CACHE.pop(yt_id, None)
         raise HTTPException(status_code=502, detail="No valid stream URL returned by yt-dlp")
 
-    # Cache for 1 hour
-    _PREVIEW_STREAM_CACHE[yt_id] = (direct_url, now + 3600.0)
+    # Set live stream cache TTL to 60.0s for .m3u8 / live URLs; standard VOD is cached for 1 hour
+    is_live = ".m3u8" in direct_url.lower() or "manifest" in direct_url.lower() or "live" in direct_url.lower()
+    ttl = 60.0 if is_live else 3600.0
+    _PREVIEW_STREAM_CACHE[yt_id] = (direct_url, now + ttl)
     return direct_url
 
 
@@ -1247,9 +1252,15 @@ async def stream_youtube_preview(url: str, request: Request):
     Enables native HTML5 <video> playback and live 60fps <canvas> rendering in Gaming Studio.
     Supports direct progressive MP4 and fragmented MP4 via FFmpeg for HLS streams.
     """
-    stream_url = await resolve_youtube_stream_url(url)
+    yt_id = extract_youtube_id(url)
+    try:
+        stream_url = await resolve_youtube_stream_url(url)
+    except Exception:
+        if yt_id:
+            _PREVIEW_STREAM_CACHE.pop(yt_id, None)
+        raise
 
-    is_hls = ".m3u8" in stream_url or "m3u8" in stream_url.lower()
+    is_hls = "m3u8" in stream_url.lower() or "manifest" in stream_url.lower() or "/hls" in stream_url.lower()
     if is_hls:
         if request.method == "HEAD":
             from fastapi.responses import Response
@@ -1265,7 +1276,6 @@ async def stream_youtube_preview(url: str, request: Request):
 
         ffmpeg_cmd = [
             "ffmpeg",
-            "-re",
             "-i", stream_url,
             "-c:v", "copy",
             "-c:a", "aac",
@@ -1273,26 +1283,49 @@ async def stream_youtube_preview(url: str, request: Request):
             "-movflags", "frag_keyframe+empty_moov+default_base_moof",
             "pipe:1"
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *ffmpeg_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *ffmpeg_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL
+            )
+        except Exception as e:
+            if yt_id:
+                _PREVIEW_STREAM_CACHE.pop(yt_id, None)
+            raise HTTPException(status_code=502, detail=f"FFmpeg live transcoding failed to start: {str(e)}")
 
         async def hls_stream_generator():
+            first_chunk = True
             try:
                 while True:
                     chunk = await proc.stdout.read(65536)
                     if not chunk:
+                        await proc.wait()
+                        if first_chunk and proc.returncode != 0:
+                            if yt_id:
+                                _PREVIEW_STREAM_CACHE.pop(yt_id, None)
                         break
+                    first_chunk = False
                     yield chunk
+            except Exception:
+                if yt_id:
+                    _PREVIEW_STREAM_CACHE.pop(yt_id, None)
+                raise
             finally:
                 if proc.returncode is None:
                     try:
                         proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    except Exception:
+                        pass
+                    try:
                         await proc.wait()
                     except Exception:
                         pass
+                if first_chunk and proc.returncode != 0:
+                    if yt_id:
+                        _PREVIEW_STREAM_CACHE.pop(yt_id, None)
 
         return StreamingResponse(
             hls_stream_generator(),
@@ -1317,8 +1350,18 @@ async def stream_youtube_preview(url: str, request: Request):
     try:
         upstream_req = client.build_request(request.method, stream_url, headers=headers)
         upstream_resp = await client.send(upstream_req, stream=True)
+        if upstream_resp.status_code >= 400:
+            if yt_id:
+                _PREVIEW_STREAM_CACHE.pop(yt_id, None)
+            await upstream_resp.aclose()
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"Upstream returned HTTP {upstream_resp.status_code}")
     except Exception as e:
+        if yt_id:
+            _PREVIEW_STREAM_CACHE.pop(yt_id, None)
         await client.aclose()
+        if isinstance(e, HTTPException):
+            raise
         raise HTTPException(status_code=502, detail=f"Failed to connect to video stream: {str(e)}")
 
     response_headers = {
@@ -1343,6 +1386,10 @@ async def stream_youtube_preview(url: str, request: Request):
         try:
             async for chunk in upstream_resp.aiter_bytes(chunk_size=65536):
                 yield chunk
+        except Exception:
+            if yt_id:
+                _PREVIEW_STREAM_CACHE.pop(yt_id, None)
+            raise
         finally:
             await upstream_resp.aclose()
             await client.aclose()

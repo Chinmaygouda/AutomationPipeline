@@ -1261,16 +1261,44 @@ def format_ass_time(sec: float) -> str:
 
 
 EMOJI_KEYWORDS: Dict[str, str] = {
-    "fire": "🔥", "lit": "🔥", "hot": "🔥",
-    "crazy": "😱", "insane": "😱", "omg": "😱", "wow": "😱", "what": "😱",
-    "win": "🏆", "winner": "🏆", "won": "🏆", "gg": "🏆",
-    "car": "🚗", "drive": "🚗", "fast": "🚗", "speed": "🚗",
-    "money": "💰", "cash": "💰", "dollar": "💰", "rich": "💰",
-    "dead": "💀", "kill": "💀", "died": "💀", "rip": "💀",
-    "gta": "🎮", "game": "🎮", "play": "🎮",
-    "police": "🚨", "cop": "🚨", "busted": "🚨",
-    "run": "🏃", "running": "🏃",
-    "love": "❤️", "heart": "❤️",
+    # High-energy / Viral Triggers
+    "fire": "🔥", "lit": "🔥", "hot": "🔥", "flame": "🔥", "burn": "🔥",
+    "crazy": "😱", "insane": "😱", "omg": "😱", "omfg": "😱", "wow": "😱", "what": "😱",
+    "shocking": "🤯", "mindblown": "🤯", "unbelievable": "🤯", "genius": "🧠",
+    "goat": "🐐", "epic": "⚡", "legendary": "⚡", "power": "⚡", "magic": "✨",
+    
+    # Gaming & Action Triggers
+    "gta": "🎮", "game": "🎮", "gaming": "🎮", "play": "🎮", "player": "🎮",
+    "clutch": "🎯", "headshot": "🎯", "aim": "🎯", "target": "🎯", "sniper": "🎯",
+    "kill": "💀", "dead": "💀", "died": "💀", "rip": "💀", "wasted": "💀", "destroy": "💥",
+    "boss": "👑", "king": "👑", "pro": "👑", "champion": "👑", "god": "👑",
+    "win": "🏆", "winner": "🏆", "won": "🏆", "victory": "🏆", "trophy": "🏆", "gg": "🏆",
+    "first": "🥇", "record": "🏅", "best": "⭐", "star": "⭐",
+    
+    # Cars, Driving & Speed
+    "car": "🚗", "drive": "🚗", "driving": "🚗", "ride": "🚗", "street": "🚗",
+    "fast": "🏎️", "speed": "🏎️", "race": "🏎️", "racing": "🏎️", "turbo": "🏎️", "drift": "🏎️",
+    "porsche": "🏎️", "lambo": "🏎️", "ferrari": "🏎️", "supercar": "🏎️",
+    "crash": "💥", "boom": "💥", "smash": "💥", "hit": "💥", "blast": "💥",
+    
+    # Money, Wealth & Success
+    "money": "💰", "cash": "💰", "dollar": "💰", "rich": "💰", "million": "💰", "billion": "💰",
+    "profit": "📈", "stonks": "📈", "crypto": "🪙", "bitcoin": "🪙", "bag": "💼", "pay": "💳",
+    
+    # Police, Law & Danger
+    "police": "🚨", "cop": "🚨", "cops": "🚨", "busted": "🚨", "siren": "🚨", "alarm": "🚨",
+    "jail": "⛓️", "danger": "⚠️", "warning": "⚠️", "trap": "🪤", "escape": "🏃",
+    "run": "🏃", "running": "🏃", "chase": "🏃",
+    
+    # Humor, Comedy & Reactions
+    "lol": "😂", "lmao": "😂", "haha": "😂", "funny": "😂", "laugh": "😂", "rofl": "🤣",
+    "skull": "💀", "bro": "💀", "bruh": "💀", "clown": "🤡", "sus": "👀", "look": "👀",
+    
+    # Emotion, Love & Friendship
+    "love": "❤️", "heart": "❤️", "bhai": "🤝", "friend": "🤝", "team": "🤝", "homie": "🤝",
+    "sad": "😢", "cry": "😭", "tears": "😭", "angry": "😡", "rage": "🤬",
+    "secret": "🤫", "quiet": "🤫", "shh": "🤫", "idea": "💡", "time": "⏳", "wait": "⏳",
+    "rocket": "🚀", "moon": "🚀", "up": "🚀", "fly": "✈️", "plane": "✈️",
 }
 
 
@@ -1311,54 +1339,60 @@ def generate_ass_subtitles(blocks: list, preset_style: str = "hormozi", layout: 
     style_lower = (preset_style or "hormozi").lower()
 
     # Defaults (Hormozi Bold: Electric Yellow & Green Pop)
-    font_name = "Montserrat"
+    font_name = "Montserrat Black"
     font_size = 82
     primary_color = "&H00FFFFFF"    # White (&HAABBGGRR)
     highlight_color = "&H0000FFFF"  # Electric Yellow
     outline_color = "&H00000000"    # Black
-    back_color = "&H80000000"       # Semi-transparent shadow
-    outline_w = 12
-    shadow_w = 4
+    back_color = "&H90000000"       # Semi-transparent shadow
+    outline_w = 16
+    shadow_w = 6
     margin_v = 280
     alignment = 2                   # Bottom-center
     pop_scale = 118                 # 118% scale pop
+    angle = 0
+    spacing = 1
 
     if "beast" in style_lower:
         font_name = "Bangers"
-        font_size = 94
+        font_size = 96
         primary_color = "&H0000FFFF"   # Canary Yellow
         highlight_color = "&H000000FF" # High-Energy Crimson Red
-        outline_w = 14
-        shadow_w = 5
+        outline_w = 18
+        shadow_w = 6
         pop_scale = 122
+        angle = -2
+        spacing = 1
     elif "cyber" in style_lower or "neon" in style_lower:
         font_name = "Anton"
-        font_size = 86
+        font_size = 88
         primary_color = "&H00FFFF00"   # Cyan
         highlight_color = "&H00FF00FF" # Neon Magenta
-        outline_w = 10
-        shadow_w = 8
+        outline_w = 12
+        shadow_w = 12
         back_color = "&H40FF00AA"      # Neon aura glow
         pop_scale = 118
+        spacing = 1
     elif "devin" in style_lower:
-        font_name = "Montserrat"
+        font_name = "Montserrat Black"
         font_size = 76
         primary_color = "&H00FFFFFF"   # Clean Modern White
         highlight_color = "&H00FFFF00" # Modern Cyan Highlight
         outline_w = 8
-        shadow_w = 2
+        shadow_w = 3
         pop_scale = 112
         margin_v = 250
     elif "bold_stroke" in style_lower or "heavy" in style_lower or "stroke" in style_lower:
         font_name = "Impact"
-        font_size = 90
+        font_size = 92
         primary_color = "&H00FFFFFF"   # High-Visibility White
-        highlight_color = "&H0000FFFF" # Vivid Yellow
-        outline_w = 16                 # Ultra heavy 360 stroke
-        shadow_w = 3
+        highlight_color = "&H0000D7FF" # Metallic Gold (BGR: FF D7 00)
+        outline_w = 20                 # Ultra heavy 360 stroke
+        shadow_w = 4
         pop_scale = 116
+        spacing = 1
     elif "minimal" in style_lower or "clean" in style_lower:
-        font_name = "Montserrat"
+        font_name = "Montserrat Black"
         font_size = 64
         primary_color = "&H00FFFFFF"
         highlight_color = "&H00E0E0E0"
@@ -1367,10 +1401,10 @@ def generate_ass_subtitles(blocks: list, preset_style: str = "hormozi", layout: 
         pop_scale = 106
         margin_v = 220
     elif "submagic" in style_lower:
-        font_name = "Montserrat"
-        font_size = 82
+        font_name = "Montserrat Black"
+        font_size = 84
         highlight_color = "&H0000FF00" # Neon Green
-        outline_w = 11
+        outline_w = 14
         pop_scale = 120
 
     if layout and isinstance(layout, dict):
@@ -1396,11 +1430,17 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size},{primary_color},&H000000FF,{outline_color},{back_color},-1,0,0,0,100,100,0,0,1,{outline_w},{shadow_w},{alignment},40,40,{margin_v},1
+Style: Default,{font_name},{font_size},{primary_color},&H000000FF,{outline_color},{back_color},-1,0,0,0,100,100,{spacing},{angle},1,{outline_w},{shadow_w},{alignment},40,40,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+    def _clean_ass_bgr(col_val: str) -> str:
+        clean = col_val.replace("&H", "").replace("&", "")
+        if len(clean) == 8:
+            clean = clean[2:]
+        return f"&H{clean}&"
+
     dialogues = []
     for block in blocks:
         block_start = float(block.get("start", 0))
@@ -1460,8 +1500,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                         if "hormozi" in style_lower and any(kw in wt.lower() for kw in ["gta", "win", "fast", "money", "op", "bhai", "omg", "best", "crazy"]):
                             active_highlight = "&H0000FF00"  # Neon green accent
 
-                        pop_tag = f"{{\\c{active_highlight}&\\t(0,60,\\fscx{pop_scale}\\fscy{pop_scale})\\t(60,130,\\fscx100\\fscy100)}}"
-                        styled_w = f"{pop_tag}{wt}{{\\c{primary_color}&}}"
+                        pop_tag = f"{{\\c{_clean_ass_bgr(active_highlight)}\\t(0,60,\\fscx{pop_scale}\\fscy{pop_scale})\\t(60,130,\\fscx100\\fscy100)}}"
+                        styled_w = f"{pop_tag}{wt}{{\\c{_clean_ass_bgr(primary_color)}}}"
                         if emoji:
                             styled_w = f"{styled_w} {emoji}"
                         line_parts.append(styled_w)
@@ -1507,11 +1547,14 @@ async def burn_clip_captions_endpoint(
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write(ass_content)
 
-    # Resolve fonts directory for libass font matching
+    # Resolve fonts directory for libass font matching (with Windows colon escaping)
     fonts_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
-    fonts_param = f":fontsdir='{str(fonts_dir).replace(chr(92), '/')}'" if fonts_dir.exists() else ""
-    ass_str = str(ass_path).replace("\\", "/")
-    vf_param = f"ass='{ass_str}'{fonts_param}"
+    ass_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
+    if fonts_dir.exists():
+        fonts_escaped = str(fonts_dir).replace("\\", "/").replace(":", r"\:")
+        vf_param = f"ass=filename='{ass_escaped}':fontsdir='{fonts_escaped}'"
+    else:
+        vf_param = f"ass=filename='{ass_escaped}'"
 
     try:
         # If parent video source is available, cut & burn directly from source in 1 pass
@@ -1529,6 +1572,7 @@ async def burn_clip_captions_endpoint(
                 "-pix_fmt", "yuv420p",
                 "-c:a", "aac",
                 "-b:a", "192k",
+                "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
                 "-movflags", "+faststart",
                 str(final_mp4)
             ]

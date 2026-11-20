@@ -134,17 +134,7 @@ export default function LiveGamingRegionSelector({
           }
           if (typeof data.info.currentTime === 'number') {
             const ytTime = data.info.currentTime;
-            // Only update from YouTube if video is paused, avoiding seek loops while live video plays smoothly
-            if (!videoRef.current || videoRef.current.paused) {
-              setCurrentTime(ytTime);
-            }
-            if (videoRef.current && !videoRef.current.paused && isPlaying) {
-              // Only sync if there is a massive jump (e.g. user manually scrubbed by > 4.0s)
-              // and the video is not currently seeking
-              if (!videoRef.current.seeking && Math.abs(videoRef.current.currentTime - ytTime) > 4.0 && ytTime > 0) {
-                videoRef.current.currentTime = ytTime;
-              }
-            }
+            setCurrentTime(ytTime);
           }
           if (typeof data.info.duration === 'number' && data.info.duration > 0) {
             setDuration(data.info.duration);
@@ -155,7 +145,7 @@ export default function LiveGamingRegionSelector({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [isPlaying]);
+  }, []);
 
   const handleIframeLoad = () => {
     if (iframeRef.current?.contentWindow) {
@@ -181,7 +171,7 @@ export default function LiveGamingRegionSelector({
 
   const handleTimeUpdate = () => {
     const video = videoRef.current;
-    if (video) setCurrentTime(video.currentTime);
+    if (video && !effectiveVideoId) setCurrentTime(video.currentTime);
   };
 
   // Click on background of player to toggle playback when not dragging ROI boxes

@@ -30,6 +30,10 @@ def test_emoji_keyword_detection():
     assert _get_word_emoji("GTA") == "🎮"
     assert _get_word_emoji("WINNER") == "🏆"
     assert _get_word_emoji("car") == "🚗"
+    assert _get_word_emoji("turbo") == "🏎️"
+    assert _get_word_emoji("clutch") == "🎯"
+    assert _get_word_emoji("million") == "💰"
+    assert _get_word_emoji("mindblown") == "🤯"
     assert _get_word_emoji("regular") == ""
 
 

@@ -152,26 +152,73 @@ async function verifyLiveStreamGamingSelector() {
     assert.ok(boxAfter.x > boxBefore.x, 'Box position must update after drag');
 
     // 7. Verify 9:16 Composite Canvas and Moving Preview
-    console.log('[Verify] Checking 9:16 Composite Canvas...');
+    console.log('[Verify] Checking 9:16 Composite Canvas and actively moving frames...');
     const canvas = page.locator('#gaming-composite-canvas');
     await canvas.waitFor({ state: 'visible', timeout: 10000 });
 
-    // Wait for video player to be ready
     const videoPlayer = page.locator('#live-gaming-source-video-player');
-    if (await videoPlayer.count() > 0) {
-      const readyState = await videoPlayer.evaluate(v => v.readyState);
-      console.log(`  HTML5 videoPlayer readyState: ${readyState}`);
-    }
+    await videoPlayer.waitFor({ state: 'attached', timeout: 15000 });
 
-    // Sample canvas pixel data
-    const pixelData = await canvas.evaluate(c => {
-      const ctx = c.getContext('2d');
-      if (!ctx) return null;
-      const d = ctx.getImageData(c.width / 2, c.height / 2, 1, 1).data;
-      return [d[0], d[1], d[2], d[3]];
-    });
-    console.log(`  Canvas center pixel RGBA: [${pixelData?.join(', ')}]`);
-    assert.ok(pixelData && pixelData[3] > 0, 'Canvas must contain rendered pixels with alpha > 0');
+    // Ensure video element has readyState >= 2 and is playing without seek stall
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#live-gaming-source-video-player');
+      return v && v.readyState >= 2 && !v.paused;
+    }, { timeout: 15000 });
+
+    const readyState1 = await videoPlayer.evaluate(v => v.readyState);
+    console.log(`  HTML5 videoPlayer initial readyState: ${readyState1}`);
+    assert.ok(readyState1 >= 2, `videoPlayer readyState must be >= 2, got ${readyState1}`);
+
+    // Sample canvas pixels function (sample a multi-point grid across the 9:16 canvas)
+    const sampleCanvasPixels = async () => {
+      return await canvas.evaluate(c => {
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        const coords = [
+          [c.width * 0.25, c.height * 0.25],
+          [c.width * 0.5, c.height * 0.25],
+          [c.width * 0.75, c.height * 0.25],
+          [c.width * 0.5, c.height * 0.5],
+          [c.width * 0.25, c.height * 0.75],
+          [c.width * 0.5, c.height * 0.75],
+          [c.width * 0.75, c.height * 0.75],
+        ];
+        return coords.flatMap(([x, y]) => {
+          const d = ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
+          return [d[0], d[1], d[2], d[3]];
+        });
+      });
+    };
+
+    const pixelSample1 = await sampleCanvasPixels();
+    console.log(`  Canvas pixel sample at t=0s (first 8 values): [${pixelSample1?.slice(0, 8).join(', ')}]`);
+    assert.ok(pixelSample1 && pixelSample1.length > 0, 'Canvas must produce valid pixel data');
+    assert.ok(pixelSample1.some(val => val > 0), 'Canvas must not be completely black or empty');
+
+    // Wait 2 consecutive seconds to verify moving frames
+    console.log('[Verify] Waiting 2 seconds to observe actively moving video frames on canvas...');
+    await page.waitForTimeout(2000);
+
+    const pixelSample2 = await sampleCanvasPixels();
+    console.log(`  Canvas pixel sample at t=2s (first 8 values): [${pixelSample2?.slice(0, 8).join(', ')}]`);
+    assert.ok(pixelSample2 && pixelSample2.length > 0, 'Second canvas pixel sample must be valid');
+
+    const readyState2 = await videoPlayer.evaluate(v => v.readyState);
+    console.log(`  HTML5 videoPlayer readyState after 2s playback: ${readyState2}`);
+    assert.ok(readyState2 >= 2, `videoPlayer readyState must remain >= 2, got ${readyState2}`);
+
+    // Check that frames are actively moving: pixelSample1 !== pixelSample2
+    const isMoving = pixelSample1.some((val, idx) => Math.abs(val - pixelSample2[idx]) > 0);
+    console.log(`  Active video motion verified (pixelSample1 !== pixelSample2): ${isMoving}`);
+    assert.ok(
+      isMoving,
+      'Composite canvas preview must actively update moving frames across consecutive seconds (not frozen on static poster)'
+    );
+
+    // Verify video element currentTime advanced
+    const timeAdvanced = await videoPlayer.evaluate(v => v.currentTime > 0);
+    console.log(`  HTML5 video currentTime advanced > 0: ${timeAdvanced}`);
+    assert.ok(timeAdvanced, 'HTML5 video currentTime must advance during playback');
 
     // Screenshot evidence
     const screenshotPath = 'clipforge/frontend/livestream_moving_preview_verified.png';
