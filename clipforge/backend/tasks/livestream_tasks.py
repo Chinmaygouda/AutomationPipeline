@@ -202,7 +202,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
 
         # 4. Download bounded time slice
         # Strategy A: Extract direct HLS stream URL and download slice via FFmpeg (fast & reliable)
-        stream_m3u8 = None
+        video_m3u8 = None
+        audio_m3u8 = None
         try:
             url_cmd = [
                 "yt-dlp",
@@ -213,21 +214,26 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             url_cmd.append(youtube_url)
             res_url = subprocess.run(url_cmd, capture_output=True, text=True, timeout=40)
             if res_url.returncode == 0 and res_url.stdout.strip():
-                lines = [l.strip() for l in res_url.stdout.strip().splitlines() if l.strip()]
-                if lines:
-                    stream_m3u8 = lines[-1]
+                lines = [l.strip() for l in res_url.stdout.strip().splitlines() if l.strip() and l.startswith("http")]
+                if len(lines) >= 2:
+                    video_m3u8 = lines[0]
+                    audio_m3u8 = lines[1]
+                elif len(lines) == 1:
+                    video_m3u8 = lines[0]
+                    audio_m3u8 = None
         except Exception as u_err:
             logger.warning(f"[LiveStreamTask] M3U8 URL extraction failed: {u_err}")
 
         # Maximum download timeout set to 1 hour (3600 seconds) as specifically required
         ff_timeout = 3600
 
-        if stream_m3u8 and stream_m3u8.startswith("http"):
+        primary_m3u8 = video_m3u8 or audio_m3u8
+        if primary_m3u8 and primary_m3u8.startswith("http"):
             # Inspect available rolling buffer duration in the HLS manifest
             avail_dur = 0.0
             try:
                 import urllib.request
-                m_req = urllib.request.Request(stream_m3u8, headers={"User-Agent": "Mozilla/5.0"})
+                m_req = urllib.request.Request(primary_m3u8, headers={"User-Agent": "Mozilla/5.0"})
                 manifest_text = urllib.request.urlopen(m_req, timeout=8).read().decode("utf-8")
                 durs = [float(l.split(":")[1].split(",")[0]) for l in manifest_text.splitlines() if l.startswith("#EXTINF:")]
                 if durs:
@@ -245,17 +251,32 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 seek_offset = start_sec
                 download_target_dur = chunk_seconds
 
-            logger.info(f"[LiveStreamTask] Downloading segment ({format_seconds(start_sec)} - {format_seconds(end_sec)}) directly from HLS manifest with ffmpeg (1-hour timeout)...")
-            ff_slice_cmd = [
-                "ffmpeg", "-y",
-                "-ss", str(seek_offset),
-                "-i", stream_m3u8,
-                "-t", str(download_target_dur),
-                "-c", "copy",
-                "-progress", "pipe:1",
-                "-nostats",
-                str(segment_video_path)
-            ]
+            logger.info(f"[LiveStreamTask] Downloading video+audio segment ({format_seconds(start_sec)} - {format_seconds(end_sec)}) directly from HLS manifest with ffmpeg (1-hour timeout)...")
+            
+            if video_m3u8 and audio_m3u8:
+                ff_slice_cmd = [
+                    "ffmpeg", "-y",
+                    "-ss", str(seek_offset), "-i", video_m3u8,
+                    "-ss", str(seek_offset), "-i", audio_m3u8,
+                    "-t", str(download_target_dur),
+                    "-c", "copy",
+                    "-map", "0:v:0",
+                    "-map", "1:a:0",
+                    "-progress", "pipe:1",
+                    "-nostats",
+                    str(segment_video_path)
+                ]
+            else:
+                ff_slice_cmd = [
+                    "ffmpeg", "-y",
+                    "-ss", str(seek_offset),
+                    "-i", primary_m3u8,
+                    "-t", str(download_target_dur),
+                    "-c", "copy",
+                    "-progress", "pipe:1",
+                    "-nostats",
+                    str(segment_video_path)
+                ]
             
             import time
             t_start = time.time()
