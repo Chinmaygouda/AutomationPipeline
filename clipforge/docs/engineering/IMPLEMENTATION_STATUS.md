@@ -1341,6 +1341,25 @@
   7. Strict Invariant Gate: `GamingSelectionModal.tsx` remains 100% untouched with 0 git diff.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
 
+---
+
+### Milestone 65: Automated Kinetic Spoken Captions in Livestream Extraction (2026-11-20)
+- Objective:
+  Automatically burn both the top persistent viral curiosity-gap hook heading AND synchronized, kinetic spoken captions directly into `final.mp4` on livestream clip extraction, while preserving `clean_base.mp4` for non-destructive re-renders.
+- Implementation Details:
+  1. In `clipforge/backend/tasks/livestream_tasks.py`:
+     - Filtered and mapped `transcript_segments` overlapping the clip interval `[c_start_local, c_end_local]` to local relative word timestamps `[0, c_dur]`.
+     - Preserved Whisper word-level timing offsets so kinetic animated subtitles highlight speech accurately.
+     - Passed `blocks=clip_blocks` to `render_clip_hook_and_captions_sync`, triggering simultaneous ASS subtitle generation for both the top hook banner and the selected kinetic spoken caption preset (e.g. `hormozi`, `mrbeast`).
+  2. In-Memory Worker Refresh:
+     - Restarted `clipforge_worker` container to load updated bytecode.
+- Verification Evidence:
+  1. Backend Kinetic Captions & SEO Suite: `pytest test_kinetic_captions.py test_seo_engine.py`: **17/17 PASSED (100%)**.
+  2. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  3. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  4. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
 
 
 

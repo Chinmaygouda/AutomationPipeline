@@ -620,7 +620,36 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 final_desc = f"{c_win['text']}\n\nCaptured live from {youtube_url}"
                 final_tags = json.dumps(["Shorts", "gaming", "viral"])
 
-            # 2. Render persistent viral hook overlay (White Banner / Top Clean) onto final.mp4
+            # Map transcript segments overlapping this clip window to local relative timestamps [0, c_dur]
+            clip_blocks = []
+            for s in transcript_segments:
+                s_st = s.get("start", 0.0)
+                s_en = s.get("end", 0.0)
+                if s_en > c_start_local and s_st < c_end_local:
+                    local_st = max(0.0, s_st - c_start_local)
+                    local_en = min(c_dur, s_en - c_start_local)
+                    if local_en > local_st and s.get("text", "").strip():
+                        block_dict = {
+                            "start": local_st,
+                            "end": local_en,
+                            "text": s.get("text", "").strip(),
+                        }
+                        if "words" in s and isinstance(s["words"], list):
+                            local_words = []
+                            for w in s["words"]:
+                                w_st = w.get("start", s_st)
+                                w_en = w.get("end", s_en)
+                                if w_en > c_start_local and w_st < c_end_local:
+                                    local_words.append({
+                                        "word": w.get("word", ""),
+                                        "start": max(0.0, w_st - c_start_local),
+                                        "end": min(c_dur, w_en - c_start_local),
+                                    })
+                            if local_words:
+                                block_dict["words"] = local_words
+                        clip_blocks.append(block_dict)
+
+            # 2. Render persistent viral hook overlay (White Banner / Top Clean) AND kinetic speech captions onto final.mp4
             try:
                 from backend.api.routes.captions import render_clip_hook_and_captions_sync
                 burn_res = render_clip_hook_and_captions_sync(
@@ -630,7 +659,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     hook_headline=generated_hook,
                     hook_style="white_banner",
                     caption_style=channel_caption_style,
-                    blocks=[],  # Hook banner persistent overlay
+                    blocks=clip_blocks,  # Automatically burns spoken captions + top viral hook!
                     clean_base_path=str(clean_base_path),
                 )
                 if burn_res.get("thumbnail_path"):

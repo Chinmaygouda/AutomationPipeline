@@ -1921,5 +1921,21 @@ Every agent must respect these immutable invariants:
   6. Next.js Production Build (`npm run build`): **16/16 routes pre-rendered with 0 errors**.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 18. Automated Kinetic Spoken Captions in Livestream Extraction (2026-11-20)
+- **Objective:**
+  - Automatically burn both the top persistent viral curiosity-gap hook heading AND synchronized, kinetic spoken captions directly into `final.mp4` on livestream clip extraction, while preserving `clean_base.mp4` for non-destructive re-renders.
+- **Root Cause & Technical Resolution:**
+  - `livestream_tasks.py` previously passed `blocks=[]` to `render_clip_hook_and_captions_sync`, rendering only the top hook banner.
+  - Implemented local segment mapping from Whisper's `transcript_segments` overlapping `[c_start_local, c_end_local]`, converting absolute timestamps to relative `[0, c_dur]` offsets along with word-level timing.
+  - Passed `blocks=clip_blocks` so FFmpeg libass burns both the top viral banner and word-highlighted speech subtitles directly into `final.mp4`.
+- **Verification Evidence:**
+  1. Backend Kinetic Captions & SEO Suite: `pytest test_kinetic_captions.py test_seo_engine.py`: **17/17 PASSED (100%)**.
+  2. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  3. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  4. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 
