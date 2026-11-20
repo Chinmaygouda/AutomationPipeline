@@ -94,6 +94,7 @@ class BurnClipCaptionsRequest(BaseModel):
     preset_style: Optional[str] = "hormozi"
     layout: Optional[Dict[str, Any]] = None
     full_text: Optional[str] = None
+    engine: Optional[str] = "auto"  # "auto", "ass", or "remotion"
 
 
 # ── Constants for Deterministic Break Scoring ────────────────────────────────
@@ -1542,64 +1543,107 @@ async def burn_clip_captions_endpoint(
     final_mp4 = clip_dir / "final.mp4"
     thumb_path = clip_dir / "thumb_a.jpg"
 
-    ass_content = generate_ass_subtitles(payload.blocks, payload.preset_style or "hormozi", payload.layout)
-    ass_path = clip_dir / f"captions_{uuid.uuid4().hex[:6]}.ass"
-    with open(ass_path, "w", encoding="utf-8") as f:
-        f.write(ass_content)
+    remotion_used = False
+    if payload.engine == "remotion" or (payload.preset_style and "remotion" in payload.preset_style.lower()):
+        remotion_script = Path(__file__).resolve().parent.parent.parent / "remotion" / "render_captions.mjs"
+        if remotion_script.exists():
+            transcript_json = clip_dir / "remotion_transcript.json"
+            with open(transcript_json, "w", encoding="utf-8") as f:
+                json.dump({"blocks": payload.blocks}, f)
 
-    # Resolve fonts directory for libass font matching (with Windows colon escaping)
-    fonts_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
-    ass_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
-    if fonts_dir.exists():
-        fonts_escaped = str(fonts_dir).replace("\\", "/").replace(":", r"\:")
-        vf_param = f"ass=filename='{ass_escaped}':fontsdir='{fonts_escaped}'"
-    else:
-        vf_param = f"ass=filename='{ass_escaped}'"
+            preset_key = payload.preset_style or "submagic"
+            if "submagic" in preset_key.lower():
+                remotion_preset = "submagic"
+            elif "karaoke" in preset_key.lower():
+                remotion_preset = "karaoke"
+            elif "cyber" in preset_key.lower() or "neon" in preset_key.lower() or "glitch" in preset_key.lower():
+                remotion_preset = "neon_glitch"
+            elif "box" in preset_key.lower() or "news" in preset_key.lower():
+                remotion_preset = "two_line_box"
+            else:
+                remotion_preset = "submagic"
 
-    try:
-        # If parent video source is available, cut & burn directly from source in 1 pass
-        if video_row and video_row.local_path and Path(video_row.local_path).exists():
-            src_file = Path(video_row.local_path)
-            cmd = [
-                "ffmpeg", "-y",
-                "-ss", str(clip.start_time or 0),
-                "-i", str(src_file),
-                "-t", str(clip.duration or 60),
-                "-vf", vf_param,
-                "-c:v", "libx264",
-                "-preset", "fast",
-                "-crf", "18",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
-                "-movflags", "+faststart",
-                str(final_mp4)
+            remotion_cmd = [
+                "node", str(remotion_script),
+                f"--input={str(transcript_json)}",
+                f"--output={str(final_mp4)}",
+                f"--preset={remotion_preset}"
             ]
+            try:
+                proc = subprocess.run(remotion_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240)
+                if proc.returncode == 0 and final_mp4.exists() and final_mp4.stat().st_size > 0:
+                    remotion_used = True
+                    logger.info(f"[Captions] Successfully rendered clip {clip_id} using headless Remotion engine")
+                else:
+                    logger.warning(f"[Captions] Remotion returned {proc.returncode}: {proc.stderr[:200]}, falling back to libass")
+            except Exception as e:
+                logger.warning(f"[Captions] Remotion execution error: {e}, falling back to libass")
+
+    if not remotion_used:
+        ass_content = generate_ass_subtitles(payload.blocks, payload.preset_style or "hormozi", payload.layout)
+        ass_path = clip_dir / f"captions_{uuid.uuid4().hex[:6]}.ass"
+        with open(ass_path, "w", encoding="utf-8") as f:
+            f.write(ass_content)
+
+        # Resolve fonts directory for libass font matching (with Windows colon escaping)
+        fonts_dir = Path(__file__).resolve().parent.parent.parent / "assets" / "fonts"
+        ass_escaped = str(ass_path).replace("\\", "/").replace(":", r"\:")
+        if fonts_dir.exists():
+            fonts_escaped = str(fonts_dir).replace("\\", "/").replace(":", r"\:")
+            vf_param = f"ass=filename='{ass_escaped}':fontsdir='{fonts_escaped}'"
         else:
-            clean_base = clip_dir / "clean_base.mp4"
-            if not clean_base.exists() and final_mp4.exists():
-                shutil.copyfile(final_mp4, clean_base)
-            src_file = clean_base if clean_base.exists() else final_mp4
-            cmd = [
-                "ffmpeg", "-y",
-                "-i", str(src_file),
-                "-vf", vf_param,
-                "-c:v", "libx264",
-                "-preset", "fast",
-                "-crf", "18",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
-                "-movflags", "+faststart",
-                str(final_mp4)
-            ]
+            vf_param = f"ass=filename='{ass_escaped}'"
 
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
-        if proc.returncode != 0:
-            logger.error(f"FFmpeg burn captions error: {proc.stderr}")
-            raise HTTPException(status_code=500, detail=f"FFmpeg subtitle burn failed: {proc.stderr[-300:]}")
+        try:
+            # If parent video source is available, cut & burn directly from source in 1 pass
+            if video_row and video_row.local_path and Path(video_row.local_path).exists():
+                src_file = Path(video_row.local_path)
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-ss", str(clip.start_time or 0),
+                    "-i", str(src_file),
+                    "-t", str(clip.duration or 60),
+                    "-vf", vf_param,
+                    "-c:v", "libx264",
+                    "-preset", "fast",
+                    "-crf", "18",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                    "-movflags", "+faststart",
+                    str(final_mp4)
+                ]
+            else:
+                clean_base = clip_dir / "clean_base.mp4"
+                if not clean_base.exists() and final_mp4.exists():
+                    shutil.copyfile(final_mp4, clean_base)
+                src_file = clean_base if clean_base.exists() else final_mp4
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-i", str(src_file),
+                    "-vf", vf_param,
+                    "-c:v", "libx264",
+                    "-preset", "fast",
+                    "-crf", "18",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                    "-movflags", "+faststart",
+                    str(final_mp4)
+                ]
+
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180)
+            if proc.returncode != 0:
+                logger.error(f"FFmpeg burn captions error: {proc.stderr}")
+                raise HTTPException(status_code=500, detail=f"FFmpeg subtitle burn failed: {proc.stderr[-300:]}")
+        finally:
+            if ass_path.exists():
+                try:
+                    ass_path.unlink()
+                except Exception:
+                    pass
 
         # Update thumbnail at 2 seconds
         thumb_cmd = [
@@ -1645,10 +1689,4 @@ async def burn_clip_captions_endpoint(
             "duration": clip.duration,
             "message": "Full-length captioned video successfully burned, drafted to library, and ready to publish!"
         }
-    finally:
-        if ass_path.exists():
-            try:
-                ass_path.unlink()
-            except Exception:
-                pass
 
