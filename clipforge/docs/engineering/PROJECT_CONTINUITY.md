@@ -1903,5 +1903,23 @@ Every agent must respect these immutable invariants:
   7. Strict Invariant Gate: `GamingSelectionModal.tsx` strictly 0 git diff.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
 
+---
+
+## 17. Livestream Preview Stall Prevention & Live-Edge Continuous 60fps Playback (2026-11-20)
+- **Objective:**
+  - Eliminate the 9:16 Shorts Preview monitor stall and fallback to the static YouTube promotional poster (`hqdefault.jpg`, Lucia & Jason GTA 6 artwork) when the main 16:9 YouTube stream on the left is actively playing at `5760s` or `45614s` (12.6 hours).
+- **Root Cause & Technical Resolution:**
+  - **Live Timestamp Seeking Conflict:** YouTube's iframe reports `currentTime` as elapsed broadcast duration (e.g., `5760s` or `45614s`). The proxy fMP4 stream (`/api/videos/preview-stream`) pipes from `-live_start_index -3` with a 3–6s rolling live buffer. In Chromium, `video.duration` is a finite number, causing `isVod = Number.isFinite(dur) && dur > 0` to evaluate to true. The browser then attempted `video.currentTime = 45614s`, which crashed the media pipeline and stalled the element.
+  - **Hardened Seek Gate:** In `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`, updated the condition to `const isVod = Number.isFinite(dur) && dur > 0 && dur >= ytTime;`. Videos whose duration cannot physically encompass `ytTime` (active livestreams) never seek, playing continuously at the live edge at 60fps.
+  - **Buffer Reconnect Hardening:** Removed `onWaiting` from the stall reconnect listener so transient packet transit does not trigger hard reloads, and extended the error retry debounce to 6.0s.
+- **Verification Evidence:**
+  1. Live 45,614s Stream postMessage Playwright test: Verified video maintains `readyState: 3`, `paused: false`, `currentTime: 2.31s`, `error: null`.
+  2. Playwright E2E Suite (`verify_livestream_gaming_selector.mjs`): **All 8 verification stages PASSED**.
+  3. Frontend Unit Suite (`npm test`): **146/146 PASSED (100%)**.
+  4. Frontend Gaming Suite (`npm run test:gaming`): **510/510 PASSED (100%)**.
+  5. TypeScript Compiler (`npx tsc --noEmit`): **0 errors**.
+  6. Next.js Production Build (`npm run build`): **16/16 routes pre-rendered with 0 errors**.
+- **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 

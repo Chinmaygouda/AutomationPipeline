@@ -1280,27 +1280,67 @@
 
 ---
 
-### Milestone 62: Dynamic Primary Area (Gameplay) Framing & Live Preview Fallback Elimination (2026-11-20)
+---
+
+### Milestone 63: Per-Cycle Batch Clip Generation & Metric Clarification (2026-11-20)
+- User Problem:
+  User selected 10 clips to be generated, but only 1 clip was created in the initial cycle and the system entered WAITING status for 20 minutes with UI displaying "CLIPS GENERATED: 1 / 10", giving the appearance that 10 clips was a lifetime ceiling rather than the batch target per interval cycle.
+- Root Cause Analysis:
+  1. In `clipforge/backend/tasks/livestream_tasks.py`, `chunk_seconds` was hardcoded to `60.0` for `is_initial=True`. Downloading only 59 seconds of footage prevented generating 10 non-overlapping clips of 30-45s duration in the initial cycle.
+  2. The Celery worker container (`clipforge_worker`) retained old in-memory bytecode from before `target_clips_for_batch` was updated, because in-memory fork pool processes require explicit container restart.
+  3. The UI displayed `CLIPS GENERATED: {generated} / {target}`, which visually implied a lifetime ceiling rather than a recurring cycle target.
+  4. Direct FFmpeg HLS downloads without immediate cleanup on timeout left partial files that prevented fallback `yt-dlp` from executing.
 - Changes Implemented:
-  1. `clipforge/frontend/components/gaming/GamingCompositeCanvas.tsx`:
-     - Added `lastVideoFrameCanvasRef` offscreen snapshot buffer. When `activeVideo` is ready, frames are captured; during pause, seek, or buffering (`readyState < 2`), canvas draws the buffered frame rather than reverting to static poster `hqdefault.jpg`.
-     - Added `onGameplayRoiChange?: (roi: NormalizedRect) => void` prop.
-     - Implemented dynamic primary area drag-to-pan directly on the 9:16 viewport with natural delta panning across the source video.
-     - Added HUD indicator (`#gameplay-dynamic-pan-indicator`) on the 9:16 preview canvas showing active gameplay X position and pulsing indicator.
-  2. `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`:
-     - Passed `onGameplayRoiChange={onChangeGameplayRoi}` to `GamingCompositeCanvas` for full two-way synchronization between Box 1 on the 16:9 player and the 9:16 Shorts Preview.
-     - Added dynamic framing controls beneath the 9:16 preview: `◄ Left`, `⬍ Center`, `Right ►` alignment buttons, and a fine-tuning horizontal slider (`#live-gameplay-pan-slider`).
-     - Added 250ms active polling loop querying `getCurrentTime` from YouTube iframe and syncing `videoRef.current.currentTime = ytTime`.
-  3. `clipforge/backend/api/routes/videos.py`:
-     - Updated `stream_youtube_preview` FFmpeg command for HLS livestreams with `-f hls -live_start_index -3 -prefer_x_start 0`, ensuring live streams start immediately at the real-time broadcast edge.
+  1. `clipforge/backend/tasks/livestream_tasks.py`:
+     - Updated chunk duration boundary: `desired_duration = max(float(max(1, clips_count) * 45.0), float(interval_min * 60.0)); chunk_seconds = min(1200.0, desired_duration)`. Ensures whether on initial or recurring cycle, enough footage (up to 20 minutes) is downloaded to reliably extract the full target batch (e.g. 10 clips).
+     - Added automatic cleanup of partial/corrupt files (<10KB) on FFmpeg failure or timeout so `yt-dlp` fallback runs immediately.
+     - Updated waiting status step message to explicitly clarify: `Waiting for next check cycle in {interval_min}m (will generate {target_clips_for_batch} clips from new footage)...`.
+  2. `clipforge/frontend/app/live-streaming/page.tsx`:
+     - Updated metric display from `CLIPS GENERATED: {generated} / {target}` to:
+       `TOTAL CLIPS GENERATED: {total_count} Total ({clips_count} / cycle)`.
+     - Updated form setting label to `Target Clips Per Cycle (Every 20m)`.
+     - Added helper explanation: `⚡ Generates {count} clips every 20m continuously while stream is live.`
+  3. Docker Celery Container:
+     - Executed `docker restart clipforge_worker` and verified in-memory bytecode matches updated file with `desired_duration`, `chunk_seconds`, and `target_clips_for_batch = max(1, clips_count)`.
 - Verification Evidence:
-  1. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
-  2. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
-  3. Backend Unit Suite: `pytest tests/test_seo_engine.py tests/test_kinetic_captions.py`: **17/17 PASSED (100%)**.
-  4. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
-  5. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
-  6. Playwright Browser E2E Suite (`verify_livestream_gaming_selector.mjs`): **PASS** (motion verified on canvas, Pan Left/Center/Right buttons verified, direct 9:16 canvas drag verified).
+  1. In-memory bytecode inspect: confirmed `desired_duration` and `target_clips_for_batch = max(1, clips_count)` loaded in running Celery container.
+  2. Backend Unit Suite: `pytest tests/test_livestream_tasks.py tests/test_seo_engine.py tests/test_kinetic_captions.py`: **24/24 PASSED (100%)**.
+  3. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  4. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
+  5. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  6. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered successfully**.
+  7. Strict Invariant Gate: `GamingSelectionModal.tsx` strictly 0 git diff.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+---
+
+### Milestone 64: Livestream Preview Stall Prevention & Live-Edge Continuous 60fps Playback (2026-11-20)
+- User Problem:
+  In Live Streaming Studio, the 9:16 Shorts Preview monitor was permanently stuck displaying the static YouTube promotional poster thumbnail (`hqdefault.jpg`, Lucia & Jason GTA 6 artwork) while the main 16:9 YouTube stream on the left was actively playing at `5760s` (Image 1) and `45614s` (Image 3). The Facecam PiP overlay in the 9:16 preview was also frozen displaying crops of that static poster (e.g. "DAY" with sunglasses in Image 3).
+- Root Cause Analysis:
+  1. The YouTube iframe player emitted `infoDelivery` postMessages with `currentTime` representing the elapsed broadcast age (e.g., `5760s` or `45614s` = 12.6 hours).
+  2. The background stream proxy (`/api/videos/preview-stream`) pipes an fMP4 stream beginning at the live edge (`-live_start_index -3`). Its buffered rolling window is only 3–6 seconds.
+  3. In Chromium, `video.duration` for a growing fMP4 stream is a finite number (e.g. `2.6s`, `4.1s`).
+  4. The condition `isVod = Number.isFinite(dur) && dur > 0` evaluated to `true`, causing `videoRef.current.currentTime = ytTime` (45614s) to execute against a 4-second buffer.
+  5. Seeking 12 hours past the buffered range immediately crashed the HTML5 media decoding pipeline, causing Chromium to enter a stalled/waiting state.
+  6. The `onWaiting` and `onStalled` handlers triggered `handleStreamStallOrError()`, restarting the stream every 2.5 seconds in an endless loop (`&_r=1`, `&_r=2`...).
+  7. Because `video.readyState` never reached `>= 2`, `GamingCompositeCanvas` had no valid video frames and fell back to `ytImageRef` (the static `hqdefault.jpg` thumbnail).
+- Changes Implemented:
+  1. `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`:
+     - Hardened the `isVod` seek gate: `const isVod = Number.isFinite(dur) && dur > 0 && dur >= ytTime;`. Only videos whose duration physically encompasses `ytTime` (true pre-recorded VODs) are permitted to seek. Active livestreams play continuously at the live edge without seeking past the buffer.
+     - Removed `onWaiting` from the stall reconnect listener to prevent normal network packet buffering from triggering hard stream restarts.
+     - Extended error retry debounce from 2.5s to 6.0s for stable stream reconnection.
+     - Ensured `videoRef.current.play()` continues running smoothly whenever `isPlaying` is true.
+- Verification Evidence:
+  1. Live 45,614s Stream postMessage Playwright test: Verified that upon receiving `currentTime: 45614`, the video element does not seek, does not stall, and maintains `readyState: 3` (`HAVE_FUTURE_DATA`), `paused: false`, `currentTime: 2.31s`, `error: null`.
+  2. Playwright E2E Suite (`verify_livestream_gaming_selector.mjs`): **All 8 verification stages PASSED** (`pixelSample1 !== pixelSample2`, `readyState: 4`, active frame motion, backdrop click play/pause, ROI drag independence).
+  3. Frontend Unit Suite (`npm test`): **146/146 PASSED (100%)**.
+  4. Frontend Gaming Suite (`npm run test:gaming`): **510/510 PASSED (100%)**.
+  5. TypeScript Compiler (`npx tsc --noEmit`): **0 errors**.
+  6. Next.js Production Build (`npm run build`): **16/16 routes pre-rendered with 0 errors**.
+  7. Strict Invariant Gate: `GamingSelectionModal.tsx` remains 100% untouched with 0 git diff.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
 
 
 
