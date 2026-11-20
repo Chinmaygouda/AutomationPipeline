@@ -60,6 +60,11 @@ export interface RenderOffsets {
 export type FacecamPreset = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 /**
+ * Facecam clipping shape presets.
+ */
+export type FacecamShape = 'squircle' | 'circle' | 'chamfer' | 'rectangle';
+
+/**
  * Corner and edge resize handles for interactive bounding boxes.
  */
 export type ResizeHandle = 'nw' | 'ne' | 'se' | 'sw' | 'n' | 's' | 'e' | 'w';
@@ -83,8 +88,12 @@ export interface GamingLayoutConfig {
   facecam_roi: NormalizedRect;
   facecam_placement: FacecamPreset | 'custom';
   facecam_output_rect?: NormalizedRect | null;
+  facecam_shape?: FacecamShape;
   canvas_width?: number;
   canvas_height?: number;
+  hook_heading_enabled?: boolean;
+  hook_heading_style?: 'white_banner' | 'top_clean' | 'none';
+  hook_heading_rect?: NormalizedRect | null;
 }
 
 /**

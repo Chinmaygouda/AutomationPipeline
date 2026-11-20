@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   NormalizedRect,
   FacecamPreset,
+  FacecamShape,
   ResizeHandle,
   MIN_ROI_SIZE,
   applyDrag,
@@ -36,9 +37,17 @@ export interface LiveGamingRegionSelectorProps {
   facecamRoi: NormalizedRect;
   facecamPlacement: FacecamPreset | 'custom';
   facecamOutputRect: NormalizedRect;
+  facecamShape?: FacecamShape;
+  hookHeadingEnabled?: boolean;
+  hookHeadingStyle?: 'white_banner' | 'top_clean' | 'none';
+  hookHeadingRect?: NormalizedRect;
   onChangeGameplayRoi: (rect: NormalizedRect) => void;
   onChangeFacecamRoi: (rect: NormalizedRect) => void;
   onChangePlacement: (preset: FacecamPreset | 'custom', rect: NormalizedRect) => void;
+  onChangeFacecamShape?: (shape: FacecamShape) => void;
+  onChangeHookHeadingEnabled?: (enabled: boolean) => void;
+  onChangeHookHeadingStyle?: (style: 'white_banner' | 'top_clean' | 'none') => void;
+  onChangeHookHeadingRect?: (rect: NormalizedRect) => void;
   onResetBoxes: () => void;
   onStartMonitoring?: () => void;
   isStarting?: boolean;
@@ -54,9 +63,17 @@ export default function LiveGamingRegionSelector({
   facecamRoi,
   facecamPlacement,
   facecamOutputRect,
+  facecamShape = 'squircle',
+  hookHeadingEnabled = true,
+  hookHeadingStyle = 'white_banner',
+  hookHeadingRect = { x: 0.1, y: 0.04, width: 0.8, height: 0.08 },
   onChangeGameplayRoi,
   onChangeFacecamRoi,
   onChangePlacement,
+  onChangeFacecamShape,
+  onChangeHookHeadingEnabled,
+  onChangeHookHeadingStyle,
+  onChangeHookHeadingRect,
   onResetBoxes,
   onStartMonitoring,
   isStarting = false,
@@ -103,6 +120,65 @@ export default function LiveGamingRegionSelector({
   const sourceVideoUrl = targetStreamUrl
     ? `/api/videos/preview-stream?url=${encodeURIComponent(targetStreamUrl)}${streamRetryCount > 0 ? `&_r=${streamRetryCount}` : ''}`
     : '';
+
+  // Fallback high-resolution thumbnail candidate cascade (maxresdefault -> sddefault -> hqdefault)
+  const [iframeFailed, setIframeFailed] = useState<boolean>(false);
+  const [activeThumbnailUrl, setActiveThumbnailUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIframeFailed(false);
+  }, [effectiveVideoId]);
+
+  useEffect(() => {
+    const targetId = effectiveVideoId || (thumbnailUrl ? extractYouTubeVideoId(thumbnailUrl) : null);
+    const candidates: string[] = [];
+    if (targetId) {
+      candidates.push(
+        `https://img.youtube.com/vi/${targetId}/maxresdefault.jpg`,
+        `https://img.youtube.com/vi/${targetId}/sddefault.jpg`,
+        `https://img.youtube.com/vi/${targetId}/hqdefault.jpg`
+      );
+    }
+    if (thumbnailUrl && !candidates.includes(thumbnailUrl)) {
+      candidates.push(thumbnailUrl);
+    }
+
+    if (candidates.length === 0) {
+      setActiveThumbnailUrl(null);
+      return;
+    }
+
+    let isMounted = true;
+    const tryLoad = (idx: number) => {
+      if (idx >= candidates.length || !isMounted) {
+        if (isMounted && candidates.length > 0) {
+          setActiveThumbnailUrl(candidates[candidates.length - 1]);
+        }
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        if (!isMounted) return;
+        // YouTube returns a 120x90 placeholder when high-res is unavailable
+        if (img.naturalWidth > 120 && img.naturalHeight > 90) {
+          setActiveThumbnailUrl(candidates[idx]);
+        } else {
+          tryLoad(idx + 1);
+        }
+      };
+      img.onerror = () => {
+        if (!isMounted) return;
+        tryLoad(idx + 1);
+      };
+      img.src = candidates[idx];
+    };
+
+    tryLoad(0);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [effectiveVideoId, thumbnailUrl]);
 
   const handleStreamStallOrError = () => {
     if (streamRetryTimerRef.current) return;
@@ -825,14 +901,15 @@ export default function LiveGamingRegionSelector({
               cursor: dragState ? 'move' : 'pointer',
             }}
           >
-            {/* Background Stream Visual (Iframe or Thumbnail or Placeholder) */}
-            {effectiveVideoId ? (
+            {/* Background Stream Visual (Iframe or High-Res Thumbnail Cascade or Placeholder) */}
+            {effectiveVideoId && !iframeFailed ? (
               <iframe
                 ref={iframeRef}
                 id="live-gaming-youtube-preview-frame"
                 src={`https://www.youtube.com/embed/${effectiveVideoId}?enablejsapi=1&origin=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}&rel=0&playsinline=1`}
                 title="Livestream Source Preview"
                 onLoad={handleIframeLoad}
+                onError={() => setIframeFailed(true)}
                 style={{
                   position: 'absolute',
                   inset: 0,
@@ -844,10 +921,18 @@ export default function LiveGamingRegionSelector({
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 allowFullScreen
               />
-            ) : thumbnailUrl ? (
+            ) : (activeThumbnailUrl || thumbnailUrl) ? (
               <img
-                src={thumbnailUrl}
+                src={activeThumbnailUrl || thumbnailUrl || ''}
                 alt="Stream Preview"
+                onError={() => {
+                  const targetId = effectiveVideoId || (thumbnailUrl ? extractYouTubeVideoId(thumbnailUrl) : null);
+                  if (targetId && activeThumbnailUrl?.includes('maxresdefault.jpg')) {
+                    setActiveThumbnailUrl(`https://img.youtube.com/vi/${targetId}/sddefault.jpg`);
+                  } else if (targetId && activeThumbnailUrl?.includes('sddefault.jpg')) {
+                    setActiveThumbnailUrl(`https://img.youtube.com/vi/${targetId}/hqdefault.jpg`);
+                  }
+                }}
                 style={{ width: '100%', height: '100%', objectFit: 'contain' }}
               />
             ) : (
@@ -949,8 +1034,8 @@ export default function LiveGamingRegionSelector({
                   boxShadow: activeTool === 'gameplay' ? '0 0 16px rgba(16, 185, 129, 0.3)' : 'none',
                   cursor: 'move',
                   pointerEvents: 'auto',
-                  borderRadius: 4,
-                  transition: 'opacity 0.15s ease',
+                  borderRadius: facecamShape === 'circle' ? '50%' : facecamShape === 'squircle' ? 12 : 2,
+                  transition: 'all 0.15s ease',
                   opacity: 1,
                 }}
               >
@@ -1004,8 +1089,8 @@ export default function LiveGamingRegionSelector({
                   boxShadow: activeTool === 'facecam' ? '0 0 16px rgba(245, 158, 11, 0.3)' : 'none',
                   cursor: 'move',
                   pointerEvents: 'auto',
-                  borderRadius: 4,
-                  transition: 'opacity 0.15s ease',
+                  borderRadius: facecamShape === 'circle' ? '50%' : facecamShape === 'squircle' ? 12 : 2,
+                  transition: 'all 0.15s ease',
                   opacity: 1,
                 }}
               >
@@ -1112,6 +1197,10 @@ export default function LiveGamingRegionSelector({
               facecamRoi={facecamRoi}
               facecamOutputRect={facecamOutputRect}
               facecamPlacement={facecamPlacement}
+              facecamShape={facecamShape}
+              hookHeadingEnabled={hookHeadingEnabled}
+              hookHeadingStyle={hookHeadingStyle}
+              hookHeadingRect={hookHeadingRect}
               youtubeVideoId={effectiveVideoId}
               showPresets={false}
               showReset={false}
@@ -1119,6 +1208,7 @@ export default function LiveGamingRegionSelector({
                 onChangePlacement(preset || 'custom', rect);
               }}
               onGameplayRoiChange={setPreviewGameplayRoi}
+              onChangeHookHeadingRect={onChangeHookHeadingRect}
             />
           </div>
 
@@ -1230,6 +1320,45 @@ export default function LiveGamingRegionSelector({
             />
           </div>
 
+          {/* Secondary Area (Facecam) Shape Selector */}
+          <div style={{ width: '100%' }}>
+            <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
+              Secondary Area Shape
+            </label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              {([
+                { key: 'squircle', label: '🔲 Squircle' },
+                { key: 'circle', label: '⚪ Circle' },
+                { key: 'chamfer', label: '⚡ Cyber Chamfer' },
+                { key: 'rectangle', label: '⏹️ Classic Box' },
+              ] as const).map(({ key, label }) => {
+                const isSelected = (facecamShape || 'squircle') === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    id={`shape-btn-${key}`}
+                    onClick={() => onChangeFacecamShape?.(key)}
+                    style={{
+                      background: isSelected ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                      border: isSelected ? '1px solid #f59e0b' : '1px solid rgba(255, 255, 255, 0.08)',
+                      borderRadius: 6,
+                      padding: '5px 8px',
+                      color: isSelected ? '#fbbf24' : '#cbd5e1',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'center',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Facecam Placement Presets */}
           <div style={{ width: '100%' }}>
             <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
@@ -1269,6 +1398,92 @@ export default function LiveGamingRegionSelector({
                 );
               })}
             </div>
+          </div>
+
+          {/* Persistent On-Screen Hook Heading Controls (Box 3) */}
+          <div
+            id="hook-heading-controls-panel"
+            style={{
+              width: '100%',
+              padding: '10px 12px',
+              background: 'rgba(6, 182, 212, 0.08)',
+              borderRadius: 10,
+              border: '1px solid rgba(6, 182, 212, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <label style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span>🔥 Hook Heading (Box 3)</span>
+              </label>
+              <button
+                type="button"
+                id="toggle-hook-heading-btn"
+                onClick={() => onChangeHookHeadingEnabled?.(!hookHeadingEnabled)}
+                style={{
+                  background: hookHeadingEnabled ? 'rgba(6, 182, 212, 0.25)' : 'rgba(239, 68, 68, 0.2)',
+                  border: hookHeadingEnabled ? '1px solid #06b6d4' : '1px solid #ef4444',
+                  borderRadius: 6,
+                  padding: '3px 8px',
+                  color: hookHeadingEnabled ? '#38bdf8' : '#f87171',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {hookHeadingEnabled ? '✓ Enabled' : '✕ Disabled'}
+              </button>
+            </div>
+            <p style={{ fontSize: 10, color: '#94a3b8', margin: 0, lineHeight: 1.35 }}>
+              {hookHeadingEnabled
+                ? 'Drag & resize Box 3 on the 9:16 portrait preview to position above or below facecam.'
+                : 'Turned off. No persistent hook heading will be burned on the clip.'}
+            </p>
+            {hookHeadingEnabled && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <button
+                  type="button"
+                  id="hook-style-white-banner-btn"
+                  onClick={() => onChangeHookHeadingStyle?.('white_banner')}
+                  style={{
+                    background: hookHeadingStyle === 'white_banner' ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                    border: hookHeadingStyle === 'white_banner' ? '1px solid #ffffff' : '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: 6,
+                    padding: '6px 8px',
+                    color: hookHeadingStyle === 'white_banner' ? '#ffffff' : '#cbd5e1',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  🏷️ White Banner
+                </button>
+                <button
+                  type="button"
+                  id="hook-style-top-clean-btn"
+                  onClick={() => onChangeHookHeadingStyle?.('top_clean')}
+                  style={{
+                    background: hookHeadingStyle === 'top_clean' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                    border: hookHeadingStyle === 'top_clean' ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
+                    borderRadius: 6,
+                    padding: '6px 8px',
+                    color: hookHeadingStyle === 'top_clean' ? '#38bdf8' : '#cbd5e1',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  ✨ Top Clean
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Start Clipping Action Button directly under Preview */}

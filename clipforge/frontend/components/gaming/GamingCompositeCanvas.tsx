@@ -4,6 +4,7 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import {
   NormalizedRect,
   FacecamPreset,
+  FacecamShape,
   ResizeHandle,
   DEFAULT_CANVAS_WIDTH,
   DEFAULT_CANVAS_HEIGHT,
@@ -17,6 +18,57 @@ import {
   toCanvasOverlay,
   calculateGameplayFraming,
 } from '@/lib/gamingCoordinates';
+
+/**
+ * Generates the canvas 2D path corresponding to a FacecamShape:
+ * - squircle: smooth superellipse/rounded rectangle
+ * - circle: floating circular disc
+ * - chamfer: 45-degree angled cyber corner cuts
+ * - rectangle: classic sharp rectangle
+ */
+export function drawFacecamShapePath(
+  ctx: CanvasRenderingContext2D,
+  shape: FacecamShape = 'squircle',
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  ctx.beginPath();
+  switch (shape) {
+    case 'circle': {
+      ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      break;
+    }
+    case 'chamfer': {
+      const c = Math.min(32, Math.max(12, Math.round(Math.min(w, h) * 0.14)));
+      ctx.moveTo(x + c, y);
+      ctx.lineTo(x + w - c, y);
+      ctx.lineTo(x + w, y + c);
+      ctx.lineTo(x + w, y + h - c);
+      ctx.lineTo(x + w - c, y + h);
+      ctx.lineTo(x + c, y + h);
+      ctx.lineTo(x, y + h - c);
+      ctx.lineTo(x, y + c);
+      ctx.closePath();
+      break;
+    }
+    case 'rectangle': {
+      ctx.rect(x, y, w, h);
+      break;
+    }
+    case 'squircle':
+    default: {
+      const r = Math.min(36, Math.max(16, Math.round(Math.min(w, h) * 0.18)));
+      if (typeof (ctx as any).roundRect === 'function') {
+        (ctx as any).roundRect(x, y, w, h, [r]);
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+      break;
+    }
+  }
+}
 
 export interface GamingCompositeCanvasProps {
   /** Reference to the active source <video> element */
@@ -63,6 +115,18 @@ export interface GamingCompositeCanvasProps {
   disabled?: boolean;
   /** Callback fired when primary gameplay crop is panned or adjusted in 9:16 preview */
   onGameplayRoiChange?: (roi: NormalizedRect) => void;
+  /** Secondary facecam clipping shape: squircle, circle, chamfer, rectangle */
+  facecamShape?: FacecamShape;
+  /** Whether on-screen persistent viral hook heading is enabled */
+  hookHeadingEnabled?: boolean;
+  /** Custom or preview text for hook heading */
+  hookHeadingText?: string;
+  /** Visual style: white_banner, top_clean, none */
+  hookHeadingStyle?: 'white_banner' | 'top_clean' | 'none';
+  /** Normalized bounding box for hook heading in 9:16 portrait viewport */
+  hookHeadingRect?: NormalizedRect;
+  /** Callback fired when hook heading is dragged or resized */
+  onChangeHookHeadingRect?: (rect: NormalizedRect) => void;
 }
 
 export default function GamingCompositeCanvas({
@@ -88,6 +152,12 @@ export default function GamingCompositeCanvas({
   showReset = true,
   disabled = false,
   onGameplayRoiChange,
+  facecamShape = 'squircle',
+  hookHeadingEnabled = true,
+  hookHeadingText,
+  hookHeadingStyle = 'white_banner',
+  hookHeadingRect = { x: 0.1, y: 0.04, width: 0.8, height: 0.08 },
+  onChangeHookHeadingRect,
 }: GamingCompositeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -96,7 +166,7 @@ export default function GamingCompositeCanvas({
   const lastVideoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasCapturedVideoFrameRef = useRef<boolean>(false);
 
-  // Optional frame preview image for YouTube videos
+  // Optional frame preview image for YouTube videos (cascades from 1080p Full HD -> SD -> HQ)
   const ytImageRef = useRef<HTMLImageElement | null>(null);
   const [ytImageLoaded, setYtImageLoaded] = useState(false);
 
@@ -106,22 +176,44 @@ export default function GamingCompositeCanvas({
       setYtImageLoaded(false);
       return;
     }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      ytImageRef.current = img;
-      setYtImageLoaded(true);
-    };
-    img.onerror = () => {
-      const fallbackImg = new Image();
-      fallbackImg.crossOrigin = 'anonymous';
-      fallbackImg.onload = () => {
-        ytImageRef.current = fallbackImg;
-        setYtImageLoaded(true);
+
+    // High-resolution candidate cascade:
+    // 1. maxresdefault.jpg (1920x1080 / 1280x720 HD) - crystal clear preview
+    // 2. sddefault.jpg (640x480)
+    // 3. hqdefault.jpg (480x360)
+    const candidates = [
+      `https://img.youtube.com/vi/${youtubeVideoId}/maxresdefault.jpg`,
+      `https://img.youtube.com/vi/${youtubeVideoId}/sddefault.jpg`,
+      `https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`,
+    ];
+
+    let isMounted = true;
+    const tryLoad = (idx: number) => {
+      if (idx >= candidates.length || !isMounted) return;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (!isMounted) return;
+        // YouTube sometimes returns a 120x90 placeholder when maxres is unavailable
+        if (img.naturalWidth > 120 && img.naturalHeight > 90) {
+          ytImageRef.current = img;
+          setYtImageLoaded(true);
+        } else {
+          tryLoad(idx + 1);
+        }
       };
-      fallbackImg.src = `https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`;
+      img.onerror = () => {
+        if (!isMounted) return;
+        tryLoad(idx + 1);
+      };
+      img.src = candidates[idx];
     };
-    img.src = `https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`;
+
+    tryLoad(0);
+
+    return () => {
+      isMounted = false;
+    };
   }, [youtubeVideoId]);
 
   // Dragging state for Facecam PiP overlay
@@ -255,9 +347,7 @@ export default function GamingCompositeCanvas({
       );
     }
 
-    // 4. Layer 2: Facecam PiP Overlay (Smooth Squircle with drop shadow & border)
-    const facecamRadius = Math.min(36, Math.max(16, Math.round(Math.min(fDest.w, fDest.h) * 0.18)));
-
+    // 4. Layer 2: Facecam PiP Overlay (Squircle, Circle, Cyber Chamfer, Classic Rectangle)
     ctx.save();
     // Drop shadow
     ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
@@ -265,12 +355,7 @@ export default function GamingCompositeCanvas({
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 6;
 
-    ctx.beginPath();
-    if (typeof (ctx as any).roundRect === 'function') {
-      (ctx as any).roundRect(fDest.x, fDest.y, fDest.w, fDest.h, [facecamRadius]);
-    } else {
-      ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
-    }
+    drawFacecamShapePath(ctx, facecamShape, fDest.x, fDest.y, fDest.w, fDest.h);
     ctx.clip();
 
     ctx.drawImage(
@@ -290,15 +375,10 @@ export default function GamingCompositeCanvas({
     ctx.save();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
     ctx.lineWidth = 3;
-    ctx.beginPath();
-    if (typeof (ctx as any).roundRect === 'function') {
-      (ctx as any).roundRect(fDest.x, fDest.y, fDest.w, fDest.h, [facecamRadius]);
-    } else {
-      ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
-    }
+    drawFacecamShapePath(ctx, facecamShape, fDest.x, fDest.y, fDest.w, fDest.h);
     ctx.stroke();
     ctx.restore();
-  }, [videoRef, videoElement, ytImageLoaded, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight]);
+  }, [videoRef, videoElement, ytImageLoaded, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight, facecamShape]);
 
   useEffect(() => {
     renderFrame();
@@ -397,8 +477,8 @@ export default function GamingCompositeCanvas({
   const handleGameplayPointerDown = (e: React.PointerEvent) => {
     if (disabled || !onGameplayRoiChange) return;
     const target = e.target as HTMLElement;
-    // Don't intercept if clicking facecam PiP box or its handles
-    if (target.closest('#facecam-pip-overlay-box')) return;
+    // Don't intercept if clicking facecam PiP box, hook heading box, or handles
+    if (target.closest('#facecam-pip-overlay-box') || target.closest('#hook-heading-overlay-box')) return;
 
     e.preventDefault();
     setGameplayDragState({
@@ -458,6 +538,65 @@ export default function GamingCompositeCanvas({
       window.removeEventListener('pointercancel', handleWindowGameplayUp);
     };
   }, [gameplayDragState, disabled, onGameplayRoiChange]);
+
+  // ── Dynamic Hook Heading Box Drag & Resize Handlers ──
+  const [hookDragState, setHookDragState] = useState<{
+    type: 'move' | 'resize';
+    handle?: ResizeHandle;
+    startX: number;
+    startY: number;
+    initialRect: NormalizedRect;
+  } | null>(null);
+
+  const handleHookPointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
+    if (disabled || !onChangeHookHeadingRect) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const currentRect = hookHeadingRect || { x: 0.1, y: 0.04, width: 0.8, height: 0.08 };
+    setHookDragState({
+      type,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      initialRect: { ...currentRect },
+    });
+  };
+
+  useEffect(() => {
+    if (!hookDragState || disabled || !onChangeHookHeadingRect) return;
+
+    const handleWindowHookMove = (e: PointerEvent) => {
+      if (!containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const deltaX = (e.clientX - hookDragState.startX) / rect.width;
+      const deltaY = (e.clientY - hookDragState.startY) / rect.height;
+
+      if (hookDragState.type === 'move') {
+        const nextRect = applyDrag(hookDragState.initialRect, deltaX, deltaY);
+        onChangeHookHeadingRect(nextRect);
+      } else if (hookDragState.type === 'resize' && hookDragState.handle) {
+        const resized = calculateResize(hookDragState.initialRect, hookDragState.handle, deltaX, deltaY, 0.04);
+        const clamped = clampNormalizedRect(resized, 0.04);
+        onChangeHookHeadingRect(clamped);
+      }
+    };
+
+    const handleWindowHookUp = () => {
+      setHookDragState(null);
+    };
+
+    window.addEventListener('pointermove', handleWindowHookMove);
+    window.addEventListener('pointerup', handleWindowHookUp);
+    window.addEventListener('pointercancel', handleWindowHookUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowHookMove);
+      window.removeEventListener('pointerup', handleWindowHookUp);
+      window.removeEventListener('pointercancel', handleWindowHookUp);
+    };
+  }, [hookDragState, disabled, onChangeHookHeadingRect]);
 
   useEffect(() => {
     if (!dragState || disabled) return;
@@ -632,8 +771,11 @@ export default function GamingCompositeCanvas({
                 boxSizing: 'border-box',
                 pointerEvents: 'auto',
                 touchAction: 'none',
+                borderRadius: facecamShape === 'circle' ? '50%' : facecamShape === 'squircle' ? '1rem' : '0px',
               }}
-              className="border-2 border-amber-400/90 rounded-2xl shadow-xl group hover:border-amber-300 transition-[border-color]"
+              className={`border-2 border-amber-400/90 shadow-xl group hover:border-amber-300 transition-[border-color] ${
+                facecamShape === 'circle' ? 'rounded-full' : facecamShape === 'squircle' ? 'rounded-2xl' : 'rounded-none'
+              }`}
             >
               {/* PiP Badge Label */}
               <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-2 py-0.5 rounded-tl-xl rounded-br-lg pointer-events-none tracking-tight uppercase shadow-sm">
@@ -685,6 +827,95 @@ export default function GamingCompositeCanvas({
                     aria-label="Resize facecam from bottom-left handle"
                     onPointerDown={(e) => handlePointerDown(e, 'resize', 'sw')}
                     className="absolute -bottom-1.5 -left-1.5 w-3.5 h-3.5 bg-white border-2 border-amber-500 rounded-sm cursor-nesw-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Interactive Hook Heading Overlay Box (Box 3) */}
+          {hookHeadingEnabled && hookHeadingStyle !== 'none' && (
+            <div
+              id="hook-heading-overlay-box"
+              tabIndex={disabled ? -1 : 0}
+              role="region"
+              aria-label="Hook Heading overlay. Drag to reposition."
+              onPointerDown={(e) => handleHookPointerDown(e, 'move')}
+              style={{
+                position: 'absolute',
+                left: `${(hookHeadingRect?.x ?? 0.1) * 100}%`,
+                top: `${(hookHeadingRect?.y ?? 0.04) * 100}%`,
+                width: `${(hookHeadingRect?.width ?? 0.8) * 100}%`,
+                height: `${(hookHeadingRect?.height ?? 0.08) * 100}%`,
+                cursor: disabled ? 'default' : 'move',
+                boxSizing: 'border-box',
+                pointerEvents: 'auto',
+                touchAction: 'none',
+              }}
+              className="border-2 border-cyan-400/90 rounded-xl shadow-2xl group hover:border-cyan-300 transition-[border-color] flex items-center justify-center select-none z-20"
+            >
+              {/* Badge Label */}
+              <div className="absolute -top-3 left-2 bg-cyan-500 text-slate-950 font-bold text-[9px] px-2 py-0.5 rounded-md pointer-events-none tracking-tight uppercase shadow-sm">
+                Box 3: Hook Heading
+              </div>
+
+              {/* Heading Text Content */}
+              <div
+                className={`w-full h-full flex items-center justify-center px-2 py-1 text-center font-black text-[12px] leading-tight transition-all pointer-events-none ${
+                  hookHeadingStyle === 'white_banner'
+                    ? 'bg-white text-slate-950 rounded-lg shadow-md border border-slate-200'
+                    : 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+                }`}
+                style={{
+                  fontFamily: 'Montserrat, Inter, system-ui, sans-serif',
+                  letterSpacing: '-0.02em',
+                }}
+              >
+                {hookHeadingText || "IShowSpeed can't believe this happened 💀"}
+              </div>
+
+              {/* 4 Corner Resize Handles */}
+              {!disabled && (
+                <>
+                  <div
+                    id="hook-handle-nw"
+                    data-handle="nw"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize hook heading from top-left handle"
+                    onPointerDown={(e) => handleHookPointerDown(e, 'resize', 'nw')}
+                    className="absolute -top-1.5 -left-1.5 w-3.5 h-3.5 bg-white border-2 border-cyan-500 rounded-sm cursor-nwse-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  <div
+                    id="hook-handle-ne"
+                    data-handle="ne"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize hook heading from top-right handle"
+                    onPointerDown={(e) => handleHookPointerDown(e, 'resize', 'ne')}
+                    className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5 bg-white border-2 border-cyan-500 rounded-sm cursor-nesw-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  <div
+                    id="hook-handle-se"
+                    data-handle="se"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize hook heading from bottom-right handle"
+                    onPointerDown={(e) => handleHookPointerDown(e, 'resize', 'se')}
+                    className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 bg-white border-2 border-cyan-500 rounded-sm cursor-nwse-resize shadow-md hover:scale-125 transition-transform"
+                    style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                  />
+                  <div
+                    id="hook-handle-sw"
+                    data-handle="sw"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Resize hook heading from bottom-left handle"
+                    onPointerDown={(e) => handleHookPointerDown(e, 'resize', 'sw')}
+                    className="absolute -bottom-1.5 -left-1.5 w-3.5 h-3.5 bg-white border-2 border-cyan-500 rounded-sm cursor-nesw-resize shadow-md hover:scale-125 transition-transform"
                     style={{ pointerEvents: 'auto', touchAction: 'none' }}
                   />
                 </>
