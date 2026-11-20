@@ -447,15 +447,21 @@ class LayoutEngine:
                 v_in = f"hflip_{i}"
 
             # 3. Scale
+            # 3. Scale & Optional Shape Mask (e.g. Squircle facecam)
+            mask_filter = ""
+            if getattr(r, 'corner_radius', 0) > 0:
+                rad = r.corner_radius
+                mask_filter = f",format=yuva420p,geq=lum='p(X,Y)':a='if(gt(hypot(max(0,X-(W-{rad}))+min(0,X-{rad}),max(0,Y-(H-{rad}))+min(0,Y-{rad})),{rad}),0,255)'"
+
             if r.scale_mode == ScaleMode.CONTAIN:
-                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=decrease,pad={r.w}:{r.h}:(ow-iw)/2:(oh-ih)/2:color=black[scaled_{i}]")
+                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=decrease,pad={r.w}:{r.h}:(ow-iw)/2:(oh-ih)/2:color=black{mask_filter}[scaled_{i}]")
             elif r.scale_mode == ScaleMode.FILL:
-                filters.append(f"[{v_in}]scale={r.w}:{r.h}[scaled_{i}]")
+                filters.append(f"[{v_in}]scale={r.w}:{r.h}{mask_filter}[scaled_{i}]")
             elif r.scale_mode == ScaleMode.CROP:
-                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=increase,crop={r.w}:{r.h}[scaled_{i}]")
+                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=increase,crop={r.w}:{r.h}{mask_filter}[scaled_{i}]")
             elif r.scale_mode == ScaleMode.FIT:
                 # Scale proportionally without adding any padding (relies on RegionModel x,y for placement)
-                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=decrease[scaled_{i}]")
+                filters.append(f"[{v_in}]scale={r.w}:{r.h}:force_original_aspect_ratio=decrease{mask_filter}[scaled_{i}]")
             
             # 4. Temporal Fades & PTS alignment for secondary overlays
             v_overlay = f"scaled_{i}"

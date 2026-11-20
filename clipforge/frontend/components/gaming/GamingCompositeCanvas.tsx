@@ -255,11 +255,24 @@ export default function GamingCompositeCanvas({
       );
     }
 
-    // 4. Layer 2: Facecam PiP Overlay (Bounded & Clipped)
+    // 4. Layer 2: Facecam PiP Overlay (Smooth Squircle with drop shadow & border)
+    const facecamRadius = Math.min(36, Math.max(16, Math.round(Math.min(fDest.w, fDest.h) * 0.18)));
+
     ctx.save();
+    // Drop shadow
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 6;
+
     ctx.beginPath();
-    ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
+    if (typeof (ctx as any).roundRect === 'function') {
+      (ctx as any).roundRect(fDest.x, fDest.y, fDest.w, fDest.h, [facecamRadius]);
+    } else {
+      ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
+    }
     ctx.clip();
+
     ctx.drawImage(
       sourceDrawable,
       fCrop.x,
@@ -271,6 +284,19 @@ export default function GamingCompositeCanvas({
       fDest.w,
       fDest.h
     );
+    ctx.restore();
+
+    // Floating outer glow border (aesthetic streamer style)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (typeof (ctx as any).roundRect === 'function') {
+      (ctx as any).roundRect(fDest.x, fDest.y, fDest.w, fDest.h, [facecamRadius]);
+    } else {
+      ctx.rect(fDest.x, fDest.y, fDest.w, fDest.h);
+    }
+    ctx.stroke();
     ctx.restore();
   }, [videoRef, videoElement, ytImageLoaded, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight]);
 
@@ -607,10 +633,10 @@ export default function GamingCompositeCanvas({
                 pointerEvents: 'auto',
                 touchAction: 'none',
               }}
-              className="border-2 border-amber-400/90 rounded-sm shadow-xl group hover:border-amber-300 transition-[border-color]"
+              className="border-2 border-amber-400/90 rounded-2xl shadow-xl group hover:border-amber-300 transition-[border-color]"
             >
               {/* PiP Badge Label */}
-              <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-1.5 py-0.5 rounded-br pointer-events-none tracking-tight uppercase shadow-sm">
+              <div className="absolute top-0 left-0 bg-amber-500 text-slate-950 font-bold text-[9px] px-2 py-0.5 rounded-tl-xl rounded-br-lg pointer-events-none tracking-tight uppercase shadow-sm">
                 Facecam PiP
               </div>
 

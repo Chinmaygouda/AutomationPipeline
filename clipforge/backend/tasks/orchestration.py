@@ -294,11 +294,11 @@ def stale_job_recovery_task():
             job.updated_at = now
             recovered += 1
 
-        # Also recover stale LiveStreamJob instances
+        # Also recover stale LiveStreamJob instances (allow up to 45m for heavy HLS downloads, Whisper & 10x 9:16 rendering)
         from backend.models.models import LiveStreamJob
         stale_live_jobs = session.query(LiveStreamJob).filter(
             LiveStreamJob.status == "processing",
-            LiveStreamJob.updated_at < (now - timedelta(minutes=5)),
+            LiveStreamJob.updated_at < (now - timedelta(minutes=45)),
         ).all()
         for l_job in stale_live_jobs:
             logger.warning(f"LiveStreamJob {l_job.id} is stale (>5m in processing). Transitioning to waiting.")

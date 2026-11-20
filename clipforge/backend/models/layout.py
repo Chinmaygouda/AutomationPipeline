@@ -102,6 +102,10 @@ class RegionModel(BaseModel):
     rotation_angle: float = Field(default=0.0, description="Rotation angle in degrees")
     scale_factor: float = Field(default=1.0, ge=0.1, le=5.0, description="Static scale/zoom factor")
     
+    # Rounded corner & mask shape attributes (e.g. Squircle facecam)
+    corner_radius: int = Field(default=0, ge=0, description="Corner radius for rounded/squircle masking")
+    mask_shape: Optional[str] = Field(default=None, description="Optional mask shape: squircle, circle, chamfer, rect")
+    
     @model_validator(mode='after')
     def validate_crop_coords(self):
         crop_coords = self.crop_coords

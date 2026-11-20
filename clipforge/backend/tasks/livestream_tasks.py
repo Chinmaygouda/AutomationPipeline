@@ -468,6 +468,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             job = session.query(LiveStreamJob).filter_by(id=job_id).first()
             if job:
                 job.current_step = "Extracting audio and transcribing speech..."
+                job.updated_at = datetime.now(timezone.utc)
                 session.commit()
 
         ffmpeg_audio_cmd = [
@@ -518,6 +519,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             job = session.query(LiveStreamJob).filter_by(id=job_id).first()
             if job:
                 job.current_step = "AI is analyzing highlights and viral moments..."
+                job.updated_at = datetime.now(timezone.utc)
                 session.commit()
 
         # Count existing clips for this job video
@@ -691,7 +693,9 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     if chk_job.reframe_mode:
                         reframe_mode = chk_job.reframe_mode
                     gaming_layout_json = chk_job.gaming_layout
+                    chk_job.status = "processing"
                     chk_job.current_step = f"Rendering 9:16 vertical short {idx + 1} of {len(selected_clip_windows)}..."
+                    chk_job.updated_at = datetime.now(timezone.utc)
                     session.commit()
 
             clip_id = str(uuid.uuid4())
@@ -1032,6 +1036,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 job.error_message = None
 
                 # Check if stream has ended or user stop was requested
+                next_check_countdown_sec = interval_min * 60
                 if job.stop_requested or job.status == "stopped":
                     job.status = "stopped"
                     job.current_step = "Monitoring stopped by user."
@@ -1041,9 +1046,22 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     job.current_step = "Livestream ended. All available footage processed and clips saved to library."
                     job.next_check_at = None
                 else:
-                    job.status = "waiting"
-                    job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
-                    job.current_step = f"Waiting for next check cycle in {interval_min}m (will generate {target_clips_for_batch} clips from new footage)..."
+                    # Contiguous Segment Backlog Queue:
+                    # Check if the stream has already broadcasted enough footage while this cycle was rendering
+                    available_lag = max(0.0, current_stream_duration - segment_end_timestamp)
+                    if available_lag >= interval_sec:
+                        # Full interval ready immediately in backlog! Zero waiting time.
+                        next_check_countdown_sec = 0
+                        job.status = "waiting"
+                        job.next_check_at = datetime.now(timezone.utc)
+                        job.current_step = f"Stream backlog ready ({format_seconds(available_lag)} new footage). Starting next cycle immediately (0s wait)..."
+                    else:
+                        remaining_sec = max(0.0, interval_sec - available_lag)
+                        next_check_countdown_sec = int(remaining_sec)
+                        job.status = "waiting"
+                        job.next_check_at = datetime.now(timezone.utc) + timedelta(seconds=next_check_countdown_sec)
+                        wait_mins = max(1, int(next_check_countdown_sec // 60))
+                        job.current_step = f"Waiting for next check cycle in {wait_mins}m (will generate {target_clips_for_batch} clips from new footage)..."
 
                 session.commit()
 
@@ -1052,11 +1070,11 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             with SyncSessionLocal() as session:
                 job = session.query(LiveStreamJob).filter_by(id=job_id).first()
                 if job and job.status == "waiting" and not job.stop_requested:
-                    logger.info(f"[LiveStreamTask] Scheduling next segment check in {interval_min} minutes (countdown={interval_min * 60}).")
+                    logger.info(f"[LiveStreamTask] Scheduling next segment check (countdown={next_check_countdown_sec}s).")
                     try:
                         scheduled_res = process_livestream_segment_task.apply_async(
                             kwargs={"job_id": job_id, "is_initial": False},
-                            countdown=interval_min * 60
+                            countdown=max(0, next_check_countdown_sec)
                         )
                         job.active_task_id = scheduled_res.id
                         session.commit()

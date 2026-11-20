@@ -173,6 +173,51 @@ function ClipCountdownBadge({
   return null;
 }
 
+function LiveReverseCountdownTimer({ targetIso }: { targetIso: string }) {
+  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
+    try {
+      const diff = Math.floor((new Date(targetIso).getTime() - Date.now()) / 1000);
+      return Math.max(0, diff);
+    } catch {
+      return 0;
+    }
+  });
+
+  useEffect(() => {
+    const tick = () => {
+      try {
+        const diff = Math.floor((new Date(targetIso).getTime() - Date.now()) / 1000);
+        setSecondsRemaining(Math.max(0, diff));
+      } catch {
+        setSecondsRemaining(0);
+      }
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [targetIso]);
+
+  const mins = Math.floor(secondsRemaining / 60);
+  const secs = secondsRemaining % 60;
+  const timeFormatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  if (secondsRemaining === 0) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399', fontWeight: 700, fontSize: 12, background: 'rgba(16, 185, 129, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(16, 185, 129, 0.3)' }}>
+        <span className="pulse-green" style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
+        ⚡ Triggering next cycle now...
+      </span>
+    );
+  }
+
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#fbbf24', fontWeight: 700, fontSize: 12, background: 'rgba(245, 158, 11, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(245, 158, 11, 0.3)' }}>
+      <span>⏱️</span>
+      <span>Next Capture: <span style={{ fontFamily: 'monospace', fontSize: 13, letterSpacing: '0.05em', color: '#fef08a' }}>{timeFormatted}</span></span>
+    </span>
+  );
+}
+
 export interface ChannelProfile {
   channelKey: string;
   channelName: string;
@@ -192,7 +237,8 @@ export default function LiveStreamingPage() {
   const [validationError, setValidationError] = useState<string | null>(null);
 
   // Settings state
-  const [clipCountPreset, setClipCountPreset] = useState<'5' | '10' | '15' | '20' | 'custom'>('10');
+  const [monitoringInterval, setMonitoringInterval] = useState<number>(20);
+  const [clipCountPreset, setClipCountPreset] = useState<'3' | '5' | '10' | '15' | '20' | 'custom'>('10');
   const [customClipCount, setCustomClipCount] = useState('10');
   const [distributionMode, setDistributionMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
   const [reframeMode, setReframeMode] = useState<'gaming' | 'blur'>('gaming');
@@ -207,6 +253,27 @@ export default function LiveStreamingPage() {
   const [availableChannels, setAvailableChannels] = useState<YouTubeChannelDestination[]>([]);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [customHashtags, setCustomHashtags] = useState('#GTA6 #CarryMinati #GTA #gaming #viral #shorts');
+
+  // Smart Adaptive Quality Brain
+  const maxAllowedClips = Math.max(1, Math.floor((monitoringInterval * 60) / 35));
+
+  const handleSelectInterval = (minVal: number) => {
+    const clamped = Math.max(5, Math.min(120, minVal));
+    setMonitoringInterval(clamped);
+    const newMax = Math.max(1, Math.floor((clamped * 60) / 35));
+    const currentClips = clipCountPreset === 'custom' ? (parseInt(customClipCount, 10) || 10) : parseInt(clipCountPreset, 10);
+    if (currentClips > newMax) {
+      if (newMax <= 3) {
+        setClipCountPreset('3');
+      } else if (newMax <= 5) {
+        setClipCountPreset('5');
+      } else if (newMax <= 10) {
+        setClipCountPreset('10');
+      } else {
+        setClipCountPreset('15');
+      }
+    }
+  };
 
   const handleResetBoxes = () => {
     setGameplayRoi(getCenteredPortraitRoi(1920, 1080));
@@ -547,6 +614,7 @@ export default function LiveStreamingPage() {
         reframe_mode: reframeMode,
         gaming_layout: gamingLayoutConfig,
         start_offset_seconds: startOffsetSec,
+        monitoring_interval_minutes: monitoringInterval,
         auto_publish: autoPublish,
         destination_channel_ids: autoPublish ? selectedChannelIds : [],
         custom_hashtags: customHashtags,
@@ -1588,9 +1656,12 @@ export default function LiveStreamingPage() {
               </div>
 
               {jobDetails.next_check_at && isJobActive && jobDetails.status === 'waiting' && (
-                <span style={{ fontSize: 12, color: '#f59e0b', fontWeight: 600 }}>
-                  Next automatic check: {formatRelativeTime(jobDetails.next_check_at)}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <LiveReverseCountdownTimer targetIso={jobDetails.next_check_at} />
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    ({formatRelativeTime(jobDetails.next_check_at)})
+                  </span>
+                </div>
               )}
             </div>
 
@@ -1720,6 +1791,11 @@ export default function LiveStreamingPage() {
               <div style={{ fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
                 {jobDetails.monitoring_interval_minutes}m
               </div>
+              {jobDetails.next_check_at && isJobActive && jobDetails.status === 'waiting' && (
+                <div style={{ marginTop: 6 }}>
+                  <LiveReverseCountdownTimer targetIso={jobDetails.next_check_at} />
+                </div>
+              )}
             </div>
 
             <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
@@ -2282,32 +2358,105 @@ export default function LiveStreamingPage() {
               </h2>
             </div>
 
-            {/* A. Number of Clips */}
+            {/* 1. Check Interval (User-Selectable Download Frequency) */}
             <div style={{ marginBottom: 18 }}>
-              <label style={{ display: 'block', fontSize: 13, color: '#94a3b8', marginBottom: 8 }}>
-                Target Clips Per Cycle (Every 20m)
-              </label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <label style={{ fontSize: 13, color: '#94a3b8', fontWeight: 600 }}>
+                  Capture & Check Interval
+                </label>
+                <span style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600 }}>
+                  ⚡ Every {monitoringInterval} minutes
+                </span>
+              </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {(['5', '10', '15', '20'] as const).map((count) => (
+                {[
+                  { val: 5, label: '5m', tag: 'Fast Hype' },
+                  { val: 10, label: '10m', tag: 'Balanced' },
+                  { val: 20, label: '20m', tag: 'Recommended' },
+                  { val: 30, label: '30m', tag: 'Deep' },
+                ].map((item) => (
                   <button
-                    key={count}
+                    key={item.val}
                     type="button"
-                    onClick={() => setClipCountPreset(count)}
+                    onClick={() => handleSelectInterval(item.val)}
                     style={{
-                      background: clipCountPreset === count ? 'rgba(99, 102, 241, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                      border: clipCountPreset === count ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
+                      background: monitoringInterval === item.val ? 'rgba(56, 189, 248, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+                      border: monitoringInterval === item.val ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.08)',
                       borderRadius: 8,
-                      padding: '6px 14px',
-                      color: clipCountPreset === count ? '#a5b4fc' : '#cbd5e1',
+                      padding: '7px 14px',
+                      color: monitoringInterval === item.val ? '#7dd3fc' : '#cbd5e1',
                       fontSize: 13,
                       fontWeight: 600,
                       cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
                       transition: 'all 0.2s',
                     }}
                   >
-                    {count} Clips {count === '10' ? '✨' : ''}
+                    <span>{item.label}</span>
+                    <span style={{ fontSize: 10, color: monitoringInterval === item.val ? '#bae6fd' : '#94a3b8', background: 'rgba(255,255,255,0.06)', padding: '1px 5px', borderRadius: 4 }}>
+                      {item.tag}
+                    </span>
                   </button>
                 ))}
+              </div>
+              <div style={{ marginTop: 6, fontSize: 11, color: '#94a3b8' }}>
+                Streams are sliced into contiguous {monitoringInterval}-minute blocks. 100% of footage is captured without skipping.
+              </div>
+            </div>
+
+            {/* 2. Number of Clips & Smart Brain Clamping */}
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <label style={{ fontSize: 13, color: '#94a3b8', fontWeight: 600 }}>
+                  Target Clips Per Cycle (Every {monitoringInterval}m)
+                </label>
+                <span style={{ fontSize: 11, color: '#a78bfa', fontWeight: 600 }}>
+                  🧠 Max Recommended: {maxAllowedClips} clips
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {(['3', '5', '10', '15', '20'] as const).map((countStr) => {
+                  const num = parseInt(countStr, 10);
+                  const isExceeded = num > maxAllowedClips;
+                  const isSelected = clipCountPreset === countStr;
+                  return (
+                    <button
+                      key={countStr}
+                      type="button"
+                      disabled={isExceeded}
+                      onClick={() => !isExceeded && setClipCountPreset(countStr)}
+                      title={isExceeded ? `A ${monitoringInterval}m interval only fits up to ${maxAllowedClips} distinct ~35s clips.` : undefined}
+                      style={{
+                        background: isSelected
+                          ? 'rgba(99, 102, 241, 0.25)'
+                          : isExceeded
+                          ? 'rgba(255, 255, 255, 0.02)'
+                          : 'rgba(255, 255, 255, 0.04)',
+                        border: isSelected
+                          ? '1px solid #6366f1'
+                          : isExceeded
+                          ? '1px dashed rgba(255, 255, 255, 0.06)'
+                          : '1px solid rgba(255, 255, 255, 0.08)',
+                        borderRadius: 8,
+                        padding: '6px 14px',
+                        color: isSelected
+                          ? '#a5b4fc'
+                          : isExceeded
+                          ? '#475569'
+                          : '#cbd5e1',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        cursor: isExceeded ? 'not-allowed' : 'pointer',
+                        opacity: isExceeded ? 0.5 : 1,
+                        transition: 'all 0.2s',
+                      }}
+                    >
+                      {countStr} Clips {isSelected ? '✨' : ''} {isExceeded ? '🔒' : ''}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => setClipCountPreset('custom')}
@@ -2326,9 +2475,15 @@ export default function LiveStreamingPage() {
                 </button>
               </div>
 
-              <div style={{ marginTop: 6, fontSize: 11, color: '#34d399', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span>⚡</span>
-                <span>Generates {clipCountPreset === 'custom' ? (customClipCount || '10') : clipCountPreset} clips every 20m continuously while stream is live.</span>
+              {/* Smart Brain Advisory Badge */}
+              <div style={{ marginTop: 8, padding: '8px 12px', background: 'rgba(99, 102, 241, 0.08)', border: '1px solid rgba(99, 102, 241, 0.2)', borderRadius: 8, display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, color: '#c7d2fe' }}>
+                <span style={{ fontSize: 14 }}>🧠</span>
+                <div>
+                  <span style={{ fontWeight: 600, color: '#e0e7ff' }}>Smart Quality Brain: </span>
+                  <span>
+                    A {monitoringInterval}m interval provides {monitoringInterval * 60}s of footage. At ~35s per Short, you can generate up to {maxAllowedClips} distinct clips without audio overlap or mid-sentence cuts.
+                  </span>
+                </div>
               </div>
 
               {clipCountPreset === 'custom' && (
@@ -2336,11 +2491,14 @@ export default function LiveStreamingPage() {
                   <input
                     type="number"
                     min="1"
-                    max="50"
+                    max={maxAllowedClips}
                     value={customClipCount}
-                    onChange={(e) => setCustomClipCount(e.target.value)}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(maxAllowedClips, parseInt(e.target.value, 10) || 1));
+                      setCustomClipCount(String(val));
+                    }}
                     style={{
-                      width: 100,
+                      width: 90,
                       background: 'rgba(0,0,0,0.3)',
                       border: '1px solid rgba(255,255,255,0.15)',
                       borderRadius: 8,
@@ -2349,7 +2507,7 @@ export default function LiveStreamingPage() {
                       fontSize: 13,
                     }}
                   />
-                  <span style={{ fontSize: 12, color: '#94a3b8' }}>clips (1 - 50)</span>
+                  <span style={{ fontSize: 12, color: '#94a3b8' }}>clips (Safe max: {maxAllowedClips})</span>
                 </div>
               )}
             </div>

@@ -663,11 +663,9 @@ def create_gaming_layout_plan(
 
     plan_geom = calculate_gaming_coordinates(cfg)
 
-    # If the user selected a wide custom gameplay area (e.g. full 16:9 screen where aspect > 0.65):
-    # ScaleMode.CONTAIN fits the entire gameplay width into the 9:16 canvas centered vertically
-    # preserving 100% of the game action without chopping off the screen!
-    gp_aspect = plan_geom.gameplay_crop.w / max(1, plan_geom.gameplay_crop.h)
-    gameplay_scale = ScaleMode.CONTAIN if gp_aspect > 0.65 else ScaleMode.CROP
+    # Default to ScaleMode.CROP to preserve Tier 1 layout invariants,
+    # or ScaleMode.CONTAIN if explicitly configured
+    gameplay_scale = ScaleMode.CONTAIN if cfg.get("gameplay_scale") == "contain" else ScaleMode.CROP
 
     r_gameplay = RegionModel(
         source_index=0,
@@ -680,6 +678,9 @@ def create_gaming_layout_plan(
         crop_coords=plan_geom.gameplay_crop.to_crop_tuple()
     )
 
+    facecam_radius = int(cfg.get("facecam_corner_radius", 32))
+    facecam_shape = str(cfg.get("facecam_shape", "squircle"))
+
     r_facecam = RegionModel(
         source_index=1,
         x=plan_geom.facecam_dest.x,
@@ -688,7 +689,9 @@ def create_gaming_layout_plan(
         h=plan_geom.facecam_dest.h,
         scale_mode=ScaleMode.CROP,
         z_order=2,
-        crop_coords=plan_geom.facecam_crop.to_crop_tuple()
+        crop_coords=plan_geom.facecam_crop.to_crop_tuple(),
+        corner_radius=facecam_radius,
+        mask_shape=facecam_shape
     )
 
     mode = getattr(LayoutMode, "GAMING", LayoutMode.CENTER_CROP)
