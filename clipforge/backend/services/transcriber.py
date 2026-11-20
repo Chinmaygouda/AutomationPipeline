@@ -59,17 +59,19 @@ def transcribe_via_groq(video_path: Path) -> dict:
                 "Falling back to local Whisper."
             )
 
-        # 2. Send to Groq Whisper endpoint
+        # 2. Send to Groq Whisper endpoint with word-level timestamps
         url = "https://api.groq.com/openai/v1/audio/transcriptions"
         headers = {"Authorization": f"Bearer {settings.GROQ_API_KEY}"}
 
         with open(audio_path, "rb") as f:
             files = {"file": (audio_path.name, f, "audio/mpeg")}
-            data = {
-                "model": settings.GROQ_MODEL,
-                "response_format": "verbose_json",
-                "language": "en",
-            }
+            data = [
+                ("model", settings.GROQ_MODEL),
+                ("response_format", "verbose_json"),
+                ("language", "en"),
+                ("timestamp_granularities[]", "word"),
+                ("timestamp_granularities[]", "segment"),
+            ]
 
             with httpx.Client(timeout=180.0) as client:
                 response = client.post(url, headers=headers, files=files, data=data)
@@ -85,18 +87,30 @@ def transcribe_via_groq(video_path: Path) -> dict:
 
                 result = response.json()
 
+        all_words = result.get("words", [])
+        segments = []
+        for idx, seg in enumerate(result.get("segments", [])):
+            s_start = float(seg.get("start", 0.0))
+            s_end = float(seg.get("end", 0.0))
+            seg_words = seg.get("words", [])
+            if not seg_words and all_words:
+                seg_words = [
+                    w for w in all_words
+                    if float(w.get("start", 0.0)) >= s_start - 0.05
+                    and float(w.get("end", 0.0)) <= s_end + 0.15
+                ]
+            segments.append({
+                "id": seg.get("id", idx),
+                "start": s_start,
+                "end": s_end,
+                "text": seg.get("text", "").strip(),
+                "words": seg_words,
+            })
+
         return {
             "text": result.get("text", "").strip(),
-            "segments": [
-                {
-                    "id": seg.get("id", idx),
-                    "start": seg["start"],
-                    "end": seg["end"],
-                    "text": seg["text"].strip(),
-                    "words": seg.get("words", []),
-                }
-                for idx, seg in enumerate(result.get("segments", []))
-            ],
+            "segments": segments,
+            "words": all_words,
         }
     finally:
         if audio_path.exists():
