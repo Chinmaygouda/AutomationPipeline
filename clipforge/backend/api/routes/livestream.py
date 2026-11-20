@@ -242,6 +242,10 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
             "facecam_placement": req.facecam_placement or "bottom-right",
         }
 
+    interval_min = max(5, min(120, int(req.monitoring_interval_minutes or 20)))
+    max_clips_for_interval = max(1, int((interval_min * 60) / 30))
+    safe_clips_count = max(1, min(max_clips_for_interval, req.clip_count))
+
     reframe_mode = req.reframe_mode or ("gaming" if layout_data else "blur")
 
     job_id = str(uuid.uuid4())
@@ -260,16 +264,16 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         total_duration=max(raw_dur, (float(req.start_offset_seconds or 0.0) + 3600.0) if float(req.start_offset_seconds or 0.0) > 0 else raw_dur),
         processed_until=max(0.0, float(req.start_offset_seconds or 0.0)),
         newly_detected_duration=0.0,
-        clips_count=max(1, min(50, req.clip_count)),
+        clips_count=safe_clips_count,
         clip_generation_mode="equal_split" if req.clip_generation_mode == "equal_split" else "ai_highlights",
         reframe_mode=reframe_mode,
         gaming_layout=json.dumps(layout_data) if layout_data else None,
-        monitoring_interval_minutes=max(5, min(120, int(req.monitoring_interval_minutes or 20))),
+        monitoring_interval_minutes=interval_min,
         auto_publish=req.auto_publish,
         destination_channel_ids=json.dumps(dest_channels) if dest_channels else None,
         custom_hashtags=req.custom_hashtags or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts",
         publish_privacy=req.publish_privacy or "public",
-        next_check_at=datetime.now(timezone.utc) + timedelta(minutes=max(5, min(120, int(req.monitoring_interval_minutes or 20)))),
+        next_check_at=datetime.now(timezone.utc) + timedelta(minutes=interval_min),
         stop_requested=False,
     )
     db.add(job)
@@ -327,6 +331,7 @@ async def list_livestream_jobs(db: AsyncSession = Depends(get_db)):
             "video_title": j.video_title,
             "thumbnail_url": j.thumbnail_url,
             "channel_name": j.channel_name,
+            "channel_id": j.channel_id,
             "status": j.status,
             "live_status": j.live_status,
             "current_step": j.current_step,
@@ -379,6 +384,7 @@ async def get_active_livestream_jobs(db: AsyncSession = Depends(get_db)):
             "video_title": j.video_title,
             "thumbnail_url": j.thumbnail_url,
             "channel_name": j.channel_name,
+            "channel_id": j.channel_id,
             "status": j.status,
             "live_status": j.live_status,
             "current_step": j.current_step,
@@ -414,12 +420,11 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
     if not job:
         raise HTTPException(status_code=404, detail="Live stream job not found")
 
-    # Stale task auto-recovery check: if job has been in processing with no updates for > 3 minutes
-    # and the Celery task is no longer active, reset status to waiting so UI is not stuck
+    # Stale task auto-recovery check: allow up to 40 minutes for continuous HLS download, Whisper transcription and 10x 9:16 rendering
     if job.status == "processing" and job.updated_at:
         now_utc = datetime.now(timezone.utc)
         time_diff = (now_utc - job.updated_at).total_seconds()
-        if time_diff > 180:
+        if time_diff > 2400:
             is_alive = False
             try:
                 inspector = celery_app.control.inspect(timeout=0.8)

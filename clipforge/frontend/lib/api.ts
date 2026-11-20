@@ -2168,6 +2168,7 @@ export interface LiveStreamJobSummary {
   video_title: string;
   thumbnail_url?: string | null;
   channel_name?: string | null;
+  channel_id?: string | null;
   status: string; // 'monitoring' | 'processing' | 'waiting' | 'completed' | 'stopped' | 'failed'
   live_status: string;
   current_step?: string | null;

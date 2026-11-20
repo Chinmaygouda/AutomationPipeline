@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
   validateLiveStreamUrl,
@@ -173,6 +173,17 @@ function ClipCountdownBadge({
   return null;
 }
 
+export interface ChannelProfile {
+  channelKey: string;
+  channelName: string;
+  channelId?: string | null;
+  avatarUrl?: string | null;
+  primaryJob: LiveStreamJobSummary;
+  allJobs: LiveStreamJobSummary[];
+  isActive: boolean;
+  totalClipsCount: number;
+}
+
 export default function LiveStreamingPage() {
   // Input & validation state
   const [url, setUrl] = useState('');
@@ -233,6 +244,8 @@ export default function LiveStreamingPage() {
 
   // Active Profile View toggling & Dynamic layout adjustment
   const [activeProfileViewOpen, setActiveProfileViewOpen] = useState(false);
+  const [hoveredProfileKey, setHoveredProfileKey] = useState<string | null>(null);
+  const [isRailExpanded, setIsRailExpanded] = useState(false);
   const [isAdjustLayoutModalOpen, setIsAdjustLayoutModalOpen] = useState(false);
   const [adjustGameplayRoi, setAdjustGameplayRoi] = useState<NormalizedRect>(getCenteredPortraitRoi(1920, 1080));
   const [adjustFacecamRoi, setAdjustFacecamRoi] = useState<NormalizedRect>(getDefaultFacecamRoi());
@@ -643,6 +656,76 @@ export default function LiveStreamingPage() {
     }
   };
 
+  // Deduplicate allJobs into unique profiles per YouTube channel (1 profile per channel)
+  const channelProfiles = useMemo<ChannelProfile[]>(() => {
+    const map = new Map<string, ChannelProfile>();
+
+    const sorted = [...allJobs].sort((a, b) => {
+      const da = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const db = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return db - da;
+    });
+
+    for (const job of sorted) {
+      const key =
+        (job.channel_id && job.channel_id.trim()) ||
+        (job.channel_name && job.channel_name.trim().toLowerCase()) ||
+        job.youtube_id ||
+        job.id;
+
+      const isJobActive = ['monitoring', 'processing', 'waiting'].includes(job.status);
+      const jobClips = job.clips_generated || 0;
+
+      if (!map.has(key)) {
+        map.set(key, {
+          channelKey: key,
+          channelName: job.channel_name || 'YouTube Channel',
+          channelId: job.channel_id,
+          avatarUrl: job.thumbnail_url,
+          primaryJob: job,
+          allJobs: [job],
+          isActive: isJobActive,
+          totalClipsCount: jobClips,
+        });
+      } else {
+        const existing = map.get(key)!;
+        existing.allJobs.push(job);
+        existing.totalClipsCount += jobClips;
+        if (!existing.avatarUrl && job.thumbnail_url) {
+          existing.avatarUrl = job.thumbnail_url;
+        }
+        if (isJobActive && !existing.isActive) {
+          existing.primaryJob = job;
+          existing.isActive = true;
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isActive && !b.isActive) return -1;
+      if (!a.isActive && b.isActive) return 1;
+      return a.channelName.localeCompare(b.channelName);
+    });
+  }, [allJobs]);
+
+  const activeChannelProfile = useMemo(() => {
+    if (!activeJobId) return channelProfiles[0] || null;
+    return channelProfiles.find((cp: ChannelProfile) => cp.allJobs.some((j: LiveStreamJobSummary) => j.id === activeJobId)) || channelProfiles[0] || null;
+  }, [channelProfiles, activeJobId]);
+
+  const channelDisplayName = activeChannelProfile?.channelName || jobDetails?.channel_name || 'Channel Profile';
+
+  const handleSelectChannelProfile = (cp: ChannelProfile) => {
+    const targetJobId = cp.primaryJob.id;
+    if (activeJobId === targetJobId && activeProfileViewOpen) {
+      setActiveProfileViewOpen(false);
+    } else {
+      setActiveJobId(targetJobId);
+      setActiveProfileViewOpen(true);
+      fetchJobDetails(targetJobId);
+    }
+  };
+
   const handleSelectProfile = (jobId: string) => {
     if (activeJobId === jobId && activeProfileViewOpen) {
       setActiveProfileViewOpen(false);
@@ -713,8 +796,8 @@ export default function LiveStreamingPage() {
     ? 'Start Live Stream Monitoring'
     : 'Start Clipping Stream Video';
 
-  const activeProfileIndex = allJobs.findIndex((j) => j.id === activeJobId) + 1;
-  const profileNumStr = activeProfileIndex > 0 ? `Profile ${activeProfileIndex}` : 'Profile 1';
+  const activeProfileIndex = channelProfiles.findIndex((cp: ChannelProfile) => cp.allJobs.some((j: LiveStreamJobSummary) => j.id === activeJobId)) + 1;
+  const profileNumStr = channelDisplayName;
 
   return (
     <div style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 20px 80px' }}>
@@ -751,19 +834,22 @@ export default function LiveStreamingPage() {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: allJobs.length > 0 ? '300px 1fr' : '1fr',
+          gridTemplateColumns: channelProfiles.length > 0 ? (isRailExpanded ? '260px 1fr' : '88px 1fr') : '1fr',
           gap: 24,
           alignItems: 'start',
+          transition: 'grid-template-columns 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
         }}
       >
-        {/* LEFT COLUMN: Stream Profiles Sidebar Dock */}
-        {allJobs.length > 0 && (
+        {/* LEFT COLUMN: Stream Profiles Sidebar Dock (Circular Channel Dock) */}
+        {channelProfiles.length > 0 && (
           <aside
+            onMouseEnter={() => setIsRailExpanded(true)}
+            onMouseLeave={() => setIsRailExpanded(false)}
             style={{
-              background: 'rgba(18, 22, 38, 0.85)',
+              background: 'rgba(18, 22, 38, 0.88)',
               border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: 16,
-              padding: '16px 14px',
+              borderRadius: 20,
+              padding: isRailExpanded ? '16px 14px' : '16px 10px',
               backdropFilter: 'blur(16px)',
               display: 'flex',
               flexDirection: 'column',
@@ -772,184 +858,345 @@ export default function LiveStreamingPage() {
               top: 24,
               maxHeight: 'calc(100vh - 48px)',
               overflowY: 'auto',
+              overflowX: 'visible',
+              transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.36)',
+              zIndex: 30,
             }}
           >
             {/* Profiles Dock Header */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: isRailExpanded ? 'space-between' : 'center',
+                paddingBottom: 8,
+                borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+              }}
+            >
+              {isRailExpanded ? (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: '#22c55e',
+                        boxShadow: '0 0 10px #22c55e',
+                      }}
+                    />
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                      Channels ({channelProfiles.length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleNewStreamClick}
+                    title="Add another channel stream"
+                    style={{
+                      background: 'rgba(99, 102, 241, 0.2)',
+                      border: '1px solid rgba(99, 102, 241, 0.4)',
+                      borderRadius: 6,
+                      padding: '3px 8px',
+                      color: '#c7d2fe',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    + Add
+                  </button>
+                </>
+              ) : (
+                <div
+                  title={`${channelProfiles.length} Channel Profile(s)`}
                   style={{
-                    display: 'inline-block',
-                    width: 8,
-                    height: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 32,
+                    height: 32,
                     borderRadius: '50%',
-                    background: '#ef4444',
-                    boxShadow: '0 0 10px #ef4444',
+                    background: 'rgba(99, 102, 241, 0.15)',
+                    color: '#a5b4fc',
+                    fontSize: 12,
+                    fontWeight: 700,
                   }}
-                />
-                <span style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', letterSpacing: '0.01em', textTransform: 'uppercase' }}>
-                  Stream Profiles ({allJobs.length})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleNewStreamClick}
-                title="Add and monitor another livestream"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  background: 'rgba(99, 102, 241, 0.2)',
-                  border: '1px solid rgba(99, 102, 241, 0.4)',
-                  borderRadius: 6,
-                  padding: '4px 10px',
-                  color: '#c7d2fe',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  transition: 'all 0.2s',
-                }}
-              >
-                <span>➕</span>
-                <span>New Stream</span>
-              </button>
+                >
+                  {channelProfiles.length}
+                </div>
+              )}
             </div>
 
-            <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.4 }}>
-              Click any profile to view its real-time clips & progress, or click again to return to studio.
-            </div>
-
-            {/* List of Profile Cards */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {allJobs.map((j, idx) => {
-                const isSelected = activeJobId === j.id && activeProfileViewOpen;
-                const statusInfo = getProfileStatusInfo(j.status);
-                const isRunning = ['monitoring', 'processing', 'waiting'].includes(j.status);
-                const profileNumber = idx + 1;
+            {/* List of Circular Channel Profiles */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {channelProfiles.map((cp: ChannelProfile) => {
+                const isSelected = activeChannelProfile?.channelKey === cp.channelKey && activeProfileViewOpen;
+                const isHovered = hoveredProfileKey === cp.channelKey;
 
                 return (
                   <div
-                    key={j.id}
-                    onClick={() => handleSelectProfile(j.id)}
+                    key={cp.channelKey}
+                    onClick={() => handleSelectChannelProfile(cp)}
+                    onMouseEnter={() => setHoveredProfileKey(cp.channelKey)}
+                    onMouseLeave={() => setHoveredProfileKey(null)}
                     style={{
-                      background: isSelected
-                        ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.25), rgba(239, 68, 68, 0.15))'
-                        : 'rgba(255, 255, 255, 0.03)',
-                      border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
-                      boxShadow: isSelected ? '0 0 16px rgba(99, 102, 241, 0.25)' : 'none',
-                      borderRadius: 12,
-                      padding: '12px 14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      padding: isRailExpanded ? '8px 10px' : '4px 0',
+                      borderRadius: 14,
                       cursor: 'pointer',
                       transition: 'all 0.2s ease',
                       position: 'relative',
+                      background: isSelected
+                        ? 'rgba(99, 102, 241, 0.18)'
+                        : isHovered
+                        ? 'rgba(255, 255, 255, 0.05)'
+                        : 'transparent',
                     }}
                   >
-                    {/* Top Row: Profile Number & Status Badge */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 700,
-                          color: isSelected ? '#a5b4fc' : '#94a3b8',
-                          background: isSelected ? 'rgba(99, 102, 241, 0.3)' : 'rgba(255, 255, 255, 0.06)',
-                          padding: '2px 8px',
-                          borderRadius: 6,
-                          letterSpacing: 0.5,
-                        }}
-                      >
-                        PROFILE {profileNumber}
-                      </span>
+                    {/* Active Indicator Bar on Far Left */}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: isRailExpanded ? -14 : -10,
+                        width: 4,
+                        height: isSelected ? 36 : isHovered ? 20 : 0,
+                        borderRadius: '0 4px 4px 0',
+                        background: isSelected ? '#6366f1' : '#94a3b8',
+                        transition: 'all 0.2s ease',
+                        boxShadow: isSelected ? '0 0 10px #6366f1' : 'none',
+                      }}
+                    />
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            width: 7,
-                            height: 7,
-                            borderRadius: '50%',
-                            background: statusInfo.dotColor,
-                            boxShadow: isRunning ? `0 0 8px ${statusInfo.dotColor}` : 'none',
-                          }}
-                        />
-                        <span style={{ fontSize: 10, fontWeight: 700, color: statusInfo.dotColor, textTransform: 'uppercase' }}>
-                          {statusInfo.label}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Middle Row: Channel Logo/Avatar + Name + Title */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                      {j.thumbnail_url ? (
+                    {/* Circular Channel Avatar */}
+                    <div
+                      style={{
+                        width: 52,
+                        height: 52,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        position: 'relative',
+                        margin: isRailExpanded ? '0' : '0 auto',
+                        border: isSelected
+                          ? '2.5px solid #6366f1'
+                          : cp.isActive
+                          ? '2px solid rgba(34, 197, 94, 0.7)'
+                          : '2px solid rgba(255, 255, 255, 0.12)',
+                        boxShadow: isSelected
+                          ? '0 0 16px rgba(99, 102, 241, 0.5)'
+                          : cp.isActive
+                          ? '0 0 10px rgba(34, 197, 94, 0.25)'
+                          : 'none',
+                        transition: 'all 0.2s ease',
+                        overflow: 'visible',
+                      }}
+                    >
+                      {cp.avatarUrl ? (
                         <img
-                          src={j.thumbnail_url}
-                          alt=""
-                          style={{ width: 44, height: 28, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
+                          src={cp.avatarUrl}
+                          alt={cp.channelName}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            borderRadius: '50%',
+                            objectFit: 'cover',
+                            display: 'block',
+                          }}
                         />
                       ) : (
                         <div
                           style={{
-                            width: 44,
-                            height: 28,
-                            borderRadius: 6,
-                            background: '#1e293b',
+                            width: '100%',
+                            height: '100%',
+                            borderRadius: '50%',
+                            background: 'linear-gradient(135deg, #4f46e5, #7c3aed)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            fontSize: 13,
-                            flexShrink: 0,
+                            fontSize: 16,
+                            fontWeight: 700,
+                            color: '#fff',
                           }}
                         >
-                          📡
+                          {cp.channelName.slice(0, 2).toUpperCase()}
                         </div>
                       )}
 
-                      <div style={{ overflow: 'hidden', flex: 1 }}>
+                      {/* Green Dot (Active Monitoring / Processing indicator) - Nothing if stopped! */}
+                      {cp.isActive && (
+                        <span
+                          title="Channel is actively monitoring/processing"
+                          style={{
+                            position: 'absolute',
+                            bottom: 0,
+                            right: 0,
+                            width: 14,
+                            height: 14,
+                            borderRadius: '50%',
+                            background: '#22c55e',
+                            border: '2.5px solid #0f172a',
+                            boxShadow: '0 0 8px #22c55e',
+                            display: 'block',
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Name Beside It (When sidebar rail is expanded) */}
+                    {isRailExpanded && (
+                      <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                         <div
                           style={{
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: 700,
-                            color: isSelected ? '#fff' : '#e2e8f0',
+                            color: isSelected ? '#c7d2fe' : '#f8fafc',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {j.channel_name || 'YouTube Stream'}
+                          {cp.channelName}
                         </div>
                         <div
                           style={{
                             fontSize: 11,
-                            color: '#94a3b8',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
+                            color: cp.isActive ? '#4ade80' : '#64748b',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            marginTop: 2,
                           }}
-                          title={j.video_title}
                         >
-                          {j.video_title || 'Livestream'}
+                          <span>{cp.isActive ? '● Live' : 'Stopped'}</span>
+                          <span>•</span>
+                          <span>{cp.totalClipsCount} clips</span>
                         </div>
                       </div>
-                    </div>
+                    )}
 
-                    {/* Bottom Row: Clips Count & Processed Duration */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, color: '#94a3b8', borderTop: '1px solid rgba(255, 255, 255, 0.05)', paddingTop: 6 }}>
-                      <span style={{ color: '#a5b4fc', fontWeight: 600 }}>
-                        🎬 {j.clips_generated || 0} clips
-                      </span>
-                      <span>
-                        ⏱️ {formatSeconds(j.processed_until)}
-                      </span>
-                    </div>
-
-                    {/* Active Selection Indicator */}
-                    {isSelected && (
-                      <div style={{ marginTop: 6, fontSize: 10, color: '#818cf8', fontWeight: 600, textAlign: 'center' }}>
-                        ● Active Profile (Click to close)
+                    {/* Beside Hover Card (When collapsed or hovered) */}
+                    {!isRailExpanded && isHovered && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 68,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          zIndex: 100,
+                          background: 'rgba(15, 23, 42, 0.96)',
+                          border: '1px solid rgba(99, 102, 241, 0.35)',
+                          borderRadius: 10,
+                          padding: '8px 14px',
+                          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.6), 0 0 16px rgba(99, 102, 241, 0.25)',
+                          whiteSpace: 'nowrap',
+                          pointerEvents: 'none',
+                          backdropFilter: 'blur(12px)',
+                        }}
+                      >
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff' }}>
+                          {cp.channelName}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, marginTop: 3 }}>
+                          {cp.isActive ? (
+                            <span style={{ color: '#4ade80', fontWeight: 600 }}>● Active Monitoring</span>
+                          ) : (
+                            <span style={{ color: '#94a3b8' }}>Stopped / Idle</span>
+                          )}
+                          <span style={{ color: '#475569' }}>•</span>
+                          <span style={{ color: '#a5b4fc', fontWeight: 600 }}>{cp.totalClipsCount} clips</span>
+                        </div>
+                        <div style={{ fontSize: 10, color: '#6366f1', marginTop: 4, fontWeight: 600 }}>
+                          Click to {isSelected ? 'close' : 'open'} profile dashboard →
+                        </div>
                       </div>
                     )}
                   </div>
                 );
               })}
+
+              {/* PLUS (+) Button at the end of Circular Profiles */}
+              <div
+                onClick={handleNewStreamClick}
+                onMouseEnter={() => setHoveredProfileKey('__add_channel__')}
+                onMouseLeave={() => setHoveredProfileKey(null)}
+                title="Add another streaming link / new channel profile"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  padding: isRailExpanded ? '8px 10px' : '4px 0',
+                  borderRadius: 14,
+                  cursor: 'pointer',
+                  position: 'relative',
+                  marginTop: 4,
+                  background: hoveredProfileKey === '__add_channel__' ? 'rgba(99, 102, 241, 0.1)' : 'transparent',
+                  transition: 'all 0.2s ease',
+                }}
+              >
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: '50%',
+                    border: '2px dashed rgba(99, 102, 241, 0.5)',
+                    background: hoveredProfileKey === '__add_channel__' ? 'rgba(99, 102, 241, 0.25)' : 'rgba(99, 102, 241, 0.1)',
+                    boxShadow: hoveredProfileKey === '__add_channel__' ? '0 0 16px rgba(99, 102, 241, 0.45)' : 'none',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 24,
+                    color: '#a5b4fc',
+                    flexShrink: 0,
+                    margin: isRailExpanded ? '0' : '0 auto',
+                    transition: 'all 0.2s ease',
+                  }}
+                >
+                  <span>+</span>
+                </div>
+
+                {isRailExpanded && (
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#c7d2fe' }}>
+                      Add New Stream
+                    </div>
+                    <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                      Create channel profile
+                    </div>
+                  </div>
+                )}
+
+                {/* Floating Tooltip Pill Beside Plus Button When Collapsed */}
+                {!isRailExpanded && hoveredProfileKey === '__add_channel__' && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 68,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      zIndex: 100,
+                      background: 'rgba(15, 23, 42, 0.96)',
+                      border: '1px solid rgba(99, 102, 241, 0.4)',
+                      borderRadius: 10,
+                      padding: '8px 14px',
+                      boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.6), 0 0 16px rgba(99, 102, 241, 0.3)',
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                      backdropFilter: 'blur(12px)',
+                    }}
+                  >
+                    <div style={{ fontSize: 13, fontWeight: 700, color: '#c7d2fe' }}>
+                      ➕ Add Stream Link
+                    </div>
+                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                      Monitor another channel & create profile
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </aside>
         )}
@@ -1000,7 +1247,14 @@ export default function LiveStreamingPage() {
                     <span>Back to Main Studio</span>
                   </button>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    {activeChannelProfile?.avatarUrl ? (
+                      <img
+                        src={activeChannelProfile.avatarUrl}
+                        alt=""
+                        style={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover' }}
+                      />
+                    ) : null}
                     <span
                       style={{
                         background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
@@ -1010,12 +1264,13 @@ export default function LiveStreamingPage() {
                         padding: '4px 10px',
                         borderRadius: 6,
                         letterSpacing: 0.5,
+                        textTransform: 'uppercase',
                       }}
                     >
-                      {profileNumStr.toUpperCase()}
+                      CHANNEL PROFILE
                     </span>
-                    <span style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
-                      {jobDetails.channel_name || 'Streamer'}
+                    <span style={{ fontSize: 16, fontWeight: 700, color: '#f8fafc' }}>
+                      {channelDisplayName}
                     </span>
                   </div>
                 </div>
@@ -1357,7 +1612,9 @@ export default function LiveStreamingPage() {
                   {jobDetails.status === 'processing' ? '⚙️' : jobDetails.status === 'waiting' ? '⏳' : isJobCompleted ? '✅' : '⏹️'}
                 </span>
                 <span style={{ fontSize: 14, color: '#e2e8f0', fontWeight: 600 }}>
-                  {jobDetails.current_step || 'Monitoring stream status...'}
+                  {jobDetails.status === 'waiting' && !jobDetails.current_step?.toLowerCase().startsWith('waiting')
+                    ? `Monitoring active. Waiting for next cycle (${jobDetails.next_check_at ? formatRelativeTime(jobDetails.next_check_at) : 'scheduled'})...`
+                    : jobDetails.current_step || 'Monitoring stream status...'}
                 </span>
               </div>
 
@@ -1762,7 +2019,7 @@ export default function LiveStreamingPage() {
                   <div style={{ fontSize: 13, color: '#c7d2fe', display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span>💡</span>
                     <span>
-                      You have <strong>{allJobs.length} stream profile(s)</strong> saved in the left dock. Click any profile to view its real-time clips or change its layout. Or configure and launch another stream below:
+                      You have <strong>{channelProfiles.length} channel profile(s)</strong> saved in the circular dock. Click any profile to view its real-time clips or change its layout. Or configure and launch another stream below:
                     </span>
                   </div>
                 </div>
