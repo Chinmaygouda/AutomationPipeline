@@ -174,16 +174,11 @@ function ClipCountdownBadge({
 }
 
 function LiveReverseCountdownTimer({ targetIso }: { targetIso: string }) {
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
-    try {
-      const diff = Math.floor((new Date(targetIso).getTime() - Date.now()) / 1000);
-      return Math.max(0, diff);
-    } catch {
-      return 0;
-    }
-  });
+  const [mounted, setMounted] = useState(false);
+  const [secondsRemaining, setSecondsRemaining] = useState<number>(0);
 
   useEffect(() => {
+    setMounted(true);
     const tick = () => {
       try {
         const diff = Math.floor((new Date(targetIso).getTime() - Date.now()) / 1000);
@@ -197,13 +192,22 @@ function LiveReverseCountdownTimer({ targetIso }: { targetIso: string }) {
     return () => clearInterval(interval);
   }, [targetIso]);
 
+  if (!mounted) {
+    return (
+      <span suppressHydrationWarning style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#fbbf24', fontWeight: 700, fontSize: 12, background: 'rgba(245, 158, 11, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(245, 158, 11, 0.3)' }}>
+        <span>⏱️</span>
+        <span>Next Capture: <span style={{ fontFamily: 'monospace', fontSize: 13, letterSpacing: '0.05em', color: '#fef08a' }}>--:--</span></span>
+      </span>
+    );
+  }
+
   const mins = Math.floor(secondsRemaining / 60);
   const secs = secondsRemaining % 60;
   const timeFormatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
   if (secondsRemaining === 0) {
     return (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399', fontWeight: 700, fontSize: 12, background: 'rgba(16, 185, 129, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(16, 185, 129, 0.3)' }}>
+      <span suppressHydrationWarning style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399', fontWeight: 700, fontSize: 12, background: 'rgba(16, 185, 129, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(16, 185, 129, 0.3)' }}>
         <span className="pulse-green" style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
         ⚡ Triggering next cycle now...
       </span>
@@ -211,7 +215,7 @@ function LiveReverseCountdownTimer({ targetIso }: { targetIso: string }) {
   }
 
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#fbbf24', fontWeight: 700, fontSize: 12, background: 'rgba(245, 158, 11, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(245, 158, 11, 0.3)' }}>
+    <span suppressHydrationWarning style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#fbbf24', fontWeight: 700, fontSize: 12, background: 'rgba(245, 158, 11, 0.15)', padding: '3px 8px', borderRadius: 6, border: '1px solid rgba(245, 158, 11, 0.3)' }}>
       <span>⏱️</span>
       <span>Next Capture: <span style={{ fontFamily: 'monospace', fontSize: 13, letterSpacing: '0.05em', color: '#fef08a' }}>{timeFormatted}</span></span>
     </span>
@@ -230,6 +234,11 @@ export interface ChannelProfile {
 }
 
 export default function LiveStreamingPage() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   // Input & validation state
   const [url, setUrl] = useState('');
   const [validating, setValidating] = useState(false);
@@ -867,8 +876,40 @@ export default function LiveStreamingPage() {
   const activeProfileIndex = channelProfiles.findIndex((cp: ChannelProfile) => cp.allJobs.some((j: LiveStreamJobSummary) => j.id === activeJobId)) + 1;
   const profileNumStr = channelDisplayName;
 
+  if (!mounted) {
+    return (
+      <div suppressHydrationWarning style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 20px 80px', minHeight: '80vh' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 32 }}>
+          <div
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 12,
+              background: 'linear-gradient(135deg, #ef4444, #8b5cf6)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 22,
+              boxShadow: '0 0 20px rgba(239, 68, 68, 0.4)',
+            }}
+          >
+            📡
+          </div>
+          <div>
+            <h1 style={{ fontSize: 28, fontWeight: 700, color: '#f8fafc', margin: 0, letterSpacing: '-0.02em' }}>
+              Live Streaming Studio
+            </h1>
+            <p style={{ fontSize: 14, color: '#94a3b8', margin: '4px 0 0' }}>
+              Submit a YouTube livestream once. ClipForge will automatically monitor, capture, and generate viral 9:16 shorts as the stream progresses.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 20px 80px' }}>
+    <div suppressHydrationWarning style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 20px 80px' }}>
       {/* Header */}
       <div style={{ marginBottom: 32 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
@@ -2126,6 +2167,7 @@ export default function LiveStreamingPage() {
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 id="livestream-url-input"
+                suppressHydrationWarning
                 type="text"
                 value={url}
                 onChange={(e) => {
