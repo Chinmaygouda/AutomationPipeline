@@ -38,7 +38,7 @@ export interface LiveGamingRegionSelectorProps {
   facecamOutputRect: NormalizedRect;
   onChangeGameplayRoi: (rect: NormalizedRect) => void;
   onChangeFacecamRoi: (rect: NormalizedRect) => void;
-  onChangePlacement: (preset: FacecamPreset, rect: NormalizedRect) => void;
+  onChangePlacement: (preset: FacecamPreset | 'custom', rect: NormalizedRect) => void;
   onResetBoxes: () => void;
   onStartMonitoring?: () => void;
   isStarting?: boolean;
@@ -134,13 +134,15 @@ export default function LiveGamingRegionSelector({
           }
           if (typeof data.info.currentTime === 'number') {
             const ytTime = data.info.currentTime;
-            setCurrentTime(ytTime);
-            if (videoRef.current) {
-              if (Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
+            // Only update from YouTube if video is paused, avoiding seek loops while live video plays smoothly
+            if (!videoRef.current || videoRef.current.paused) {
+              setCurrentTime(ytTime);
+            }
+            if (videoRef.current && !videoRef.current.paused && isPlaying) {
+              // Only sync if there is a massive jump (e.g. user manually scrubbed by > 4.0s)
+              // and the video is not currently seeking
+              if (!videoRef.current.seeking && Math.abs(videoRef.current.currentTime - ytTime) > 4.0 && ytTime > 0) {
                 videoRef.current.currentTime = ytTime;
-              }
-              if (isPlaying && videoRef.current.paused) {
-                videoRef.current.play().catch(() => {});
               }
             }
           }
@@ -154,24 +156,6 @@ export default function LiveGamingRegionSelector({
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
   }, [isPlaying]);
-
-  // ── Active query interval to keep background video in exact sync with YouTube ──
-  useEffect(() => {
-    if (!effectiveVideoId || !isPlaying) return;
-
-    const syncInterval = setInterval(() => {
-      if (iframeRef.current?.contentWindow) {
-        try {
-          iframeRef.current.contentWindow.postMessage(
-            JSON.stringify({ event: 'command', func: 'getCurrentTime', args: [] }),
-            '*'
-          );
-        } catch (_) {}
-      }
-    }, 250);
-
-    return () => clearInterval(syncInterval);
-  }, [effectiveVideoId, isPlaying]);
 
   const handleIframeLoad = () => {
     if (iframeRef.current?.contentWindow) {
@@ -1066,12 +1050,13 @@ export default function LiveGamingRegionSelector({
           {/* Canvas Component with Connected HTML5 Video Element */}
           <div
             style={{
-              width: 180,
-              height: 320,
+              width: 190,
+              minHeight: 350,
               borderRadius: 8,
-              overflow: 'hidden',
-              boxShadow: '0 4px 20px rgba(0, 0, 0, 0.8)',
               position: 'relative',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
             }}
           >
             <GamingCompositeCanvas
@@ -1088,9 +1073,7 @@ export default function LiveGamingRegionSelector({
               showPresets={false}
               showReset={false}
               onFacecamOutputRectChange={(rect, preset) => {
-                if (preset && preset !== 'custom') {
-                  onChangePlacement(preset, rect);
-                }
+                onChangePlacement(preset || 'custom', rect);
               }}
             />
           </div>

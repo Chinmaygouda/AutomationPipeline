@@ -1115,4 +1115,32 @@
   - Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
 
+---
+
+### Milestone 56: Live Preview Playback Stutter Elimination & Facecam PiP Drag/Resize Parity (2026-11-20)
+- Objectives:
+  1. Fix live video preview getting stuck on a single frame (`0s`) during stream playback caused by aggressive 250ms polling and seek loops overriding video element progression.
+  2. Enable interactive drag and handle-resize manipulation of the secondary area (Facecam PiP overlay) directly on the 9:16 Shorts live preview on the right side.
+  3. Ensure `LiveGamingRegionSelectorProps` and `onFacecamOutputRectChange` handle `'custom'` placement dynamically without dropping custom user drags.
+  4. Ensure canvas container accommodates the 9:16 portrait viewport and telemetry info bar without clipping or coordinate distortion.
+- Code & Architectural Implementations:
+  - `clipforge/frontend/components/livestream/LiveGamingRegionSelector.tsx`:
+    - Updated `LiveGamingRegionSelectorProps` to type `onChangePlacement: (preset: FacecamPreset | 'custom', rect: NormalizedRect) => void`.
+    - Updated `onFacecamOutputRectChange`: Replaced `if (preset && preset !== 'custom')` filter with unconditional pass-through `onChangePlacement(preset || 'custom', rect)`.
+    - Decoupled playback sync from aggressive seeking: Removed the 250ms `syncInterval` that was issuing repeated `currentTime = ytTime` seeks, allowing HTML5 video to play continuously at real-time 1x speed while updating UI `currentTime` smoothly via `onTimeUpdate`.
+    - Protected against seek loops: YouTube `currentTime` sync only triggers if the video is paused or if an intentional manual scrub jump (> 4.0s) occurs while `!seeking`.
+    - Adjusted right-side preview container to `width: 190, minHeight: 350` with flex column centering, eliminating overflow clipping.
+- Verification Evidence:
+  - Playwright Automated Tests: `test_user_reported_issues.mjs` PASSED:
+    - PiP Box Initial Bounding Box: `{ x: 1251.19, y: 412.95, width: 56.39, height: 73.86 }`.
+    - PiP Box After Drag: `{ x: 1201.70, y: 452.70, width: 56.39, height: 73.86 }` (`Move verified: true`).
+    - PiP Box After Handle-SE Resize: `{ width: 86.08, height: 103.67 }` (`Resize verified: true`).
+    - Video playback progression: `delta: 3.01s` over 3.0s real time with zero stalls.
+    - Screenshot artifact verified on disk: `live_preview_drag_resized_verified.png`.
+  - Gaming Test Suite: `npm run test:gaming`: **510/510 PASSED (0 regressions)**.
+  - Frontend Test Suite: `npm test`: **146/146 PASSED (100%)**.
+  - TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  - Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
 
