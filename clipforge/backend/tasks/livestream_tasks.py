@@ -157,8 +157,31 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 session.commit()
 
     # 3. Determine segment boundaries
-    # Capture sufficient footage to generate requested clips count (e.g. 10 clips * 35s = 350s)
-    # Bounded between 180s (3m) and 420s (7m) so downloads complete swiftly within 2-3 minutes.
+    # ── ARCHITECTURAL PROTOCOL: 20-Minute Video Download & Processing Architecture ──
+    # Problem & YouTube Network Realities:
+    #   YouTube throttles live HLS playlist manifest (.m3u8) downloads to near 1:1 real-time speed
+    #   (benchmarked: downloading 120s takes ~117s). Attempting to download an entire 20-minute (1,200s, ~700MB)
+    #   chunk in a single operation takes ~15–20 minutes. Setting an aggressive sub-process timeout (e.g. 180s)
+    #   invariably causes TimeoutExpired, aborts the task, deletes partial downloads, and leaves jobs stranded.
+    #
+    # How Footage is Downloaded & Processed:
+    #   1. Bounded Footage Slicing:
+    #      The monitoring interval (e.g. 20m) specifies how frequently Celery checks for new footage.
+    #      To produce the target batch (e.g. 10 clips of 30-40s), the task downloads a bounded slice
+    #      scaled to target needs: target_needed = clips_count * 35s (e.g. 350s for 10 clips), clamped
+    #      between 180s (3m) and 420s (7m). This completes in ~2–3 minutes over HLS, preventing pipeline stalls.
+    #   2. Dynamic FFmpeg Timeout & Footage Preservation:
+    #      The FFmpeg timeout is dynamically calculated as max(420, int(chunk_seconds * 2.5)).
+    #      If a network timeout ever occurs, any captured video with duration >= 20.0s is preserved
+    #      and processed rather than unlinked/discarded, eliminating wasted network bandwidth.
+    #   3. Downstream Processing:
+    #      - Audio extraction: Fast MP3 demux via ffmpeg libmp3lame.
+    #      - Transcription: Whisper speech-to-text with word-level timestamps.
+    #      - Silence detection: Skips intro silent wallpapers (< -48dB with no speech).
+    #      - Candidate selection: Non-overlapping slot-based distribution ensuring all requested clips are generated.
+    #      - Rendering: Dual-Region Gaming (facecam PIP overlay) or 9:16 vertical blur crop.
+    #      - Subtitles & Hook: Automatic simultaneous burning of top viral curiosity-gap hook heading
+    #        and synchronized kinetic spoken captions directly into final.mp4.
     target_needed_duration = float(max(1, clips_count) * 35.0)
     chunk_seconds = max(180.0, min(420.0, target_needed_duration))
     overlap = 10.0 if (not is_initial and processed_until > 10.0) else 0.0

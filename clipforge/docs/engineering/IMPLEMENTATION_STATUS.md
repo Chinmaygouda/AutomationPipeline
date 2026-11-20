@@ -1365,6 +1365,36 @@
   4. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered with 0 errors**.
 - Status: VERIFIED IMPLEMENTED & DELIVERED.
 
+---
+
+### Milestone 66: Livestream 20-Minute Footage Download, Timeout Architecture & Auto-Recovery (2026-11-20)
+- User Problem:
+  Livestream monitoring appeared permanently stuck at "Downloading footage segment (00:49 - 20:49)..." after starting a session or checking footage.
+- Root Cause Analysis:
+  1. YouTube HLS throttling: YouTube streams `.m3u8` playlists at approximately 1:1 real-time speed. Downloading a full 20-minute (1,200s, ~700MB) slice takes 15–20 minutes.
+  2. Subprocess timeout clash: FFmpeg had a hardcoded `timeout=180` (3 minutes). At 180s, `TimeoutExpired` fired and unlinked the partially downloaded video, discarding ~100MB of valid footage.
+  3. Stranded job state: Celery container restarts mid-download killed the task without updating the DB row, leaving `status: "processing"` and the download step message stuck indefinitely.
+- Architectural Protocol & Solution:
+  1. Bounded Footage Slicing (`backend/tasks/livestream_tasks.py`):
+     - Differentiated monitoring interval (20m check frequency) from download slice duration.
+     - Bounded slice duration to `target_needed_duration = float(max(1, clips_count) * 35.0)` clamped between 180s (3m) and 420s (7m).
+     - Allows downloading in ~2–3 minutes over HLS while ensuring enough footage to generate the full batch of 10 non-overlapping clips.
+  2. Dynamic Timeout & Footage Retention:
+     - Scaled FFmpeg timeout to `max(420, int(chunk_seconds * 2.5))` (e.g. 875s).
+     - On timeout, any playable video $\ge 20.0\text{s}$ is retained and used for clip generation rather than being discarded.
+     - Removed android client extractor arguments from fallback yt-dlp to prevent YouTube SABR format skips.
+  3. Automatic Stranded Job Recovery:
+     - Added auto-recovery in `backend/api/routes/livestream.py` (`get_livestream_job_details`, `get_active_livestream_jobs`): automatically detects jobs in `"processing"` for $>3\text{ minutes}$ with no active Celery task and resets them to `"waiting"`.
+     - Added `LiveStreamJob` check to Celery Beat `stale_job_recovery_task` in `backend/tasks/orchestration.py`.
+- Verification Evidence:
+  1. Container HLS download benchmark: 120s slice downloaded in 117.27s (70.7MB, returncode 0).
+  2. Backend Unit Suite: `pytest backend/tests/test_livestream_tasks.py`: **7/7 PASSED (100%)**.
+  3. Container health: 6/6 Docker containers healthy (`clipforge_backend`, `clipforge_worker` restarted and verified).
+  4. Active Job Unblocked: Job `1a0b51b7` transitioned to `waiting` with clean checkpoint preserved.
+  5. Invariant: `GamingSelectionModal.tsx` strictly 0 git diff.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+
 
 
 
