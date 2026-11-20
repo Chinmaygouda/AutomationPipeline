@@ -1588,6 +1588,12 @@ async def burn_clip_captions_endpoint(
     final_mp4 = clip_dir / "final.mp4"
     thumb_path = clip_dir / "thumb_a.jpg"
 
+    effective_blocks = payload.blocks or []
+    if not effective_blocks:
+        text_src = (payload.full_text or getattr(clip, "transcript_segment", None) or getattr(clip, "transcript", None) or "").strip()
+        if text_src:
+            effective_blocks = [{"start": 0.0, "end": float(clip.duration or 30.0), "text": text_src}]
+
     remotion_used = False
     is_remotion_style = bool(
         payload.preset_style and any(p in payload.preset_style.lower() for p in ["remotion", "submagic", "karaoke", "glitch", "two_line_box"])
@@ -1597,7 +1603,7 @@ async def burn_clip_captions_endpoint(
         if remotion_script.exists():
             transcript_json = clip_dir / "remotion_transcript.json"
             with open(transcript_json, "w", encoding="utf-8") as f:
-                json.dump({"blocks": payload.blocks}, f)
+                json.dump({"blocks": effective_blocks}, f)
 
             preset_key = payload.preset_style or "submagic"
             if "submagic" in preset_key.lower():
@@ -1657,7 +1663,7 @@ async def burn_clip_captions_endpoint(
         active_hook = payload.hook_headline if payload.hook_headline is not None else clip.hook_headline
         active_hook_style = payload.hook_style if payload.hook_style is not None else (clip.hook_style or "white_banner")
         ass_content = generate_ass_subtitles(
-            blocks=payload.blocks,
+            blocks=effective_blocks,
             preset_style=payload.preset_style or clip.caption_style or "hormozi",
             layout=payload.layout,
             hook_headline=active_hook,

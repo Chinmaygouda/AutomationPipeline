@@ -262,6 +262,7 @@ export default function LiveStreamingPage() {
   const [availableChannels, setAvailableChannels] = useState<YouTubeChannelDestination[]>([]);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [customHashtags, setCustomHashtags] = useState('#GTA6 #CarryMinati #GTA #gaming #viral #shorts');
+  const [streamCaptionStyle, setStreamCaptionStyle] = useState('hormozi');
 
   // Smart Adaptive Quality Brain
   const maxAllowedClips = Math.max(1, Math.floor((monitoringInterval * 60) / 35));
@@ -399,7 +400,12 @@ export default function LiveStreamingPage() {
         re_render_hook: true,
       });
 
-      if (burnCaptions && editTranscript.trim()) {
+      const styleChanged = editCaptionStyle !== (editingClip.caption_style || 'hormozi');
+      const textChanged = editTranscript.trim() !== (editingClip.transcript_segment || '').trim();
+      const shouldBurn = burnCaptions || styleChanged || textChanged;
+
+      if (shouldBurn && editTranscript.trim()) {
+        setEditMessage('Re-rendering video with updated captions...');
         const blocks = [{ start: 0, end: editingClip.duration || 30, text: editTranscript.trim() }];
         await burnClipCaptions(editingClip.id, {
           blocks,
@@ -628,6 +634,7 @@ export default function LiveStreamingPage() {
         destination_channel_ids: autoPublish ? selectedChannelIds : [],
         custom_hashtags: customHashtags,
         publish_privacy: 'public',
+        caption_style: streamCaptionStyle,
       });
 
       setActiveJobId(res.job_id);
@@ -2748,7 +2755,19 @@ export default function LiveStreamingPage() {
                   : '16:9 stream is centered with ambient background blurring to preserve complete frame context.'}
               </div>
             </div>
-            {/* E. YouTube Auto-Publish & Custom Hashtags */}
+
+            {/* E. Caption Style Visual Preset Selector */}
+            <div style={{ marginBottom: 20 }}>
+              <CaptionPreviewSelector
+                value={streamCaptionStyle}
+                onChange={(newStyle) => setStreamCaptionStyle(newStyle)}
+                label="Caption Style Preset"
+                description="Select the kinetic typography style automatically burned into every generated 9:16 Short."
+                badge="Kinetic ASS"
+              />
+            </div>
+
+            {/* F. YouTube Auto-Publish & Custom Hashtags */}
             <div
               style={{
                 background: autoPublish ? 'rgba(239, 68, 68, 0.08)' : 'rgba(255, 255, 255, 0.03)',
@@ -3349,7 +3368,10 @@ export default function LiveStreamingPage() {
             <div style={{ marginBottom: 16 }}>
               <CaptionPreviewSelector
                 value={editCaptionStyle}
-                onChange={(newStyle) => setEditCaptionStyle(newStyle)}
+                onChange={(newStyle) => {
+                  setEditCaptionStyle(newStyle);
+                  setBurnCaptions(true);
+                }}
                 label="Caption Style Preset"
                 description="Choose the visual typography and kinetic animation used when burning subtitles into this clip."
                 badge="Kinetic ASS"
@@ -3363,7 +3385,10 @@ export default function LiveStreamingPage() {
               </label>
               <textarea
                 value={editTranscript}
-                onChange={(e) => setEditTranscript(e.target.value)}
+                onChange={(e) => {
+                  setEditTranscript(e.target.value);
+                  setBurnCaptions(true);
+                }}
                 rows={3}
                 style={{
                   width: '100%',

@@ -49,6 +49,7 @@ class StartMonitoringRequest(BaseModel):
     destination_channel_ids: Optional[List[str]] = None
     custom_hashtags: Optional[str] = None
     publish_privacy: str = "public"
+    caption_style: Optional[str] = "hormozi"
 
 
 class AutoDetectFacecamRequest(BaseModel):
@@ -268,6 +269,7 @@ async def start_monitoring_endpoint(req: StartMonitoringRequest, db: AsyncSessio
         clip_generation_mode="equal_split" if req.clip_generation_mode == "equal_split" else "ai_highlights",
         reframe_mode=reframe_mode,
         gaming_layout=json.dumps(layout_data) if layout_data else None,
+        caption_style=req.caption_style or "hormozi",
         monitoring_interval_minutes=interval_min,
         auto_publish=req.auto_publish,
         destination_channel_ids=json.dumps(dest_channels) if dest_channels else None,
@@ -341,6 +343,7 @@ async def list_livestream_jobs(db: AsyncSession = Depends(get_db)):
             "clip_generation_mode": j.clip_generation_mode,
             "reframe_mode": j.reframe_mode or "blur",
             "gaming_layout": json.loads(j.gaming_layout) if j.gaming_layout else None,
+            "caption_style": getattr(j, "caption_style", "hormozi") or "hormozi",
             "monitoring_interval_minutes": j.monitoring_interval_minutes,
             "next_check_at": j.next_check_at.isoformat() if j.next_check_at else None,
             "last_processed_at": j.last_processed_at.isoformat() if j.last_processed_at else None,
@@ -394,6 +397,7 @@ async def get_active_livestream_jobs(db: AsyncSession = Depends(get_db)):
             "clip_generation_mode": j.clip_generation_mode,
             "reframe_mode": j.reframe_mode or "blur",
             "gaming_layout": json.loads(j.gaming_layout) if j.gaming_layout else None,
+            "caption_style": getattr(j, "caption_style", "hormozi") or "hormozi",
             "monitoring_interval_minutes": j.monitoring_interval_minutes,
             "next_check_at": j.next_check_at.isoformat() if j.next_check_at else None,
             "last_processed_at": j.last_processed_at.isoformat() if j.last_processed_at else None,
@@ -510,6 +514,7 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
         "clip_generation_mode": job.clip_generation_mode,
         "reframe_mode": job.reframe_mode or "blur",
         "gaming_layout": json.loads(job.gaming_layout) if job.gaming_layout else None,
+        "caption_style": getattr(job, "caption_style", "hormozi") or "hormozi",
         "destination_channel_ids": json.loads(job.destination_channel_ids) if getattr(job, "destination_channel_ids", None) else [],
         "monitoring_interval_minutes": job.monitoring_interval_minutes,
         "next_check_at": job.next_check_at.isoformat() if job.next_check_at else None,

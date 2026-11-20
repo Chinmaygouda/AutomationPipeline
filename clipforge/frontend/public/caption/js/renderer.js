@@ -989,12 +989,12 @@ class LightningComicRenderer {
    */
   generatePresetThumbnails() {
     const thumbnails = {};
-    const sampleLayout = { x: 0.5, y: 0.5, scale: 0.9, rotation: 0 };
+    const sampleLayout = { x: 0.5, y: 0.42, scale: 0.82, rotation: 0 };
 
     Object.keys(PRESETS).forEach(presetKey => {
       const offCanvas = document.createElement('canvas');
       offCanvas.width = 160;
-      offCanvas.height = 60;
+      offCanvas.height = 64;
       const offCtx = offCanvas.getContext('2d');
 
       const tempRenderer = new LightningComicRenderer(offCanvas, null);

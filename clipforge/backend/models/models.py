@@ -833,6 +833,7 @@ class LiveStreamJob(Base):
     clip_generation_mode: Mapped[str] = mapped_column(String(50), default="ai_highlights", server_default="ai_highlights")
     reframe_mode: Mapped[str] = mapped_column(String(50), default="blur", server_default="blur")
     gaming_layout: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caption_style: Mapped[str | None] = mapped_column(String(50), default="hormozi", server_default="hormozi", nullable=True)
     monitoring_interval_minutes: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     auto_publish: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     destination_channel_ids: Mapped[str | None] = mapped_column(Text, nullable=True)

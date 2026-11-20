@@ -784,12 +784,14 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
 
             clip_title = f"{video_title} - Part {total_clips_existing + clips_created_count + 1} ({format_seconds(global_start)})"
 
-            # 1. Resolve default caption style from destination channel(s)
+            # 1. Resolve default caption style from job configuration or destination channel(s)
             channel_caption_style = "hormozi"
             try:
                 with SyncSessionLocal() as session:
                     cur_job = session.query(LiveStreamJob).filter_by(id=job_id).first()
-                    if cur_job and getattr(cur_job, "destination_channel_ids", None):
+                    if cur_job and getattr(cur_job, "caption_style", None):
+                        channel_caption_style = cur_job.caption_style
+                    elif cur_job and getattr(cur_job, "destination_channel_ids", None):
                         try:
                             parsed_ids = json.loads(cur_job.destination_channel_ids)
                             if isinstance(parsed_ids, list) and parsed_ids:

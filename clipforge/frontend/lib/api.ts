@@ -2178,6 +2178,7 @@ export interface LiveStreamJobSummary {
   clip_generation_mode: string;
   reframe_mode?: string;
   gaming_layout?: any;
+  caption_style?: string;
   monitoring_interval_minutes: number;
   next_check_at?: string | null;
   last_processed_at?: string | null;
@@ -2247,6 +2248,7 @@ export const startLiveStreamMonitoring = (data: {
   destination_channel_ids?: string[];
   custom_hashtags?: string;
   publish_privacy?: string;
+  caption_style?: string;
 }) =>
   request<{ success: boolean; job_id: string; video_id: string; title: string; status: string; message: string }>(
     '/api/livestream/start',
