@@ -412,6 +412,32 @@ async def get_livestream_job_details(job_id: str, db: AsyncSession = Depends(get
     if not job:
         raise HTTPException(status_code=404, detail="Live stream job not found")
 
+    # Stale task auto-recovery check: if job has been in processing with no updates for > 3 minutes
+    # and the Celery task is no longer active, reset status to waiting so UI is not stuck
+    if job.status == "processing" and job.updated_at:
+        now_utc = datetime.now(timezone.utc)
+        time_diff = (now_utc - job.updated_at).total_seconds()
+        if time_diff > 180:
+            is_alive = False
+            try:
+                inspector = celery_app.control.inspect(timeout=0.8)
+                active_map = inspector.active() or {}
+                for host_tasks in active_map.values():
+                    for t in host_tasks:
+                        if t.get("id") == job.active_task_id:
+                            is_alive = True
+                            break
+                    if is_alive:
+                        break
+            except Exception:
+                pass
+            if not is_alive:
+                logger.warning(f"[LiveStreamRoute] Auto-recovering stranded job {job.id} (inactive for {int(time_diff)}s). Resetting to waiting.")
+                job.status = "waiting"
+                job.current_step = f"Monitoring active. Waiting for next cycle (Next check in {job.monitoring_interval_minutes}m)."
+                job.next_check_at = now_utc + timedelta(minutes=int(job.monitoring_interval_minutes or 20))
+                await db.commit()
+
     # Fetch generated clips
     clips_list = []
     if job.video_id:

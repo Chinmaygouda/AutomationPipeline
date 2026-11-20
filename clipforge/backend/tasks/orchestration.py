@@ -294,6 +294,20 @@ def stale_job_recovery_task():
             job.updated_at = now
             recovered += 1
 
+        # Also recover stale LiveStreamJob instances
+        from backend.models.models import LiveStreamJob
+        stale_live_jobs = session.query(LiveStreamJob).filter(
+            LiveStreamJob.status == "processing",
+            LiveStreamJob.updated_at < (now - timedelta(minutes=5)),
+        ).all()
+        for l_job in stale_live_jobs:
+            logger.warning(f"LiveStreamJob {l_job.id} is stale (>5m in processing). Transitioning to waiting.")
+            l_job.status = "waiting"
+            l_job.current_step = f"Monitoring active. Waiting for next footage cycle (Next check in {l_job.monitoring_interval_minutes}m)."
+            l_job.next_check_at = now + timedelta(minutes=int(l_job.monitoring_interval_minutes or 20))
+            l_job.updated_at = now
+            recovered += 1
+
         session.commit()
 
     if recovered > 0:

@@ -157,9 +157,10 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 session.commit()
 
     # 3. Determine segment boundaries
-    # Ensure sufficient footage is captured for target_clips_for_batch (e.g. 10 clips * 45s = 450s, up to interval)
-    desired_duration = max(float(max(1, clips_count) * 45.0), float(interval_min * 60.0))
-    chunk_seconds = min(1200.0, desired_duration)
+    # Capture sufficient footage to generate requested clips count (e.g. 10 clips * 35s = 350s)
+    # Bounded between 180s (3m) and 420s (7m) so downloads complete swiftly within 2-3 minutes.
+    target_needed_duration = float(max(1, clips_count) * 35.0)
+    chunk_seconds = max(180.0, min(420.0, target_needed_duration))
     overlap = 10.0 if (not is_initial and processed_until > 10.0) else 0.0
 
     start_sec = max(0.0, processed_until - overlap)
@@ -197,8 +198,11 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         except Exception as u_err:
             logger.warning(f"[LiveStreamTask] M3U8 URL extraction failed: {u_err}")
 
+        # Scale download timeout generously based on chunk duration (at least 420s)
+        ff_timeout = max(420, int(chunk_seconds * 2.5))
+
         if stream_m3u8 and stream_m3u8.startswith("http"):
-            logger.info(f"[LiveStreamTask] Downloading segment {start_sec}-{end_sec} directly from HLS manifest with ffmpeg...")
+            logger.info(f"[LiveStreamTask] Downloading segment {start_sec}-{end_sec} directly from HLS manifest with ffmpeg (timeout={ff_timeout}s)...")
             ff_slice_cmd = [
                 "ffmpeg", "-y",
                 "-ss", str(start_sec),
@@ -208,14 +212,17 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 str(segment_video_path)
             ]
             try:
-                ff_res = subprocess.run(ff_slice_cmd, capture_output=True, text=True, timeout=180)
+                ff_res = subprocess.run(ff_slice_cmd, capture_output=True, text=True, timeout=ff_timeout)
                 if ff_res.returncode != 0:
                     logger.warning(f"[LiveStreamTask] Direct ffmpeg copy failed (code {ff_res.returncode}): {ff_res.stderr[-200:]}")
-                    if segment_video_path.exists():
+                    if segment_video_path.exists() and segment_video_path.stat().st_size < 10000:
                         segment_video_path.unlink(missing_ok=True)
             except subprocess.TimeoutExpired:
-                logger.warning(f"[LiveStreamTask] Direct ffmpeg copy timed out after 180s for section {start_sec}-{end_sec}")
-                if segment_video_path.exists():
+                logger.warning(f"[LiveStreamTask] Direct ffmpeg copy reached timeout ({ff_timeout}s) for section {start_sec}-{end_sec}")
+                part_dur = get_media_duration(segment_video_path) if segment_video_path.exists() else 0.0
+                if part_dur >= 20.0:
+                    logger.info(f"[LiveStreamTask] Preserving {part_dur:.1f}s of downloaded footage captured before timeout.")
+                elif segment_video_path.exists():
                     segment_video_path.unlink(missing_ok=True)
 
         # Strategy B: Fallback to yt-dlp section download if direct HLS copy did not produce a valid file
@@ -228,7 +235,6 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 "--live-from-start",
                 "-f", "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best",
                 "--download-sections", f"*{int(start_sec)}-{int(end_sec)}",
-                "--extractor-args", "youtube:player_client=android,web",
                 "-o", str(segment_video_path),
                 "--force-overwrites",
             ]
