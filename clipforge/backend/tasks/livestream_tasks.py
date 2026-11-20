@@ -157,9 +157,9 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 session.commit()
 
     # 3. Determine segment boundaries
-    # Initial batch: capture 60s slice so clips are generated and visible immediately (within ~1 min).
-    # Recurring checks: capture up to 20 minutes (1200s) of newly streamed footage.
-    chunk_seconds = 60.0 if is_initial else min(1200.0, float(interval_min * 60.0))
+    # Ensure sufficient footage is captured for target_clips_for_batch (e.g. 10 clips * 45s = 450s, up to interval)
+    desired_duration = max(float(max(1, clips_count) * 45.0), float(interval_min * 60.0))
+    chunk_seconds = min(1200.0, desired_duration)
     overlap = 10.0 if (not is_initial and processed_until > 10.0) else 0.0
 
     start_sec = max(0.0, processed_until - overlap)
@@ -208,14 +208,20 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 str(segment_video_path)
             ]
             try:
-                ff_res = subprocess.run(ff_slice_cmd, capture_output=True, text=True, timeout=300)
+                ff_res = subprocess.run(ff_slice_cmd, capture_output=True, text=True, timeout=180)
                 if ff_res.returncode != 0:
                     logger.warning(f"[LiveStreamTask] Direct ffmpeg copy failed (code {ff_res.returncode}): {ff_res.stderr[-200:]}")
+                    if segment_video_path.exists():
+                        segment_video_path.unlink(missing_ok=True)
             except subprocess.TimeoutExpired:
-                logger.warning(f"[LiveStreamTask] Direct ffmpeg copy timed out after 300s for section {start_sec}-{end_sec}")
+                logger.warning(f"[LiveStreamTask] Direct ffmpeg copy timed out after 180s for section {start_sec}-{end_sec}")
+                if segment_video_path.exists():
+                    segment_video_path.unlink(missing_ok=True)
 
-        # Strategy B: Fallback to yt-dlp section download if direct HLS copy did not produce a file
-        if not segment_video_path.exists() or segment_video_path.stat().st_size == 0:
+        # Strategy B: Fallback to yt-dlp section download if direct HLS copy did not produce a valid file
+        if not segment_video_path.exists() or segment_video_path.stat().st_size < 10000:
+            if segment_video_path.exists():
+                segment_video_path.unlink(missing_ok=True)
             dl_cmd = [
                 "yt-dlp",
                 "--no-playlist",
@@ -804,7 +810,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 else:
                     job.status = "waiting"
                     job.next_check_at = datetime.now(timezone.utc) + timedelta(minutes=interval_min)
-                    job.current_step = f"Waiting for new livestream footage (Next check scheduled in {interval_min} minutes)..."
+                    job.current_step = f"Waiting for next check cycle in {interval_min}m (will generate {target_clips_for_batch} clips from new footage)..."
 
                 session.commit()
 

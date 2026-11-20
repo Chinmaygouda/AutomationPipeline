@@ -1876,21 +1876,32 @@ Every agent must respect these immutable invariants:
 
 ---
 
-## 15. Live Preview Continuous 60fps Loop & Offscreen Throttling Resolution (2026-11-20)
+---
+
+## 16. Per-Cycle Batch Clip Generation & Monitoring UI Clarification (2026-11-20)
 - **Problem Statement:**
-  - In the 9:16 Shorts Preview monitor on `live-streaming/page.tsx`:
-    1. The preview periodically froze on a single frame (`Playing (0s)`) without advancing video frames.
-    2. During live stream HLS manifest rotation or transient jitter, the 9:16 preview monitor snapped back to the static YouTube thumbnail poster (`hqdefault.jpg`).
+  - The user selected 10 clips to be generated, but only 1 clip was created in the initial cycle and the system entered WAITING status for 20 minutes with the UI displaying `CLIPS GENERATED: 1 / 10`. This misled the user into thinking the system treated 10 clips as a lifetime ceiling rather than the recurring batch target per check cycle.
 - **Root Cause & Technical Resolution:**
-  - **Loop Throttling in `GamingCompositeCanvas.tsx`:** Replaced `requestVideoFrameCallback` with an uninterrupted `requestAnimationFrame(loop)`. Chromium suspends `requestVideoFrameCallback` on media elements positioned offscreen or in background tabs, which froze canvas painting after the first frame.
-  - **In-Viewport Placement in `LiveGamingRegionSelector.tsx` & `GamingSelectionModal.tsx`:** Moved the hidden `<video>` element from `left: -9999px` to `position: absolute, inset: 0, opacity: 0.001, pointerEvents: none, zIndex: 0` inside the player container. This keeps the video element within the browser's viewport bounds so hardware decoding is never paused or throttled.
-  - **Persistent Canvas Buffer:** Preserved offscreen frame buffer caching so that transient packet jitter retains the last active video frame rather than reverting to the static YouTube thumbnail poster.
+  - **Initial Chunk Duration Limit:** In `clipforge/backend/tasks/livestream_tasks.py`, `chunk_seconds` was hardcoded to `60.0` for `is_initial=True`. Downloading only 59 seconds of footage prevented extracting 10 non-overlapping clips of 30-45s duration in the initial cycle. Updated to:
+    ```python
+    desired_duration = max(float(max(1, clips_count) * 45.0), float(interval_min * 60.0))
+    chunk_seconds = min(1200.0, desired_duration)
+    ```
+    This ensures that in both initial and recurring cycles, sufficient footage (up to 20 minutes) is downloaded so the full target batch (10 clips) is extracted.
+  - **Celery Worker In-Memory Bytecode:** The Celery worker (`clipforge_worker`) retained old bytecode in its in-memory fork pool processes. Executed `docker restart clipforge_worker` and verified in-memory bytecode matches updated logic.
+  - **FFmpeg HLS Timeout & Fallback Cleanup:** Added automatic unlinking of partial/corrupt files (<10KB) on FFmpeg failure or timeout so `yt-dlp` fallback runs immediately without failing.
+  - **UI Semantics Clarification:** In `clipforge/frontend/app/live-streaming/page.tsx`, updated the metric display from `CLIPS GENERATED: {generated} / {target}` to:
+    `TOTAL CLIPS GENERATED: {total_count} Total ({clips_count} / cycle)`.
+    Updated settings label to `Target Clips Per Cycle (Every 20m)` with helper text explaining it extracts and generates `{count}` clips every 20m continuously while stream is live.
 - **Verification Evidence:**
-  1. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
-  2. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
-  3. Backend Kinetic Captions Suite: `pytest backend/tests/test_kinetic_captions.py`: **8/8 PASSED (100%)**.
-  4. Backend SEO Engine Suite: `pytest backend/tests/test_seo_engine.py`: **9/9 PASSED (100%)**.
+  1. In-memory bytecode inspect: confirmed `desired_duration` and `target_clips_for_batch = max(1, clips_count)` loaded in running Celery container.
+  2. Backend Unit Suite: `pytest tests/test_livestream_tasks.py tests/test_seo_engine.py tests/test_kinetic_captions.py`: **24/24 PASSED (100%)**.
+  3. Frontend Gaming Suite: `npm run test:gaming`: **510/510 PASSED (100%)**.
+  4. Frontend Unit Suite: `npm test`: **146/146 PASSED (100%)**.
   5. TypeScript Compiler: `npx tsc --noEmit`: **0 errors**.
+  6. Next.js Production Build: `npm run build`: **16/16 routes pre-rendered successfully**.
+  7. Strict Invariant Gate: `GamingSelectionModal.tsx` strictly 0 git diff.
 - **Status:** **VERIFIED IMPLEMENTED & DELIVERED**.
+
 
 

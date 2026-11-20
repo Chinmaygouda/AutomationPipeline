@@ -101,7 +101,7 @@ export default function LiveGamingRegionSelector({
     streamRetryTimerRef.current = setTimeout(() => {
       streamRetryTimerRef.current = null;
       setStreamRetryCount((c) => c + 1);
-    }, 2500);
+    }, 6000);
   };
 
   // ── YouTube Iframe API Listening Bridge Handshake ──
@@ -149,7 +149,10 @@ export default function LiveGamingRegionSelector({
             setCurrentTime(ytTime);
             if (videoRef.current) {
               const dur = videoRef.current.duration;
-              const isVod = Number.isFinite(dur) && dur > 0;
+              // Only seek if the video is a true VOD where duration encompasses ytTime.
+              // For live streams, the proxy fMP4 stream is a rolling buffer at the live edge (dur < 30s),
+              // while ytTime is the broadcast age (e.g. 5,760s or 45,614s). Seeking past buffer stalls Chrome!
+              const isVod = Number.isFinite(dur) && dur > 0 && dur >= ytTime;
               if (isVod && Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
                 videoRef.current.currentTime = ytTime;
               }
@@ -887,7 +890,6 @@ export default function LiveGamingRegionSelector({
                 onEnded={() => setIsPlaying(false)}
                 onError={handleStreamStallOrError}
                 onStalled={handleStreamStallOrError}
-                onWaiting={handleStreamStallOrError}
                 style={{
                   position: 'absolute',
                   inset: 0,

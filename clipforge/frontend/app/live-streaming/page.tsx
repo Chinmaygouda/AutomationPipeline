@@ -1023,7 +1023,7 @@ export default function LiveStreamingPage() {
             {/* A. Number of Clips */}
             <div style={{ marginBottom: 18 }}>
               <label style={{ display: 'block', fontSize: 13, color: '#94a3b8', marginBottom: 8 }}>
-                Target Number of Clips
+                Target Clips Per Cycle (Every 20m)
               </label>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {(['5', '10', '15', '20'] as const).map((count) => (
@@ -1062,6 +1062,11 @@ export default function LiveStreamingPage() {
                 >
                   Custom
                 </button>
+              </div>
+
+              <div style={{ marginTop: 6, fontSize: 11, color: '#34d399', display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span>⚡</span>
+                <span>Generates {clipCountPreset === 'custom' ? (customClipCount || '10') : clipCountPreset} clips every 20m continuously while stream is live.</span>
               </div>
 
               {clipCountPreset === 'custom' && (
@@ -1869,9 +1874,10 @@ export default function LiveStreamingPage() {
           {/* Stats Metrics Grid */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
             <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 10, padding: 12 }}>
-              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>CLIPS GENERATED</div>
-              <div style={{ fontSize: 22, fontWeight: 700, color: '#a5b4fc' }}>
-                {jobDetails.clips_generated_count} <span style={{ fontSize: 13, color: '#64748b' }}>/ {jobDetails.clips_count}</span>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>TOTAL CLIPS GENERATED</div>
+              <div style={{ fontSize: 22, fontWeight: 700, color: '#a5b4fc', display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                <span>{jobDetails.clips_generated_count} Total</span>
+                <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>({jobDetails.clips_count} / cycle)</span>
               </div>
             </div>
 
