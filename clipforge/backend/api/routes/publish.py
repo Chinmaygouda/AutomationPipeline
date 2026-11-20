@@ -791,6 +791,8 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
     is_republish = (
         clip.publish_status == PublishStatus.DRAFT.value 
         or getattr(body, "force", False)
+        or bool(body.title)
+        or bool(body.description)
         or not clip.youtube_short_id
     )
 
@@ -864,6 +866,7 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
 
     now = datetime.now(timezone.utc)
     queued_targets: list[PublishTarget] = []
+    old_target_ids: dict[str, str] = {}
     for dest_ch in resolved_channels:
         pt = existing_by_dest.get(dest_ch.id)
         if not is_republish:
@@ -891,7 +894,12 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
             )
             db.add(pt)
             existing_by_dest[dest_ch.id] = pt
+            if clip.youtube_short_id:
+                old_target_ids[pt.id] = clip.youtube_short_id
         else:
+            old_yt = pt.youtube_video_id or clip.youtube_short_id
+            if old_yt:
+                old_target_ids[pt.id] = old_yt
             pt.status = "queued"
             pt.publish_stage = "queued"
             pt.publish_progress = 0.0
@@ -939,6 +947,8 @@ async def publish_now(body: PublishRequest, response: Response, db: AsyncSession
                     "channel_id": pt.destination_id,
                     "target_id": pt.id,
                     "privacy": "private",
+                    "force": is_republish or bool(getattr(body, "force", False)),
+                    "old_youtube_id": old_target_ids.get(pt.id),
                 },
             )
             t_id = getattr(task, "id", None)
@@ -1187,9 +1197,8 @@ async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
-    if clip.publish_status == PublishStatus.PUBLISHED.value:
-        raise HTTPException(status_code=400, detail="Cannot resume an already published clip.")
-
+    # If the clip was previously published, allow resuming grace period as a replacement republish.
+    # When the 10-second countdown completes, the task deletes the old video on YouTube before uploading the updated version.
     now_utc = datetime.now(timezone.utc)
     new_expires = now_utc + timedelta(seconds=10)
 
@@ -1225,23 +1234,25 @@ async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
 
     from backend.tasks.clip_tasks import publish_clip_task
     for pt in targets:
-        if pt.status not in ("completed", "published"):
-            pt.status = "queued"
-            pt.publish_stage = "grace_period"
-            pt.grace_period_expires_at = new_expires
-            pt.error_message = None
+        old_yt_id = pt.youtube_video_id or clip.youtube_short_id
+        pt.status = "queued"
+        pt.publish_stage = "grace_period"
+        pt.grace_period_expires_at = new_expires
+        pt.error_message = None
+        pt.publish_progress = 0.0
 
-            async_res = publish_clip_task.apply_async(
-                args=[clip.id],
-                kwargs={
-                    "channel_id": pt.destination_id,
-                    "target_id": pt.id,
-                    "privacy": pt.privacy or "private",
-                    "force": True,
-                },
-                countdown=10,
-            )
-            pt.publish_task_id = async_res.id
+        async_res = publish_clip_task.apply_async(
+            args=[clip.id],
+            kwargs={
+                "channel_id": pt.destination_id,
+                "target_id": pt.id,
+                "privacy": pt.privacy or "private",
+                "force": True,
+                "old_youtube_id": old_yt_id,
+            },
+            countdown=10,
+        )
+        pt.publish_task_id = async_res.id
 
     await db.commit()
     return {

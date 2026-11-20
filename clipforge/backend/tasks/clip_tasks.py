@@ -8,7 +8,7 @@ def SyncSessionLocal(*args, **kwargs):
 from backend.models.db_sync import update_clip_status_sync, update_clip_publish_sync
 from pathlib import Path
 from backend.core.config import settings
-from backend.services.publisher import upload_short, check_external_youtube_state
+from backend.services.publisher import upload_short, check_external_youtube_state, delete_video
 from backend.core.task_execution import check_and_claim_execution
 
 logger = logging.getLogger(__name__)
@@ -608,7 +608,7 @@ def _sync_clip_aggregate_from_real_targets(session, clip, preferred_yt_id: str |
         ),
         None,
     )
-    resolved_yt = existing_yt or preferred_yt_id or first_completed_yt
+    resolved_yt = preferred_yt_id or first_completed_yt or existing_yt
     if resolved_yt:
         clip.youtube_short_id = resolved_yt
 
@@ -678,7 +678,7 @@ def publish_task(self, *args, **kwargs):
     from types import SimpleNamespace
     from backend.models.models import Clip, PublishRecord, PublishStatus
     from backend.models.db_sync import update_clip_publish_sync
-    from backend.services.publisher import upload_short, check_external_youtube_state
+    from backend.services.publisher import upload_short, check_external_youtube_state, delete_video
     from backend.core.config import settings
     from backend.models.artifact_sync import managed_download_sync
 
@@ -1619,11 +1619,12 @@ class PublishCancelledException(Exception):
     pass
 
 
-def _publish_single_target_task(self, task_context, clip_id: str, target_id: str, channel_id: str | None = None, force: bool = False):
+def _publish_single_target_task(self, task_context, clip_id: str, target_id: str, channel_id: str | None = None, force: bool = False, old_youtube_id: str | None = None):
     """
     Per-destination PublishTarget publishing flow invoked by publish_clip_task(target_id=...).
     Enforces atomic target claiming, idempotency, destination-specific outro rendering,
     independent progress/retry state, and aggregate Clip sync without interfering with siblings.
+    Supports deleting previously published YouTube video before uploading updated version.
     """
     import json
     import uuid
@@ -1639,7 +1640,7 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
         PublishTarget,
         VideoTrackingQueue,
     )
-    from backend.services.publisher import check_channel_authorization, check_external_youtube_state, upload_short
+    from backend.services.publisher import check_channel_authorization, check_external_youtube_state, upload_short, delete_video
     from backend.services.publishing_cadence import check_and_reserve_destination_cadence, record_destination_published
     from backend.core.config import settings
 
@@ -1665,7 +1666,7 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             session.commit()
             return {"clip_id": clip_id, "target_id": target_id, "status": "failed", "error": "Clip not found"}
 
-        if target.status in ("completed", "published") and target.youtube_video_id:
+        if not force and not old_youtube_id and target.status in ("completed", "published") and target.youtube_video_id:
             logger.info(f"[PublishTask] Target {target_id} already published as {target.youtube_video_id}.")
             _sync_clip_aggregate_from_real_targets(session, clip, preferred_yt_id=target.youtube_video_id)
             session.commit()
@@ -1979,6 +1980,21 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
                 cl.publish_stage = "uploading"
             session.commit()
 
+        # Delete previously published YouTube video if replacing/republishing an updated clip
+        target_to_delete = old_youtube_id or (target.youtube_video_id if target and target.youtube_video_id else None) or (clip.youtube_short_id if clip else None)
+        if target_to_delete:
+            logger.info(f"[PublishTask] Deleting previously published YouTube video {target_to_delete} before uploading updated clip {clip_id}")
+            try:
+                delete_video(target_to_delete, channel_id=dest_yt_channel_id)
+            except Exception as del_err:
+                logger.warning(f"[PublishTask] Note: Failed to delete previous YouTube video {target_to_delete}: {del_err}")
+            try:
+                with SyncSessionLocal() as s_del:
+                    s_del.query(VideoTrackingQueue).filter_by(youtube_video_id=target_to_delete).delete()
+                    s_del.commit()
+            except Exception:
+                pass
+
         upload_res = upload_short(
             video_path=video_path,
             title=title,
@@ -2164,6 +2180,7 @@ def publish_clip_task(self, *args, **kwargs):
         return {"clip_id": str(clip_id) if clip_id else None, "status": "failed", "error": f"Invalid clip_id: expected string UUID, got {type(clip_id).__name__}"}
 
     force = bool(kwargs.get("force", False))
+    old_youtube_id = kwargs.get("old_youtube_id")
     if isinstance(target_id, str) and target_id.strip():
         return _publish_single_target_task(
             self=self,
@@ -2172,6 +2189,7 @@ def publish_clip_task(self, *args, **kwargs):
             target_id=target_id.strip(),
             channel_id=channel_id,
             force=force,
+            old_youtube_id=old_youtube_id,
         )
 
     logger.info(f"[PublishTask] Starting publication task for clip {clip_id}")
@@ -2187,7 +2205,7 @@ def publish_clip_task(self, *args, **kwargs):
             return {"clip_id": clip_id, "status": "failed", "error": "Clip not found"}
 
         # 1a. Already published check
-        if clip.publish_status == PublishStatus.PUBLISHED.value and clip.youtube_short_id:
+        if not force and not old_youtube_id and clip.publish_status == PublishStatus.PUBLISHED.value and clip.youtube_short_id:
             logger.info(f"[PublishTask] Clip {clip_id} is already published as {clip.youtube_short_id}.")
             return {"clip_id": clip_id, "status": "published", "youtube_id": clip.youtube_short_id}
 
@@ -2504,6 +2522,21 @@ def publish_clip_task(self, *args, **kwargs):
             if cl:
                 cl.publish_stage = "uploading"
             session.commit()
+
+        # Delete previously published YouTube video if replacing/republishing an updated clip
+        clip_to_delete = old_youtube_id or (clip.youtube_short_id if clip else None)
+        if clip_to_delete:
+            logger.info(f"[PublishTask] Deleting previously published YouTube video {clip_to_delete} before uploading updated clip {clip_id}")
+            try:
+                delete_video(clip_to_delete, channel_id=channel_id)
+            except Exception as del_err:
+                logger.warning(f"[PublishTask] Note: Failed to delete previous YouTube video {clip_to_delete}: {del_err}")
+            try:
+                with SyncSessionLocal() as s_del:
+                    s_del.query(VideoTrackingQueue).filter_by(youtube_video_id=clip_to_delete).delete()
+                    s_del.commit()
+            except Exception:
+                pass
 
         upload_res = upload_short(
             video_path=video_path,

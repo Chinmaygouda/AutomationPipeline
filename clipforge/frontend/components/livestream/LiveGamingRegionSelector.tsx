@@ -70,6 +70,14 @@ export default function LiveGamingRegionSelector({
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
 
+  // ── Preview-only gameplay framing (panning/crop within Box 1 region, isolated from main canvas) ──
+  const [previewGameplayRoi, setPreviewGameplayRoi] = useState<NormalizedRect>(gameplayRoi);
+
+  // Sync preview framing when Box 1 ROI changes on the main canvas (e.g. user resizes Box 1)
+  useEffect(() => {
+    setPreviewGameplayRoi(gameplayRoi);
+  }, [gameplayRoi]);
+
   // ── Video & Playback Synchronization State ──
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
@@ -1100,7 +1108,7 @@ export default function LiveGamingRegionSelector({
               isPlaying={isPlaying}
               videoWidth={videoDimensions.width}
               videoHeight={videoDimensions.height}
-              gameplayRoi={gameplayRoi}
+              gameplayRoi={previewGameplayRoi}
               facecamRoi={facecamRoi}
               facecamOutputRect={facecamOutputRect}
               facecamPlacement={facecamPlacement}
@@ -1110,7 +1118,7 @@ export default function LiveGamingRegionSelector({
               onFacecamOutputRectChange={(rect, preset) => {
                 onChangePlacement(preset || 'custom', rect);
               }}
-              onGameplayRoiChange={onChangeGameplayRoi}
+              onGameplayRoiChange={setPreviewGameplayRoi}
             />
           </div>
 
@@ -1130,7 +1138,7 @@ export default function LiveGamingRegionSelector({
                 <span>🎮 Gameplay Framing (Pan)</span>
               </label>
               <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace' }}>
-                X: {Math.round(gameplayRoi.x * 100)}%
+                X: {Math.round(previewGameplayRoi.x * 100)}%
               </span>
             </div>
             {/* Quick 3-Way Framing Alignment */}
@@ -1139,7 +1147,7 @@ export default function LiveGamingRegionSelector({
                 type="button"
                 id="live-gameplay-pan-left-btn"
                 onClick={() => {
-                  onChangeGameplayRoi({ ...gameplayRoi, x: 0 });
+                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: 0 });
                 }}
                 style={{
                   background: 'rgba(16, 185, 129, 0.1)',
@@ -1160,8 +1168,8 @@ export default function LiveGamingRegionSelector({
                 type="button"
                 id="live-gameplay-pan-center-btn"
                 onClick={() => {
-                  const centerX = Math.max(0, (1 - gameplayRoi.width) / 2);
-                  onChangeGameplayRoi({ ...gameplayRoi, x: centerX });
+                  const centerX = Math.max(0, (1 - previewGameplayRoi.width) / 2);
+                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: centerX });
                 }}
                 style={{
                   background: 'rgba(16, 185, 129, 0.16)',
@@ -1182,8 +1190,8 @@ export default function LiveGamingRegionSelector({
                 type="button"
                 id="live-gameplay-pan-right-btn"
                 onClick={() => {
-                  const rightX = Math.max(0, 1 - gameplayRoi.width);
-                  onChangeGameplayRoi({ ...gameplayRoi, x: rightX });
+                  const rightX = Math.max(0, 1 - previewGameplayRoi.width);
+                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: rightX });
                 }}
                 style={{
                   background: 'rgba(16, 185, 129, 0.1)',
@@ -1206,11 +1214,11 @@ export default function LiveGamingRegionSelector({
               type="range"
               id="live-gameplay-pan-slider"
               min="0"
-              max={Math.max(1, Math.round(Math.max(0, 1 - gameplayRoi.width) * 1000))}
-              value={Math.round(gameplayRoi.x * 1000)}
+              max={Math.max(1, Math.round(Math.max(0, 1 - previewGameplayRoi.width) * 1000))}
+              value={Math.round(previewGameplayRoi.x * 1000)}
               onChange={(e) => {
                 const nextX = Number(e.target.value) / 1000;
-                onChangeGameplayRoi({ ...gameplayRoi, x: nextX });
+                setPreviewGameplayRoi({ ...previewGameplayRoi, x: nextX });
               }}
               aria-label="Gameplay horizontal framing position"
               style={{

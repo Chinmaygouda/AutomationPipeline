@@ -117,14 +117,6 @@ function ClipCountdownBadge({
     return () => clearInterval(interval);
   }, [clip.publish_stage, clip.grace_period_expires_at]);
 
-  if (clip.publish_status === 'published') {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', fontWeight: 600 }}>
-        <span>✓ Published to YouTube</span>
-      </div>
-    );
-  }
-
   if (clip.publish_stage === 'paused_for_edit') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(234, 179, 8, 0.12)', border: '1px solid rgba(234, 179, 8, 0.3)', borderRadius: 8, padding: '4px 8px', fontSize: 11, color: '#fef08a' }}>
@@ -164,6 +156,14 @@ function ClipCountdownBadge({
             }}
           />
         </div>
+      </div>
+    );
+  }
+
+  if (clip.publish_status === 'published') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', fontWeight: 600 }}>
+        <span>✓ Published to YouTube</span>
       </div>
     );
   }
@@ -315,11 +315,20 @@ export default function LiveStreamingPage() {
           description: editDescription.trim(),
           tags: editTags.trim(),
           privacy: 'private',
+          force: true,
         });
-        setEditMessage('Published immediately to YouTube!');
+        setEditMessage(
+          editingClip.publish_status === 'published'
+            ? 'Replacing published video on YouTube with updated version...'
+            : 'Published immediately to YouTube!'
+        );
       } else {
         await resumeGracePeriod(editingClip.id);
-        setEditMessage('Saved! Auto-publishing countdown resumed (10s buffer).');
+        setEditMessage(
+          editingClip.publish_status === 'published'
+            ? 'Saved! Previous YouTube video will be deleted and updated version published (10s buffer).'
+            : 'Saved! Auto-publishing countdown resumed (10s buffer).'
+        );
       }
 
       if (activeJobId) {
@@ -2431,25 +2440,47 @@ export default function LiveStreamingPage() {
             </div>
 
             {/* Alert banner */}
-            <div
-              style={{
-                background: 'rgba(234, 179, 8, 0.1)',
-                border: '1px solid rgba(234, 179, 8, 0.3)',
-                borderRadius: 8,
-                padding: '8px 12px',
-                marginBottom: 16,
-                fontSize: 12,
-                color: '#fef08a',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span>⏸️</span>
-              <span>
-                <strong>10-Second Auto-Publish Paused:</strong> Take your time to modify captions or SEO. When you click &ldquo;Save &amp; Auto-Publish&rdquo;, the 10-second timer will resume.
-              </span>
-            </div>
+            {editingClip.publish_status === 'published' ? (
+              <div
+                style={{
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                  marginBottom: 16,
+                  fontSize: 12,
+                  color: '#7dd3fc',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span>🔄</span>
+                <span>
+                  <strong>Already Published to YouTube:</strong> Saving your edits will automatically delete the previously published video from YouTube and upload this updated version.
+                </span>
+              </div>
+            ) : (
+              <div
+                style={{
+                  background: 'rgba(234, 179, 8, 0.1)',
+                  border: '1px solid rgba(234, 179, 8, 0.3)',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                  marginBottom: 16,
+                  fontSize: 12,
+                  color: '#fef08a',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span>⏸️</span>
+                <span>
+                  <strong>10-Second Auto-Publish Paused:</strong> Take your time to modify captions or SEO. When you click &ldquo;Save &amp; Auto-Publish&rdquo;, the 10-second timer will resume.
+                </span>
+              </div>
+            )}
 
             {editError && (
               <div style={{ background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: 8, padding: 10, color: '#fca5a5', fontSize: 12, marginBottom: 14 }}>
@@ -2716,7 +2747,11 @@ export default function LiveStreamingPage() {
                   gap: 6,
                 }}
               >
-                {savingEdit ? 'Saving...' : '💾 Save & Auto-Publish (10s)'}
+                {savingEdit
+                  ? 'Saving...'
+                  : editingClip.publish_status === 'published'
+                  ? '💾 Replace & Auto-Publish (10s)'
+                  : '💾 Save & Auto-Publish (10s)'}
               </button>
               <button
                 type="button"
@@ -2736,7 +2771,11 @@ export default function LiveStreamingPage() {
                   gap: 6,
                 }}
               >
-                🚀 Publish Now
+                {savingEdit
+                  ? 'Publishing...'
+                  : editingClip.publish_status === 'published'
+                  ? '🚀 Replace & Publish Now'
+                  : '🚀 Publish Now'}
               </button>
             </div>
           </div>

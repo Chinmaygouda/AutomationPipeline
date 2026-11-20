@@ -910,6 +910,34 @@ def update_video_metadata(
     return response.get("snippet", {})
 
 
+def delete_video(youtube_video_id: str, channel_id: str = None) -> bool:
+    """
+    Deletes a video from YouTube using authenticated YouTube Data API v3 (youtube.videos().delete).
+    Returns True if deletion succeeded or if video was already deleted/not found (404).
+    In test mode (PUBLISH_MODE == "test"), logs mock deletion and returns True.
+    """
+    if not youtube_video_id or not str(youtube_video_id).strip():
+        return False
+    clean_id = str(youtube_video_id).strip()
+
+    if getattr(settings, "PUBLISH_MODE", "prod") == "test":
+        logger.info(f"[MockPublisher] Test mode simulated deletion of YouTube video {clean_id}")
+        return True
+
+    try:
+        youtube = get_youtube_client(channel_id=channel_id)
+        youtube.videos().delete(id=clean_id).execute()
+        logger.info(f"[Publisher] Successfully deleted YouTube video {clean_id} on channel {channel_id or 'default'}")
+        return True
+    except Exception as e:
+        err_str = str(e)
+        if "404" in err_str or "videoNotFound" in err_str or "notFound" in err_str:
+            logger.info(f"[Publisher] Video {clean_id} already deleted or not found on YouTube (404)")
+            return True
+        logger.warning(f"[Publisher] Could not delete YouTube video {clean_id}: {e}")
+        return False
+
+
 def get_channel_info(channel_id: str = None) -> dict:
     """Get authenticated user's channel info, prioritizing real credentials."""
     try:

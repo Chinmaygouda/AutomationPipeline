@@ -442,31 +442,73 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         curr_start = None
                         curr_text = []
 
+                # After the for-loop ends, capture any remaining partial window that's >= 15s
+                if curr_start is not None and curr_end is not None and (curr_end - curr_start) >= 15.0:
+                    snippet = " ".join(curr_text).strip()
+                    word_count = len(snippet.split())
+                    virality_boost = 0.8 if any(kw in snippet.lower() for kw in [
+                        "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam"
+                    ]) else 0.0
+                    exclamation_boost = 0.5 if ("!" in snippet or "?" in snippet) else 0.0
+                    score = min(9.9, round(7.5 + (word_count / 60.0) + virality_boost + exclamation_boost, 1))
+                    all_candidates.append({
+                        "start_local": curr_start,
+                        "end_local": curr_end,
+                        "duration": curr_end - curr_start,
+                        "score": score,
+                        "text": snippet,
+                        "title": f"{video_title} - Viral Moment {format_seconds(start_sec + curr_start)}"
+                    })
+
             if all_candidates:
                 # Pick the highest-scored viral moment in this 20-minute chunk
                 all_candidates.sort(key=lambda c: c["score"], reverse=True)
                 selected_clip_windows = all_candidates[:target_clips_for_batch]
 
         # Supplement candidate selection if speech or split analysis produced fewer candidates than requested
-        if len(selected_clip_windows) < target_clips_for_batch:
+        if len(selected_clip_windows) < target_clips_for_batch and actual_duration >= 15.0:
             needed = target_clips_for_batch - len(selected_clip_windows)
-            step = actual_duration / max(1, (needed + 1))
-            for i in range(needed):
-                c_start = max(0.0, min(max(0.0, actual_duration - 15.0), (i + 0.5) * step))
-                c_end = min(actual_duration, c_start + target_clip_len)
-                duration = c_end - c_start
-                if duration < 10.0 and actual_duration >= 10.0:
-                    c_start = max(0.0, actual_duration - min(actual_duration, target_clip_len))
-                    c_end = min(actual_duration, c_start + target_clip_len)
-                    duration = c_end - c_start
-                selected_clip_windows.append({
-                    "start_local": c_start,
-                    "end_local": c_end,
-                    "duration": duration,
-                    "score": round(8.0 + (i * 0.1), 1),
-                    "text": f"High energy gameplay moment from livestream at {format_seconds(start_sec + c_start)}",
-                    "title": f"{video_title} - Moment {format_seconds(start_sec + c_start)}"
-                })
+            # Maximum clips we can non-overlappingly fit in this footage (minimum 15s each)
+            min_clip_dur = 15.0
+            preferred_clip_dur = min(target_clip_len, max(min_clip_dur, actual_duration / max(1, target_clips_for_batch)))
+            max_possible_new = int(actual_duration / max(min_clip_dur, preferred_clip_dur * 0.5))
+            needed = min(needed, max_possible_new)
+
+            if needed > 0:
+                # Gather already-claimed time windows to avoid overlap
+                claimed_windows = [(w["start_local"], w["end_local"]) for w in selected_clip_windows]
+
+                # Divide remaining footage into `needed` evenly-spaced non-overlapping slots
+                slot_size = actual_duration / max(1, target_clips_for_batch)
+                for i in range(target_clips_for_batch):
+                    if len(selected_clip_windows) >= target_clips_for_batch:
+                        break
+                    slot_start = i * slot_size
+                    slot_end = min(actual_duration, slot_start + slot_size)
+                    # Skip if this slot already has a claimed window
+                    overlap = any(
+                        not (c_end <= slot_start or c_start >= slot_end)
+                        for c_start, c_end in claimed_windows
+                    )
+                    if overlap:
+                        continue
+                    # Place clip centered in this slot
+                    clip_dur = min(preferred_clip_dur, slot_end - slot_start)
+                    if clip_dur < min_clip_dur:
+                        continue
+                    c_start = max(slot_start, min(slot_end - clip_dur, slot_start + (slot_end - slot_start - clip_dur) / 2))
+                    c_end = min(actual_duration, c_start + clip_dur)
+                    if c_end - c_start < min_clip_dur:
+                        continue
+                    selected_clip_windows.append({
+                        "start_local": c_start,
+                        "end_local": c_end,
+                        "duration": c_end - c_start,
+                        "score": round(7.5 + (i * 0.1), 1),
+                        "text": f"High energy gameplay moment from livestream at {format_seconds(start_sec + c_start)}",
+                        "title": f"{video_title} - Moment {format_seconds(start_sec + c_start)}"
+                    })
+                    claimed_windows.append((c_start, c_end))
 
         # 7. Render each clip into 9:16 Vertical Shorts (1080x1920)
         clips_created_count = 0
