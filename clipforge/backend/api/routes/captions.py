@@ -1589,7 +1589,9 @@ async def burn_clip_captions_endpoint(
                 "-preset", "fast",
                 "-crf", "18",
                 "-pix_fmt", "yuv420p",
-                "-c:a", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
                 "-movflags", "+faststart",
                 str(final_mp4)
             ]
