@@ -127,6 +127,10 @@ export interface GamingCompositeCanvasProps {
   hookHeadingRect?: NormalizedRect;
   /** Callback fired when hook heading is dragged or resized */
   onChangeHookHeadingRect?: (rect: NormalizedRect) => void;
+  /** Callback fired when hook heading text is edited directly or via double-tap */
+  onChangeHookHeadingText?: (text: string) => void;
+  /** Optional child overlays mounted inside the 9:16 viewport */
+  children?: React.ReactNode;
 }
 
 export default function GamingCompositeCanvas({
@@ -158,6 +162,8 @@ export default function GamingCompositeCanvas({
   hookHeadingStyle = 'white_banner',
   hookHeadingRect = { x: 0.1, y: 0.04, width: 0.8, height: 0.08 },
   onChangeHookHeadingRect,
+  onChangeHookHeadingText,
+  children,
 }: GamingCompositeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -165,6 +171,10 @@ export default function GamingCompositeCanvas({
   // Snapshot buffer to retain the last valid video frame during pauses/scrubbing
   const lastVideoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasCapturedVideoFrameRef = useRef<boolean>(false);
+  const lastFrameCaptureTimeRef = useRef<number>(0);
+
+  // High-performance offscreen buffer for ambient backdrop blur
+  const ambientBlurCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Optional frame preview image for YouTube videos (cascades from 1080p Full HD -> SD -> HQ)
   const ytImageRef = useRef<HTMLImageElement | null>(null);
@@ -248,8 +258,9 @@ export default function GamingCompositeCanvas({
       activeVideo.videoWidth > 0 &&
       activeVideo.videoHeight > 0;
 
-    // Cache valid video frame to persistent offscreen canvas
-    if (isVideoReady && activeVideo) {
+    // Cache valid video frame to persistent offscreen canvas (throttled to avoid redundant 1080p copies)
+    const now = performance.now();
+    if (isVideoReady && activeVideo && (now - lastFrameCaptureTimeRef.current > 250 || !hasCapturedVideoFrameRef.current)) {
       if (!lastVideoFrameCanvasRef.current) {
         lastVideoFrameCanvasRef.current = document.createElement('canvas');
       }
@@ -264,6 +275,7 @@ export default function GamingCompositeCanvas({
       if (offCtx) {
         offCtx.drawImage(activeVideo, 0, 0, vw, vh);
         hasCapturedVideoFrameRef.current = true;
+        lastFrameCaptureTimeRef.current = now;
       }
     }
 
@@ -324,22 +336,47 @@ export default function GamingCompositeCanvas({
       const destH = Math.round(canvasWidth / gpAspect);
       const destY = Math.round((canvasHeight - destH) / 2);
 
-      ctx.save();
-      ctx.filter = 'blur(18px) brightness(0.55)';
-      ctx.drawImage(sourceDrawable, gCrop.x, gCrop.y, gCrop.w, gCrop.h, -40, -40, canvasWidth + 80, canvasHeight + 80);
-      ctx.restore();
+      // High-performance hardware-friendly ambient backdrop blur via downscaled buffer
+      if (!ambientBlurCanvasRef.current) {
+        ambientBlurCanvasRef.current = document.createElement('canvas');
+      }
+      const bCanvas = ambientBlurCanvasRef.current;
+      const bW = 135;
+      const bH = 240;
+      if (bCanvas.width !== bW || bCanvas.height !== bH) {
+        bCanvas.width = bW;
+        bCanvas.height = bH;
+      }
+      const bCtx = bCanvas.getContext('2d');
+      if (bCtx) {
+        bCtx.imageSmoothingEnabled = true;
+        bCtx.imageSmoothingQuality = 'medium';
+        bCtx.filter = 'blur(6px) brightness(0.55)';
+        bCtx.drawImage(sourceDrawable, gCrop.x, gCrop.y, gCrop.w, gCrop.h, 0, 0, bW, bH);
+        bCtx.filter = 'none';
+        ctx.drawImage(bCanvas, 0, 0, bW, bH, -20, -20, canvasWidth + 40, canvasHeight + 40);
+      } else {
+        ctx.save();
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.restore();
+      }
 
       ctx.drawImage(sourceDrawable, gCrop.x, gCrop.y, gCrop.w, gCrop.h, 0, destY, destW, destH);
     } else {
       // 9:16 portrait gameplay: Scale-to-fill framing
       const framing = calculateGameplayFraming(gCrop, canvasWidth, canvasHeight);
       const subCrop = framing.sourceSubCrop || gCrop;
+      const safeSX = Math.max(0, Math.min(srcW - 1, subCrop.x));
+      const safeSY = Math.max(0, Math.min(srcH - 1, subCrop.y));
+      const safeSW = Math.max(1, Math.min(srcW - safeSX, subCrop.w));
+      const safeSH = Math.max(1, Math.min(srcH - safeSY, subCrop.h));
       ctx.drawImage(
         sourceDrawable,
-        subCrop.x,
-        subCrop.y,
-        subCrop.w,
-        subCrop.h,
+        safeSX,
+        safeSY,
+        safeSW,
+        safeSH,
         0,
         0,
         canvasWidth,
@@ -358,12 +395,16 @@ export default function GamingCompositeCanvas({
     drawFacecamShapePath(ctx, facecamShape, fDest.x, fDest.y, fDest.w, fDest.h);
     ctx.clip();
 
+    const safeFX = Math.max(0, Math.min(srcW - 1, fCrop.x));
+    const safeFY = Math.max(0, Math.min(srcH - 1, fCrop.y));
+    const safeFW = Math.max(1, Math.min(srcW - safeFX, fCrop.w));
+    const safeFH = Math.max(1, Math.min(srcH - safeFY, fCrop.h));
     ctx.drawImage(
       sourceDrawable,
-      fCrop.x,
-      fCrop.y,
-      fCrop.w,
-      fCrop.h,
+      safeFX,
+      safeFY,
+      safeFW,
+      safeFH,
       fDest.x,
       fDest.y,
       fDest.w,
@@ -379,6 +420,10 @@ export default function GamingCompositeCanvas({
     ctx.stroke();
     ctx.restore();
   }, [videoRef, videoElement, ytImageLoaded, gameplayRoi, facecamRoi, facecamOutputRect, canvasWidth, canvasHeight, videoWidth, videoHeight, facecamShape]);
+
+  // Keep a stable ref to renderFrame so 60fps loop doesn't tear down on ROI state changes
+  const renderFrameRef = useRef(renderFrame);
+  renderFrameRef.current = renderFrame;
 
   useEffect(() => {
     renderFrame();
@@ -396,7 +441,7 @@ export default function GamingCompositeCanvas({
 
     const loop = () => {
       if (!isMounted) return;
-      renderFrame();
+      renderFrameRef.current();
 
       const vid = getActiveVideo();
       const isVideoPlaying = (vid && !vid.paused && !vid.ended);
@@ -405,13 +450,13 @@ export default function GamingCompositeCanvas({
       }
     };
 
-    // Render immediately on prop change
-    renderFrame();
+    // Render immediately on mount or playback state transition
+    renderFrameRef.current();
 
     const activeVideo = getActiveVideo();
     // Event listeners for scrubbing, seeking, and playback state changes
     if (activeVideo) {
-      const handleSeekedOrTimeUpdate = () => renderFrame();
+      const handleSeekedOrTimeUpdate = () => renderFrameRef.current();
       const handlePlay = () => loop();
 
       activeVideo.addEventListener('seeked', handleSeekedOrTimeUpdate);
@@ -450,7 +495,7 @@ export default function GamingCompositeCanvas({
       isMounted = false;
       if (animId !== null) cancelAnimationFrame(animId);
     };
-  }, [videoRef, videoElement, isPlaying, renderFrame]);
+  }, [videoRef, videoElement, isPlaying]);
 
   // ── Interactive Facecam Drag Handlers (Window-level listeners for smooth PiP repositioning & resizing) ──
   const handlePointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
@@ -478,7 +523,11 @@ export default function GamingCompositeCanvas({
     if (disabled || !onGameplayRoiChange) return;
     const target = e.target as HTMLElement;
     // Don't intercept if clicking facecam PiP box, hook heading box, or handles
-    if (target.closest('#facecam-pip-overlay-box') || target.closest('#hook-heading-overlay-box')) return;
+    if (
+      target.closest('#facecam-pip-overlay-box') ||
+      target.closest('#hook-heading-overlay-box') ||
+      target.closest('[data-handle]')
+    ) return;
 
     e.preventDefault();
     setGameplayDragState({
@@ -548,8 +597,42 @@ export default function GamingCompositeCanvas({
     initialRect: NormalizedRect;
   } | null>(null);
 
+  // ── Inline Hook Heading Text Editing (Double Tap / Double Click / Pencil Button) ──
+  const [isEditingHookText, setIsEditingHookText] = useState(false);
+  const [editingHookText, setEditingHookText] = useState(hookHeadingText || '');
+  const hookInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastTapRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isEditingHookText) {
+      setEditingHookText(hookHeadingText || '');
+    }
+  }, [hookHeadingText, isEditingHookText]);
+
+  useEffect(() => {
+    if (isEditingHookText && hookInputRef.current) {
+      hookInputRef.current.focus();
+      hookInputRef.current.select();
+    }
+  }, [isEditingHookText]);
+
+  const commitHookTextEdit = () => {
+    const trimmed = editingHookText.trim();
+    setIsEditingHookText(false);
+    onChangeHookHeadingText?.(trimmed);
+  };
+
+  const cancelHookTextEdit = () => {
+    setEditingHookText(hookHeadingText || '');
+    setIsEditingHookText(false);
+  };
+
   const handleHookPointerDown = (e: React.PointerEvent, type: 'move' | 'resize', handle?: ResizeHandle) => {
     if (disabled || !onChangeHookHeadingRect) return;
+    if (isEditingHookText) {
+      e.stopPropagation();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
 
@@ -840,43 +923,148 @@ export default function GamingCompositeCanvas({
               id="hook-heading-overlay-box"
               tabIndex={disabled ? -1 : 0}
               role="region"
-              aria-label="Hook Heading overlay. Drag to reposition."
-              onPointerDown={(e) => handleHookPointerDown(e, 'move')}
+              aria-label="Hook Heading overlay. Drag to reposition, double-click or double-tap to edit content."
+              onPointerDown={(e) => {
+                if (isEditingHookText) {
+                  e.stopPropagation();
+                  return;
+                }
+                handleHookPointerDown(e, 'move');
+              }}
+              onDoubleClick={(e) => {
+                if (disabled) return;
+                e.stopPropagation();
+                e.preventDefault();
+                setIsEditingHookText(true);
+              }}
+              onTouchEnd={(e) => {
+                if (disabled || isEditingHookText) return;
+                const now = Date.now();
+                if (now - lastTapRef.current < 320) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setIsEditingHookText(true);
+                }
+                lastTapRef.current = now;
+              }}
               style={{
                 position: 'absolute',
                 left: `${(hookHeadingRect?.x ?? 0.1) * 100}%`,
                 top: `${(hookHeadingRect?.y ?? 0.04) * 100}%`,
                 width: `${(hookHeadingRect?.width ?? 0.8) * 100}%`,
                 height: `${(hookHeadingRect?.height ?? 0.08) * 100}%`,
-                cursor: disabled ? 'default' : 'move',
+                cursor: disabled ? 'default' : isEditingHookText ? 'text' : 'move',
                 boxSizing: 'border-box',
                 pointerEvents: 'auto',
-                touchAction: 'none',
+                touchAction: isEditingHookText ? 'auto' : 'none',
               }}
               className="border-2 border-cyan-400/90 rounded-xl shadow-2xl group hover:border-cyan-300 transition-[border-color] flex items-center justify-center select-none z-20"
             >
               {/* Badge Label */}
-              <div className="absolute -top-3 left-2 bg-cyan-500 text-slate-950 font-bold text-[9px] px-2 py-0.5 rounded-md pointer-events-none tracking-tight uppercase shadow-sm">
-                Box 3: Hook Heading
+              <div className="absolute -top-3 left-2 bg-cyan-500 text-slate-950 font-bold text-[9px] px-2 py-0.5 rounded-md pointer-events-none tracking-tight uppercase shadow-sm flex items-center gap-1">
+                <span>Box 3: Hook Heading</span>
+                <span className="opacity-80 font-normal lowercase">(double-tap to edit)</span>
               </div>
 
-              {/* Heading Text Content */}
-              <div
-                className={`w-full h-full flex items-center justify-center px-2 py-1 text-center font-black text-[12px] leading-tight transition-all pointer-events-none ${
-                  hookHeadingStyle === 'white_banner'
-                    ? 'bg-white text-slate-950 rounded-lg shadow-md border border-slate-200'
-                    : 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
-                }`}
-                style={{
-                  fontFamily: 'Montserrat, Inter, system-ui, sans-serif',
-                  letterSpacing: '-0.02em',
-                }}
-              >
-                {hookHeadingText || "IShowSpeed can't believe this happened 💀"}
-              </div>
+              {/* Editable Inside Content */}
+              {isEditingHookText ? (
+                <div
+                  className="w-full h-full flex flex-col items-center justify-center p-1 relative z-30"
+                  style={{ pointerEvents: 'auto' }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <textarea
+                    ref={hookInputRef}
+                    id="inline-hook-heading-input"
+                    value={editingHookText}
+                    onChange={(e) => setEditingHookText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        commitHookTextEdit();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelHookTextEdit();
+                      }
+                    }}
+                    onBlur={commitHookTextEdit}
+                    placeholder="Enter hook headline with emoji..."
+                    className={`w-full h-full text-center font-black text-[12px] leading-tight resize-none outline-none rounded-lg p-1 transition-all ${
+                      hookHeadingStyle === 'white_banner'
+                        ? 'bg-white text-slate-950 border-2 border-cyan-500 shadow-lg'
+                        : 'bg-slate-900/95 text-white border-2 border-cyan-400 drop-shadow-md'
+                    }`}
+                    style={{
+                      fontFamily: 'Montserrat, Inter, system-ui, sans-serif',
+                      letterSpacing: '-0.02em',
+                    }}
+                  />
+                  <div className="absolute -bottom-6 flex items-center gap-1 bg-slate-900/95 border border-cyan-500/50 rounded-md px-1.5 py-0.5 shadow-xl text-[9px] text-cyan-300 pointer-events-auto">
+                    <span>↵ Save</span>
+                    <button
+                      type="button"
+                      id="save-inline-hook-btn"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitHookTextEdit();
+                      }}
+                      className="bg-cyan-500 text-slate-950 px-1.5 py-0.2 rounded text-[9px] font-bold hover:bg-cyan-400 cursor-pointer"
+                    >
+                      ✓
+                    </button>
+                    <button
+                      type="button"
+                      id="cancel-inline-hook-btn"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cancelHookTextEdit();
+                      }}
+                      className="bg-slate-700 text-slate-300 px-1 py-0.2 rounded text-[9px] hover:bg-slate-600 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className={`w-full h-full flex items-center justify-center px-2 py-1 text-center font-black text-[12px] leading-tight transition-all relative ${
+                    hookHeadingStyle === 'white_banner'
+                      ? 'bg-white text-slate-950 rounded-lg shadow-md border border-slate-200'
+                      : 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+                  }`}
+                  style={{
+                    fontFamily: 'Montserrat, Inter, system-ui, sans-serif',
+                    letterSpacing: '-0.02em',
+                  }}
+                >
+                  <span className="line-clamp-2 select-none pointer-events-none">
+                    {hookHeadingText || "IShowSpeed can't believe this happened 💀"}
+                  </span>
+
+                  {/* Quick Edit Pencil Icon in Top Right */}
+                  {!disabled && (
+                    <button
+                      type="button"
+                      id="edit-hook-heading-trigger-btn"
+                      title="Edit text (or double tap)"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsEditingHookText(true);
+                      }}
+                      className="absolute -top-2.5 -right-2 bg-slate-900 border border-cyan-400 text-cyan-300 rounded-full w-5 h-5 flex items-center justify-center text-[10px] shadow-lg hover:scale-110 hover:bg-cyan-500 hover:text-slate-950 transition-all pointer-events-auto cursor-pointer z-30"
+                    >
+                      ✏️
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* 4 Corner Resize Handles */}
-              {!disabled && (
+              {!disabled && !isEditingHookText && (
                 <>
                   <div
                     id="hook-handle-nw"
@@ -922,6 +1110,9 @@ export default function GamingCompositeCanvas({
               )}
             </div>
           )}
+
+          {/* Custom overlays passed as children */}
+          {children}
         </div>
       </div>
 

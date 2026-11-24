@@ -1362,6 +1362,8 @@ def generate_ass_subtitles(
     hook_headline: Optional[str] = None,
     hook_style: str = "white_banner",
     clip_duration: float = 60.0,
+    hook_rect: Optional[Dict[str, Any]] = None,
+    caption_rect: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
     Generates high-retention kinetic Advanced SubStation Alpha (ASS) subtitles.
@@ -1457,6 +1459,17 @@ def generate_ass_subtitles(
             except Exception:
                 pass
 
+    target_cap_rect = caption_rect or (layout.get("caption_rect") if isinstance(layout, dict) else None)
+    if target_cap_rect and isinstance(target_cap_rect, dict) and "y" in target_cap_rect:
+        try:
+            ry = float(target_cap_rect["y"])
+            rh = float(target_cap_rect.get("height", 0.12))
+            bottom_y = ry + rh
+            margin_v = int(round((1.0 - bottom_y) * 1920))
+            margin_v = max(60, min(1500, margin_v))
+        except Exception:
+            pass
+
     header = f"""[Script Info]
 Title: ClipForge Kinetic Viral Captions
 ScriptType: v4.00+
@@ -1486,7 +1499,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         hook_style_name = 'HookTopClean' if str(hook_style).lower() == 'top_clean' else 'HookWhiteBanner'
         formatted_hook = format_hook_ass_text(hook_headline)
         t_end_hook = format_ass_time(max(1.0, float(clip_duration or 60.0)))
-        dialogues.append(f"Dialogue: 1,0:00:00.00,{t_end_hook},{hook_style_name},,0,0,0,,{formatted_hook}")
+
+        # Dynamic Hook Heading Placement: if user adjusted or dragged the Hook Heading box
+        target_hook_rect = hook_rect or (layout.get("hook_heading_rect") if isinstance(layout, dict) else None)
+        pos_tag = ""
+        if target_hook_rect and isinstance(target_hook_rect, dict) and "x" in target_hook_rect and "y" in target_hook_rect:
+            try:
+                rx = float(target_hook_rect["x"])
+                ry = float(target_hook_rect["y"])
+                rw = float(target_hook_rect.get("width", 0.8))
+                rh = float(target_hook_rect.get("height", 0.08))
+                cx = int(round((rx + rw / 2.0) * 1080))
+                cy = int(round((ry + rh / 2.0) * 1920))
+                pos_tag = f"{{\\an5\\pos({cx},{cy})}}"
+            except Exception:
+                pos_tag = ""
+
+        dialogues.append(f"Dialogue: 1,0:00:00.00,{t_end_hook},{hook_style_name},,0,0,0,,{pos_tag}{formatted_hook}")
 
     for block in blocks:
         block_start = float(block.get("start", 0))
@@ -1592,7 +1621,17 @@ async def burn_clip_captions_endpoint(
     if not effective_blocks:
         text_src = (payload.full_text or getattr(clip, "transcript_segment", None) or getattr(clip, "transcript", None) or "").strip()
         if text_src:
-            effective_blocks = [{"start": 0.0, "end": float(clip.duration or 30.0), "text": text_src}]
+            if text_src.startswith('[') or text_src.startswith('{'):
+                try:
+                    parsed = json.loads(text_src)
+                    if isinstance(parsed, list):
+                        effective_blocks = parsed
+                    elif isinstance(parsed, dict) and "blocks" in parsed:
+                        effective_blocks = parsed["blocks"]
+                except Exception:
+                    pass
+            if not effective_blocks:
+                effective_blocks = [{"start": 0.0, "end": float(clip.duration or 30.0), "text": text_src}]
 
     remotion_used = False
     is_remotion_style = bool(
@@ -1644,7 +1683,7 @@ async def burn_clip_captions_endpoint(
                         "-pix_fmt", "yuv420p",
                         "-c:a", "aac",
                         "-b:a", "192k",
-                        "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                        "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,loudnorm=I=-14:LRA=7:TP=-1.5",
                         "-movflags", "+faststart",
                         str(final_mp4)
                     ]
@@ -1699,7 +1738,7 @@ async def burn_clip_captions_endpoint(
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",
                     "-b:a", "192k",
-                    "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                    "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,loudnorm=I=-14:LRA=7:TP=-1.5",
                     "-movflags", "+faststart",
                     str(final_mp4)
                 ]
@@ -1718,7 +1757,7 @@ async def burn_clip_captions_endpoint(
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",
                     "-b:a", "192k",
-                    "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+                    "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,loudnorm=I=-14:LRA=7:TP=-1.5",
                     "-movflags", "+faststart",
                     str(final_mp4)
                 ]
@@ -1795,6 +1834,8 @@ def render_clip_hook_and_captions_sync(
     caption_style: str = "hormozi",
     blocks: Optional[List[Dict[str, Any]]] = None,
     clean_base_path: Optional[str] = None,
+    hook_rect: Optional[Dict[str, Any]] = None,
+    caption_rect: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Renders the persistent viral hook heading and/or kinetic captions server-side with FFmpeg libass.
@@ -1815,6 +1856,8 @@ def render_clip_hook_and_captions_sync(
         hook_headline=hook_headline,
         hook_style=hook_style,
         clip_duration=duration,
+        hook_rect=hook_rect,
+        caption_rect=caption_rect,
     )
     ass_path = clip_dir / f"hook_{uuid.uuid4().hex[:6]}.ass"
     with open(ass_path, "w", encoding="utf-8") as f:
@@ -1839,7 +1882,7 @@ def render_clip_hook_and_captions_sync(
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "192k",
-        "-af", "loudnorm=I=-14:LRA=7:TP=-1.5",
+        "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,loudnorm=I=-14:LRA=7:TP=-1.5",
         "-movflags", "+faststart",
         str(temp_render)
     ]

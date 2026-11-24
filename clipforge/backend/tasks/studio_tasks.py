@@ -705,6 +705,10 @@ def process_studio_direct_video_task(
             if display_title.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                 display_title = Path(display_title).stem
 
+            from backend.services.source_metadata_engine import resolve_youtube_category_id
+            category_raw = getattr(video, "category", None) or "gaming"
+            category_id = resolve_youtube_category_id(category_raw)
+
             meta = {}
             try:
                 meta = _run_coro_safe(
@@ -712,20 +716,41 @@ def process_studio_direct_video_task(
                         transcript=transcript_text or f"Short video titled {display_title}",
                         clip_title=display_title,
                         clip_duration=duration,
+                        video_path=str(resolved_path),
+                        category=category_raw,
+                        custom_hashtags=getattr(video, "custom_hashtags", None),
                     )
                 )
             except Exception as meta_err:
-                logger.warning(f"[StudioDirect] AI metadata generation warning: {meta_err}. Using fallback.")
-                meta = {
-                    "title": f"{display_title[:50]} #Shorts",
-                    "description": f"{transcript_text[:300]}\n\n#Shorts #viral #trending",
-                    "tags": ["Shorts", "viral", "trending"],
-                    "pinned_comment": "Subscribe for more amazing shorts! 👇",
-                }
+                logger.warning(f"[StudioDirect] AI metadata generation warning: {meta_err}. Using visual heuristic SEO fallback.")
+                try:
+                    from backend.services.vision_analyzer import generate_visual_heuristic_seo
+                    fb = generate_visual_heuristic_seo(
+                        cv_features={"mood": "action_balanced", "complexity": "high"},
+                        source_title=display_title,
+                        category=category_raw,
+                        custom_hashtags=getattr(video, "custom_hashtags", None),
+                        clip_index=1,
+                        start_seconds=0.0,
+                        transcript_text=transcript_text or "",
+                    )
+                    meta = {
+                        "title": fb["title"],
+                        "description": fb["description"],
+                        "tags": fb["tags"],
+                        "pinned_comment": "🔔 Follow for more! Drop a comment below 👇",
+                    }
+                except Exception:
+                    meta = {
+                        "title": f"{display_title[:49].strip()} #Shorts",
+                        "description": f"{transcript_text[:200]}\n\n#Shorts #gaming #viral #trending #highlights",
+                        "tags": ["Shorts", "gaming", "viral", "trending", "highlights", "clips", "moments"],
+                        "pinned_comment": "🔔 Follow for more! Drop a comment below 👇",
+                    }
 
             ai_title = meta.get("title") or display_title
             ai_desc = meta.get("description") or ""
-            ai_tags = meta.get("tags") or ["Shorts", "viral", "trending"]
+            ai_tags = meta.get("tags") or ["Shorts", "gaming", "viral", "trending", "highlights"]
             ai_pinned_comment = meta.get("pinned_comment") or ""
 
             video.title = ai_title
@@ -748,7 +773,7 @@ def process_studio_direct_video_task(
                     pinned_comment=ai_pinned_comment,
                     metadata_status="ready",
                     privacy="private",
-                    category="22",
+                    category=category_id,
                     license="youtube",
                     status=ClipStatus.COMPLETED.value,
                 )
@@ -761,6 +786,7 @@ def process_studio_direct_video_task(
                 clip.tags = json.dumps(ai_tags) if isinstance(ai_tags, list) else str(ai_tags)
                 clip.pinned_comment = ai_pinned_comment
                 clip.metadata_status = "ready"
+                clip.category = category_id
                 clip.status = ClipStatus.COMPLETED.value
                 clip.privacy = "private"
 
@@ -848,6 +874,19 @@ def process_studio_direct_video_task(
 
                         session.commit()
 
+                        # Generate thumbnail frame if not already present
+                        thumb_path = settings.OUTPUT_DIR / video_id / "clips" / clip.id / "thumbnail.jpg"
+                        if not thumb_path.exists():
+                            try:
+                                from backend.services.vision_analyzer import extract_clip_keyframes
+                                kfs = extract_clip_keyframes(str(upload_video_path or resolved_path), count=1)
+                                if kfs and kfs[0].exists():
+                                    thumb_path.parent.mkdir(parents=True, exist_ok=True)
+                                    import shutil
+                                    shutil.copy2(kfs[0], thumb_path)
+                            except Exception as th_err:
+                                logger.warning(f"[StudioDirect] Thumbnail extraction note: {th_err}")
+
                         # Upload to YouTube in Private mode
                         logger.info(f"[StudioDirect] Uploading to YouTube channel {channel.channel_name} ({channel.youtube_channel_id}) with privacy='private'")
                         upload_res = upload_short(
@@ -855,6 +894,8 @@ def process_studio_direct_video_task(
                             title=ai_title,
                             description=ai_desc,
                             tags=ai_tags,
+                            thumbnail_path=thumb_path if thumb_path.exists() else None,
+                            category=category_id,
                             privacy="private",
                             channel_id=channel.youtube_channel_id,
                             clip_id=clip.id,

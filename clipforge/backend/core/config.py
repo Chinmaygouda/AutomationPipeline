@@ -1,4 +1,6 @@
+import os
 from pydantic_settings import BaseSettings
+from pydantic import field_validator
 from pathlib import Path
 
 
@@ -6,12 +8,31 @@ class Settings(BaseSettings):
     APP_NAME: str = "ClipForge"
     VERSION: str = "1.0.0"
     DEBUG: bool = True
+    ENVIRONMENT: str = "development"
     SCORING_MODE: str = "prod"  # "prod" or "test"
     PUBLISH_MODE: str = "prod"  # "prod" or "test"
 
     # Security
     SECRET_KEY: str = "clipforge_default_secret_key_change_in_prod"
     STORAGE_IDENTITY_SECRET: str = ""
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def validate_secret_key(cls, v: str) -> str:
+        env = os.getenv("ENVIRONMENT", "development").lower()
+        if env == "production":
+            insecure_defaults = [
+                "clipforge_default_secret_key_change_in_prod",
+                "dev-secret-key-change-in-production",
+                "secret",
+                "change-me",
+            ]
+            if not v or v in insecure_defaults or len(v) < 32:
+                raise ValueError(
+                    "Insecure or default SECRET_KEY detected in production environment! "
+                    "Production requires a secret key with at least 32 characters."
+                )
+        return v
 
     # Paths
     BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
@@ -20,8 +41,8 @@ class Settings(BaseSettings):
     STORAGE_DIR: Path = BASE_DIR / "storage"
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5433/clipforge"
-    SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5433/clipforge"
+    DATABASE_URL: str = "postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5436/clipforge"
+    SYNC_DATABASE_URL: str = "postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5436/clipforge"
 
     # Connection Pooling
     DB_POOL_SIZE: int = 5
@@ -32,8 +53,10 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
-    CELERY_TASK_SOFT_TIME_LIMIT: int = 1800  # 30 minutes
-    CELERY_TASK_TIME_LIMIT: int = 1860       # 31 minutes
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 7200  # 120 minutes
+    CELERY_TASK_TIME_LIMIT: int = 7500       # 125 minutes
+    JOB_STALE_TIMEOUT_MINUTES: int = 120     # 120 minutes (configurable via env)
+    TASK_STALE_TIMEOUT_MINUTES: int = 125    # 125 minutes
 
     # YouTube OAuth
     YOUTUBE_CLIENT_ID: str = ""
@@ -45,6 +68,10 @@ class Settings(BaseSettings):
     # Cloud APIs (OpenRouter, Groq, Nvidia)
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "whisper-large-v3-turbo"
+    GROQ_MAX_FILE_SIZE_MB: float = 24.0
+    GROQ_CONCURRENT_WORKERS: int = 3
+    AUDIO_CHUNK_DURATION_SEC: int = 1000
+    AUDIO_EXTRACTION_BITRATE: str = "32k"
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_MODEL: str = "nvidia/nemotron-3.5-lightning:free"
     NVIDIA_API_KEY: str = ""
@@ -82,7 +109,7 @@ class Settings(BaseSettings):
     SMTP_PASS: str = ""
 
     # Channel Automation
-    CHANNEL_CHECK_INTERVAL_MINUTES: int = 30
+    CHANNEL_CHECK_INTERVAL_MINUTES: int = 15
 
     # ── Content ID Bypass ──────────────────────────────────────────────────
     # Applies subtle FFmpeg transforms so clips avoid YouTube's copyright fingerprint scanner
@@ -101,8 +128,23 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3002",
         "http://localhost:8000",
         "http://127.0.0.1:8000",
-        "https://*.netlify.app"
     ]
+    CORS_ORIGIN_REGEX: str = r"^https://.*\.netlify\.app$"
+
+    # Media Staging Bridge (Milestone 3 / Meta Reels Ingestion)
+    PUBLIC_MEDIA_URL: str = "http://localhost:8000"
+
+    # ── Meta & Instagram Graph API (Milestone 1 / v21.0) ───────────────────
+    META_APP_ID: str = ""
+    META_APP_SECRET: str = ""
+    META_REDIRECT_URI: str = "http://localhost:8000/api/instagram/oauth/callback"
+    META_GRAPH_API_VERSION: str = "v21.0"
+    INSTAGRAM_WEBHOOK_VERIFY_TOKEN: str = "clipforge_ig_webhook_verify_token"
+    INSTAGRAM_PUBLISH_MODE: str = "prod"
+    INSTAGRAM_DEFAULT_SHARE_TO_FEED: bool = True
+    INSTAGRAM_CONTAINER_POLL_TIMEOUT_SEC: int = 120
+    INSTAGRAM_CONTAINER_POLL_INTERVAL_SEC: float = 3.0
+    MEDIA_BRIDGE_BASE_URL: str = "http://localhost:8000"
 
     class Config:
         env_file = [".env", str(Path(__file__).resolve().parent.parent.parent / ".env")]

@@ -94,6 +94,9 @@ export interface GamingLayoutConfig {
   hook_heading_enabled?: boolean;
   hook_heading_style?: 'white_banner' | 'top_clean' | 'none';
   hook_heading_rect?: NormalizedRect | null;
+  hook_heading_text?: string;
+  caption_style?: string;
+  caption_rect?: NormalizedRect | null;
 }
 
 /**

@@ -322,7 +322,7 @@ def dispatch_next_queued_manual_jobs_sync(session: Optional[Session] = None) -> 
             return 0
 
         # Query up to available_slots oldest pending manual jobs that have not been dispatched
-        pending_jobs = (
+        query = (
             s.query(Job)
             .filter(is_manual_job_filter())
             .filter(Job.is_test == False)
@@ -331,8 +331,22 @@ def dispatch_next_queued_manual_jobs_sync(session: Optional[Session] = None) -> 
             .filter(Job.celery_task_id.is_(None))
             .order_by(Job.created_at.asc())
             .limit(available_slots)
-            .all()
         )
+
+        is_postgres = False
+        try:
+            bind = getattr(s, "bind", None)
+            if bind is None and hasattr(s, "get_bind"):
+                bind = s.get_bind()
+            if getattr(bind, "dialect", None) and bind.dialect.name == "postgresql":
+                is_postgres = True
+        except Exception:
+            is_postgres = False
+
+        if is_postgres:
+            query = query.with_for_update(skip_locked=True)
+
+        pending_jobs = query.all()
 
         for job in pending_jobs:
             try:

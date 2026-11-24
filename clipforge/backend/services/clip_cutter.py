@@ -45,7 +45,12 @@ async def cut_clip(input_path: str, output_path: str, start: float, end: float) 
         "-ss", str(start),
         "-i", str(input_path),
         "-t", str(duration),
-        "-c", "copy",
+        "-sn",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "18",
+        "-c:a", "aac",
+        "-avoid_negative_ts", "make_zero",
         "-movflags", "+faststart",
         "-f", "mp4",
         str(output_path)

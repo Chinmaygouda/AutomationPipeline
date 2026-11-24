@@ -3,12 +3,15 @@ Reframe Engine — Handles advanced spatial layouts, dynamic face tracking,
 backdrop blurring, and podcast split screens for vertical video generation.
 """
 import asyncio
+import logging
 import numpy as np
 from pathlib import Path
 from backend.core.config import settings
 from backend.services.clip_cutter import run_ffmpeg, get_video_dimensions
-from backend.models.layout import LayoutPlan, ScaleMode
+from backend.models.layout import LayoutPlan, ScaleMode, LayoutMode
 from backend.services.layout_engine import LayoutEngine
+
+logger = logging.getLogger(__name__)
 
 
 def apply_smoothing_and_deadzone(target_centers, width, height, crop_w, crop_h, alpha, dead_zone_x=None, dead_zone_y=None):
@@ -139,7 +142,7 @@ def build_dynamic_crop_coords(
                             current_faces.append({"center": (cx_det, cy_det), "box": (fx, fy, fw, fh), "score": score})
                 
                 # Tracking Logic
-                print(f"[DEBUG] frame {idx}: found {len(current_faces)} faces")
+                logger.debug(f"[DEBUG] frame {idx}: found {len(current_faces)} faces")
                 new_tracks = {}
                 for face in current_faces:
                     fc_x, fc_y = face["center"]
@@ -308,7 +311,6 @@ async def reframe_to_vertical(
         if mode == "transform": mode = "creative_transform"
         
         try:
-            from backend.models.layout import LayoutMode
             parsed_mode = LayoutMode(mode)
         except ValueError:
             parsed_mode = LayoutMode.CENTER_CROP
@@ -380,7 +382,14 @@ async def reframe_to_vertical(
         from collections import defaultdict
         source_counts = defaultdict(int)
         
-        if plan.background_policy == plan.background_policy.BLUR:
+        is_gaming_ambient_blur = (
+            getattr(plan, "mode", None) == LayoutMode.GAMING
+            and plan.regions
+            and getattr(plan.regions[0], "scale_mode", None) == ScaleMode.FIT
+        )
+        needs_blur = plan.background_policy == plan.background_policy.BLUR or is_gaming_ambient_blur
+
+        if needs_blur:
             # We will use source 0 for background blur, so that's 1 usage of input_path
             source_counts[0] += 1
             
@@ -399,7 +408,7 @@ async def reframe_to_vertical(
             
         # Re-assign source indices in the plan so each gets a unique input index
         current_idx = 0
-        if plan.background_policy == plan.background_policy.BLUR:
+        if needs_blur:
             # We assume bg blur implicitly uses source 0 in LayoutEngine. 
             # If LayoutEngine hardcodes [0:v], we must make sure the FIRST input is for blur.
             # So current_idx=0 is for blur, we move to 1 for regions.
@@ -428,8 +437,8 @@ async def reframe_to_vertical(
         if "[outa]" in filtergraph:
             ffmpeg_cmd.extend(["-map", "[outa]"])
         else:
-            # Map primary audio natively
-            ffmpeg_cmd.extend(["-map", "0:a?"])
+            # Map primary audio natively with strict audio-video PTS synchronization
+            ffmpeg_cmd.extend(["-map", "0:a?", "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS"])
             
         ffmpeg_cmd.extend([
             "-sws_flags", "lanczos+accurate_rnd",

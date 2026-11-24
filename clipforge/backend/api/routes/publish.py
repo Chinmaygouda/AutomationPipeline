@@ -1213,8 +1213,23 @@ async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
     if not targets:
         dest_id = clip.publish_destination_id
         if not dest_id:
-            ch_res = await db.execute(select(Channel).where(Channel.is_destination == True, Channel.is_active == True))
-            active_ch = ch_res.scalar_one_or_none()
+            # Prioritize active default destination, then fallback to first active destination
+            ch_res = await db.execute(
+                select(Channel).where(
+                    Channel.is_destination == True,
+                    Channel.is_active == True,
+                    Channel.is_default_destination == True,
+                ).limit(1)
+            )
+            active_ch = ch_res.scalars().first()
+            if not active_ch:
+                ch_res = await db.execute(
+                    select(Channel).where(
+                        Channel.is_destination == True,
+                        Channel.is_active == True,
+                    ).limit(1)
+                )
+                active_ch = ch_res.scalars().first()
             if active_ch:
                 dest_id = active_ch.id
         if dest_id:
@@ -1226,7 +1241,7 @@ async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
                 publish_stage="grace_period",
                 publish_progress=0.0,
                 grace_period_expires_at=new_expires,
-                privacy=clip.privacy or "private",
+                privacy=clip.privacy or "public",
                 idempotency_key=f"pub_res_{clip.id[:8]}_{dest_id[:8]}_{uuid.uuid4().hex[:6]}"
             )
             db.add(pt)
@@ -1246,7 +1261,7 @@ async def resume_grace_period(clip_id: str, db: AsyncSession = Depends(get_db)):
             kwargs={
                 "channel_id": pt.destination_id,
                 "target_id": pt.id,
-                "privacy": pt.privacy or "private",
+                "privacy": pt.privacy or clip.privacy or "public",
                 "force": True,
                 "old_youtube_id": old_yt_id,
             },
@@ -1792,3 +1807,43 @@ async def get_publish_queue(
         }
         for c in clips
     ]
+
+
+@router.post("/queue/clear")
+async def clear_publish_queue(
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Clears the YouTube publishing queue by resetting clips back to 'draft'
+    and setting their PublishTarget rows to 'pending'.
+    """
+    stmt = select(Clip).where(
+        Clip.publish_status.isnot(None),
+        Clip.publish_status != PublishStatus.DRAFT.value
+    )
+    result = await db.execute(stmt)
+    clips = result.scalars().all()
+    clip_ids = [c.id for c in clips]
+
+    for c in clips:
+        c.publish_status = PublishStatus.DRAFT.value
+        c.publish_stage = None
+        c.publish_progress = 0
+        c.publish_task_id = None
+        c.publish_error = None
+
+    if clip_ids:
+        target_stmt = select(PublishTarget).where(PublishTarget.clip_id.in_(clip_ids))
+        target_res = await db.execute(target_stmt)
+        targets = target_res.scalars().all()
+        for t in targets:
+            if t.status != "completed":
+                t.status = "pending"
+                t.publish_stage = "pending"
+                t.publish_progress = 0.0
+                t.publish_task_id = None
+                t.error_message = None
+
+    await db.commit()
+    return {"status": "success", "cleared_clips": len(clips)}
+

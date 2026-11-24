@@ -232,7 +232,7 @@ class Clip(Base):
     __tablename__ = "clips"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    video_id: Mapped[str] = mapped_column(String, nullable=False)
+    video_id: Mapped[str] = mapped_column(String, ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
     title: Mapped[str] = mapped_column(String(500), nullable=False, default="Untitled Clip")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     start_time: Mapped[float] = mapped_column(Float, nullable=False)
@@ -295,7 +295,7 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    video_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    video_id: Mapped[str | None] = mapped_column(String, ForeignKey("videos.id", ondelete="CASCADE"), nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)   # YouTube URL or filename
     source_title: Mapped[str | None] = mapped_column(String(500), nullable=True) # Display name shown in UI
     status: Mapped[str] = mapped_column(String(50), default=JobStatus.PENDING)
@@ -497,6 +497,10 @@ class PublishTarget(Base):
         "DestinationOutro", foreign_keys=[outro_applied_id]
     )
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("privacy", "private")
+        super().__init__(**kwargs)
+
 
 class VideoMetadata(Base):
     __tablename__ = "metadata"
@@ -647,7 +651,7 @@ class ArtifactRecord(Base):
     backend: Mapped[str] = mapped_column(String(50), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     retention_policy: Mapped[str] = mapped_column(String(50), nullable=False)
-    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     checksum: Mapped[str | None] = mapped_column(String(256), nullable=True)
     processing_version: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -683,7 +687,7 @@ class TaskExecution(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)  # Celery task ID
-    job_id: Mapped[str | None] = mapped_column(String, ForeignKey("jobs.id"), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=True)
     clip_id: Mapped[str | None] = mapped_column(String, ForeignKey("clips.id", ondelete="SET NULL"), nullable=True)
     operation: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), default=TaskExecutionStatus.PENDING)
@@ -864,4 +868,76 @@ class LiveStreamSegment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
 
     job: Mapped["LiveStreamJob"] = relationship("LiveStreamJob", back_populates="segments")
+
+
+# ── Instagram Models (Milestone 1) ──────────────────────────────────────────
+
+class InstagramPostStatus(str, enum.Enum):
+    QUEUED = "queued"
+    CREATING_CONTAINER = "creating_container"
+    POLLING = "polling"
+    PUBLISHED = "published"
+    FAILED = "failed"
+
+
+class InstagramAccount(Base):
+    __tablename__ = "instagram_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    ig_user_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    fb_page_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    account_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    profile_picture_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    encrypted_access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False, index=True)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False, index=True)
+    publishing_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+    # Relationships
+    posts: Mapped[list["InstagramPost"]] = relationship(
+        "InstagramPost", back_populates="account", cascade="all, delete-orphan"
+    )
+
+
+class InstagramPost(Base):
+    __tablename__ = "instagram_posts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    clip_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("clips.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("instagram_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), default=InstagramPostStatus.QUEUED.value, server_default="queued", nullable=False, index=True
+    )
+    creation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    instagram_media_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    permalink: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    caption: Mapped[str] = mapped_column(Text, nullable=False)
+    share_to_feed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    media_bridge_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+    # Relationships
+    account: Mapped["InstagramAccount"] = relationship("InstagramAccount", back_populates="posts")
+    clip: Mapped["Clip"] = relationship("Clip", foreign_keys=[clip_id])
+
 

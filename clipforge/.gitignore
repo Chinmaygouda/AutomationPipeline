@@ -1,5 +1,7 @@
-# Environments
+# Environments & Secrets
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/
@@ -7,7 +9,7 @@ ENV/
 env.bak/
 venv.bak/
 
-# Python
+# Python & Build
 __pycache__/
 *.py[cod]
 *$py.class
@@ -17,24 +19,32 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node / Frontend
+# Node & Frontend
 node_modules/
 .next/
 out/
 build/
 dist/
 .npm/
+test-results/
+**/test-results/
+.eslintcache
+eslint_output.json
 
-# ClipForge Specific Storage & Generated Files
+# ClipForge Storage, Tokens & Media Outputs
 outputs/
 **/outputs/
 uploads/
 **/uploads/
 tmp/
+**/tmp/
+tmp_verification_frames/
+**/tmp_verification_frames/
 scratch/
 storage/
 data/
 tokens/
+**/tokens/
 youtube_token*.json
 *.mp4
 *.wav
@@ -52,10 +62,11 @@ out.log
 Gemini_Generated_Image_*.png
 storage_cleanup_journals/
 *.har
-eslint_output.json
 *.dump
 *.bak
 *.bak_*
+backups/
+**/backups/
 scratch_*.py
 cache/
 **/cache/
@@ -64,9 +75,9 @@ tempppppppp/
 .agents/
 skills-lock.json
 
-# IDE / OS
+# IDE & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
+desktop.ini

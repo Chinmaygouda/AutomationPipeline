@@ -17,6 +17,8 @@ import {
 } from '@/lib/gamingCoordinates';
 import { autoDetectLiveStreamFacecam, extractYouTubeVideoId } from '@/lib/api';
 import GamingCompositeCanvas from '@/components/gaming/GamingCompositeCanvas';
+import LiveCaptionPreviewOverlay from '@/components/livestream/LiveCaptionPreviewOverlay';
+import CaptionPreviewSelector, { formatCaptionStyleName } from '@/components/CaptionPreviewSelector';
 
 const handleCursorMap: Record<ResizeHandle, string> = {
   nw: 'nwse-resize',
@@ -28,6 +30,13 @@ const handleCursorMap: Record<ResizeHandle, string> = {
   e: 'ew-resize',
   w: 'ew-resize',
 };
+
+const DEFAULT_CAPTION_RECT: NormalizedRect = Object.freeze({
+  x: 0.1,
+  y: 0.70,
+  width: 0.8,
+  height: 0.12,
+});
 
 export interface LiveGamingRegionSelectorProps {
   youtubeUrl?: string;
@@ -41,6 +50,9 @@ export interface LiveGamingRegionSelectorProps {
   hookHeadingEnabled?: boolean;
   hookHeadingStyle?: 'white_banner' | 'top_clean' | 'none';
   hookHeadingRect?: NormalizedRect;
+  hookHeadingText?: string;
+  captionStyle?: string | null;
+  captionRect?: NormalizedRect;
   onChangeGameplayRoi: (rect: NormalizedRect) => void;
   onChangeFacecamRoi: (rect: NormalizedRect) => void;
   onChangePlacement: (preset: FacecamPreset | 'custom', rect: NormalizedRect) => void;
@@ -48,6 +60,9 @@ export interface LiveGamingRegionSelectorProps {
   onChangeHookHeadingEnabled?: (enabled: boolean) => void;
   onChangeHookHeadingStyle?: (style: 'white_banner' | 'top_clean' | 'none') => void;
   onChangeHookHeadingRect?: (rect: NormalizedRect) => void;
+  onChangeHookHeadingText?: (text: string) => void;
+  onChangeCaptionStyle?: (style: string) => void;
+  onChangeCaptionRect?: (rect: NormalizedRect) => void;
   onResetBoxes: () => void;
   onStartMonitoring?: () => void;
   isStarting?: boolean;
@@ -67,6 +82,9 @@ export default function LiveGamingRegionSelector({
   hookHeadingEnabled = true,
   hookHeadingStyle = 'white_banner',
   hookHeadingRect = { x: 0.1, y: 0.04, width: 0.8, height: 0.08 },
+  hookHeadingText,
+  captionStyle = 'hormozi',
+  captionRect,
   onChangeGameplayRoi,
   onChangeFacecamRoi,
   onChangePlacement,
@@ -74,12 +92,67 @@ export default function LiveGamingRegionSelector({
   onChangeHookHeadingEnabled,
   onChangeHookHeadingStyle,
   onChangeHookHeadingRect,
+  onChangeHookHeadingText,
+  onChangeCaptionStyle,
+  onChangeCaptionRect,
   onResetBoxes,
   onStartMonitoring,
   isStarting = false,
   canStart = false,
   startLabel,
 }: LiveGamingRegionSelectorProps) {
+  // ── 3-Tab Sequential Workflow Navigation ──
+  const [activeWorkflowTab, setActiveWorkflowTab] = useState<'area' | 'hook' | 'captions'>('area');
+  const [internalCaptionStyle, setInternalCaptionStyle] = useState<string>(captionStyle || 'hormozi');
+  const [internalCaptionRect, setInternalCaptionRect] = useState<NormalizedRect>(captionRect || DEFAULT_CAPTION_RECT);
+
+  useEffect(() => {
+    if (captionStyle && captionStyle !== internalCaptionStyle) {
+      setInternalCaptionStyle(captionStyle);
+    }
+  }, [captionStyle]);
+
+  // Deep comparison of coordinates to prevent infinite re-render loop on object instantiation
+  useEffect(() => {
+    if (!captionRect) {
+      setInternalCaptionRect((prev) => {
+        if (
+          prev.x === DEFAULT_CAPTION_RECT.x &&
+          prev.y === DEFAULT_CAPTION_RECT.y &&
+          prev.width === DEFAULT_CAPTION_RECT.width &&
+          prev.height === DEFAULT_CAPTION_RECT.height
+        ) {
+          return prev;
+        }
+        return DEFAULT_CAPTION_RECT;
+      });
+      return;
+    }
+    setInternalCaptionRect((prev) => {
+      if (
+        prev.x === captionRect.x &&
+        prev.y === captionRect.y &&
+        prev.width === captionRect.width &&
+        prev.height === captionRect.height
+      ) {
+        return prev;
+      }
+      return captionRect;
+    });
+  }, [captionRect?.x, captionRect?.y, captionRect?.width, captionRect?.height]);
+
+  const activeCaptionStyle = internalCaptionStyle;
+  const activeCaptionRect = internalCaptionRect;
+
+  const handleSelectCaptionStyle = (style: string) => {
+    setInternalCaptionStyle(style);
+    onChangeCaptionStyle?.(style);
+  };
+
+  const handleSelectCaptionRect = (rect: NormalizedRect) => {
+    setInternalCaptionRect(rect);
+    onChangeCaptionRect?.(rect);
+  };
   // ── Dual interaction mode: 'edit' (drag/resize ROI boxes) vs 'playback' (YouTube player controls) ──
   const [interactionMode, setInteractionMode] = useState<'edit' | 'playback'>('edit');
   const [activeTool, setActiveTool] = useState<'gameplay' | 'facecam'>('gameplay');
@@ -94,6 +167,16 @@ export default function LiveGamingRegionSelector({
   useEffect(() => {
     setPreviewGameplayRoi(gameplayRoi);
   }, [gameplayRoi]);
+
+  const handleUpdateGameplayRoi = (roi: NormalizedRect) => {
+    setPreviewGameplayRoi(roi);
+    onChangeGameplayRoi?.(roi);
+  };
+
+  const handleUpdateHookHeadingRect = (rect: NormalizedRect) => {
+    const clampedY = Math.max(0.02, Math.min(0.25, rect.y));
+    onChangeHookHeadingRect?.({ ...rect, y: clampedY });
+  };
 
   // ── Video & Playback Synchronization State ──
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -113,6 +196,9 @@ export default function LiveGamingRegionSelector({
   // Stream auto-reconnect state for persistent live preview keep-alive
   const [streamRetryCount, setStreamRetryCount] = useState<number>(0);
   const streamRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Toggle between clean HTML5 proxy stream and YouTube embed
+  const [streamDisplayMode, setStreamDisplayMode] = useState<'stream' | 'youtube'>('stream');
 
   // Effective YouTube ID & Stream Proxy URL
   const effectiveVideoId = youtubeVideoId || (youtubeUrl ? extractYouTubeVideoId(youtubeUrl) : null);
@@ -237,8 +323,20 @@ export default function LiveGamingRegionSelector({
               // For live streams, the proxy fMP4 stream is a rolling buffer at the live edge (dur < 30s),
               // while ytTime is the broadcast age (e.g. 5,760s or 45,614s). Seeking past buffer stalls Chrome!
               const isVod = Number.isFinite(dur) && dur > 0 && dur >= ytTime;
-              if (isVod && Math.abs(videoRef.current.currentTime - ytTime) > 0.4) {
-                videoRef.current.currentTime = ytTime;
+              if (isVod && !videoRef.current.seeking) {
+                const diff = ytTime - videoRef.current.currentTime;
+                const absDiff = Math.abs(diff);
+
+                if (absDiff > 2.5) {
+                  // User scrubbed or jumped: seek directly to align
+                  videoRef.current.currentTime = ytTime;
+                  videoRef.current.playbackRate = 1.0;
+                } else if (absDiff > 0.3) {
+                  // Minor natural drift: gently adjust playbackRate without seeking to prevent stutter/glitching
+                  videoRef.current.playbackRate = diff > 0 ? 1.05 : 0.95;
+                } else {
+                  videoRef.current.playbackRate = 1.0;
+                }
               }
               if (isPlaying && videoRef.current.paused) {
                 videoRef.current.play().catch(() => {});
@@ -359,15 +457,56 @@ export default function LiveGamingRegionSelector({
     setIsDetecting(true);
     setDetectMsg(null);
     try {
-      const res = await autoDetectLiveStreamFacecam(target);
-      if (res && res.success) {
+      let frameData: string | null = null;
+      let timestamp = 0;
+
+      const video = videoRef.current;
+      if (video) {
+        if (!isNaN(video.currentTime) && video.currentTime > 0) {
+          timestamp = video.currentTime;
+        }
+
+        if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+          try {
+            const canvas = document.createElement('canvas');
+            let w = video.videoWidth;
+            let h = video.videoHeight;
+            const maxDim = 1280;
+            if (w > maxDim || h > maxDim) {
+              if (w >= h) {
+                h = Math.round((h * maxDim) / w);
+                w = maxDim;
+              } else {
+                w = Math.round((w * maxDim) / h);
+                h = maxDim;
+              }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, w, h);
+              frameData = canvas.toDataURL('image/jpeg', 0.85);
+            }
+          } catch (canvasErr) {
+            console.warn('Canvas frame snapshot failed, falling back to stream extraction:', canvasErr);
+            frameData = null;
+          }
+        }
+      }
+
+      const res = await autoDetectLiveStreamFacecam(target, timestamp, frameData, facecamRoi);
+      if (res && res.success && res.detected) {
         if (res.facecam_roi) onChangeFacecamRoi(res.facecam_roi);
-        if (res.gameplay_roi) onChangeGameplayRoi(res.gameplay_roi);
+        // Strictly preserve user's primary gameplay ROI (Box 1) - auto-detect only targets secondary facecam (Box 2)
         if (res.facecam_placement) {
           const newRect = getDefaultFacecamOutputRect(res.facecam_placement);
           onChangePlacement(res.facecam_placement, newRect);
         }
         setDetectMsg(res.message || 'Streamer facecam detected successfully!');
+        setTimeout(() => setDetectMsg(null), 4500);
+      } else if (res && !res.detected) {
+        setDetectMsg(res.message || 'No streamer facecam detected in current frame. Preserving current placement.');
         setTimeout(() => setDetectMsg(null), 4500);
       }
     } catch (err: any) {
@@ -451,54 +590,41 @@ export default function LiveGamingRegionSelector({
               break;
             }
             case 'ne': {
-              w = Math.min(w, 1.0 - x0);
+              w = Math.min(w, 1.0 - x0, (y0 + h0) * normAspect);
               ht = w / normAspect;
-              let nY = y0 + h0 - ht;
-              if (nY < 0) {
-                nY = 0;
-                ht = y0 + h0;
-                w = ht * normAspect;
-              }
+              const nY = y0 + h0 - ht;
               resized = { x: x0, y: nY, width: w, height: ht };
               break;
             }
             case 'sw': {
-              ht = Math.min(ht, 1.0 - y0);
+              ht = Math.min(ht, 1.0 - y0, (x0 + w0) / normAspect);
               w = ht * normAspect;
-              let nX = x0 + w0 - w;
-              if (nX < 0) {
-                nX = 0;
-                w = x0 + w0;
-                ht = w / normAspect;
-              }
+              const nX = x0 + w0 - w;
               resized = { x: nX, y: y0, width: w, height: ht };
               break;
             }
             case 'nw': {
-              w = Math.min(w, x0 + w0);
+              w = Math.min(w, x0 + w0, (y0 + h0) * normAspect);
               ht = w / normAspect;
-              let nY2 = y0 + h0 - ht;
-              let nX2 = x0 + w0 - w;
-              if (nY2 < 0) {
-                nY2 = 0;
-                ht = y0 + h0;
-                w = ht * normAspect;
-                nX2 = x0 + w0 - w;
-              }
+              const nX2 = x0 + w0 - w;
+              const nY2 = y0 + h0 - ht;
               resized = { x: nX2, y: nY2, width: w, height: ht };
               break;
             }
             case 'n': {
+              ht = Math.min(ht, y0 + h0, 1.0, 1.0 / normAspect);
               w = ht * normAspect;
               const cX = x0 + w0 / 2;
-              const nX3 = Math.max(0, Math.min(1 - w, cX - w / 2));
-              resized = { x: nX3, y: resized.y, width: w, height: ht };
+              const nX3 = Math.max(0, Math.min(1.0 - w, cX - w / 2));
+              const nY3 = y0 + h0 - ht;
+              resized = { x: nX3, y: nY3, width: w, height: ht };
               break;
             }
             case 's': {
+              ht = Math.min(ht, 1.0 - y0, 1.0 / normAspect);
               w = ht * normAspect;
               const cX2 = x0 + w0 / 2;
-              const nX4 = Math.max(0, Math.min(1 - w, cX2 - w / 2));
+              const nX4 = Math.max(0, Math.min(1.0 - w, cX2 - w / 2));
               resized = { x: nX4, y: y0, width: w, height: ht };
               break;
             }
@@ -612,11 +738,95 @@ export default function LiveGamingRegionSelector({
         background: 'rgba(15, 17, 26, 0.95)',
         border: '1px solid rgba(255, 255, 255, 0.08)',
         borderRadius: 16,
-        padding: 24,
-        marginBottom: 32,
+        padding: '18px 22px',
+        marginBottom: 16,
         boxShadow: '0 12px 40px rgba(0, 0, 0, 0.5)',
       }}
     >
+      {/* ── 3-Tab Workflow Navigation ── */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 12,
+        marginBottom: 20,
+        padding: '6px',
+        background: 'rgba(0, 0, 0, 0.45)',
+        borderRadius: 12,
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+      }}>
+        <button
+          type="button"
+          onClick={() => setActiveWorkflowTab('area')}
+          style={{
+            flex: 1,
+            padding: '10px 16px',
+            borderRadius: 8,
+            fontSize: 12.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+            border: activeWorkflowTab === 'area' ? '2px solid #6366f1' : '1px solid transparent',
+            background: activeWorkflowTab === 'area' ? 'rgba(99, 102, 241, 0.25)' : 'transparent',
+            color: activeWorkflowTab === 'area' ? '#c7d2fe' : '#94a3b8',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <span>1. 📐 Area Selection</span>
+          <span style={{ fontSize: 10, opacity: 0.7 }}>(Source Framing)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveWorkflowTab('hook')}
+          style={{
+            flex: 1,
+            padding: '10px 16px',
+            borderRadius: 8,
+            fontSize: 12.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+            border: activeWorkflowTab === 'hook' ? '2px solid #06b6d4' : '1px solid transparent',
+            background: activeWorkflowTab === 'hook' ? 'rgba(6, 182, 212, 0.25)' : 'transparent',
+            color: activeWorkflowTab === 'hook' ? '#67e8f9' : '#94a3b8',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <span>2. 🎯 Hook Placement</span>
+          <span style={{ fontSize: 10, opacity: 0.7 }}>(Headline Banner)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveWorkflowTab('captions')}
+          style={{
+            flex: 1,
+            padding: '10px 16px',
+            borderRadius: 8,
+            fontSize: 12.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            transition: 'all 0.15s ease',
+            border: activeWorkflowTab === 'captions' ? '2px solid #f59e0b' : '1px solid transparent',
+            background: activeWorkflowTab === 'captions' ? 'rgba(245, 158, 11, 0.25)' : 'transparent',
+            color: activeWorkflowTab === 'captions' ? '#fcd34d' : '#94a3b8',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <span>3. 💬 Captions & Placement</span>
+          <span style={{ fontSize: 10, opacity: 0.7 }}>(Styles & Live Demo)</span>
+        </button>
+      </div>
       {/* Header & Tool switcher */}
       <div
         style={{
@@ -873,17 +1083,101 @@ export default function LiveGamingRegionSelector({
         </div>
       )}
 
-      {/* Main Studio Grid: Left (16:9 interactive boxes) + Right (9:16 composite canvas preview) */}
+      {/* Reusable 9:16 Shorts Preview Canvas for All Tabs */}
+      {(() => null)()}
+
+      {/* ── Main Studio Workspace ── */}
       <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(320px, 1fr) 280px',
-          gap: 24,
-          alignItems: 'start',
-        }}
+        id="live-gaming-main-workspace"
+        style={
+          activeWorkflowTab === 'area'
+            ? {
+                display: 'grid',
+                gridTemplateColumns: 'minmax(320px, 1.35fr) minmax(260px, 285px)',
+                gap: 16,
+                alignItems: 'start',
+              }
+            : activeWorkflowTab === 'hook'
+            ? {
+                display: 'grid',
+                gridTemplateColumns: 'minmax(260px, 300px) 1fr',
+                gap: 24,
+                alignItems: 'start',
+                width: '100%',
+              }
+            : {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 20,
+                width: '100%',
+              }
+        }
       >
-        {/* Left: 16:9 Source Video Region Selector */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {/* Left: 16:9 Source Video Region Selector (Kept permanently mounted in DOM to maintain videoRef & 60fps canvas loop) */}
+        <div
+          id="live-gaming-source-video-wrapper"
+          style={
+            activeWorkflowTab === 'area'
+              ? { display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center', width: '100%' }
+              : { position: 'absolute', opacity: 0, pointerEvents: 'none', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', zIndex: -1 }
+          }
+        >
+          {/* Source Preview View Mode Switcher (Clean Stream vs YouTube Embed) */}
+          {effectiveVideoId && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                maxWidth: 'calc(min(34vh, 320px) * 16 / 9)',
+                padding: '0 2px',
+                fontSize: 11,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ color: '#94a3b8', fontSize: 10.5 }}>Source:</span>
+                <button
+                  type="button"
+                  onClick={() => setStreamDisplayMode('stream')}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: 6,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    background: streamDisplayMode === 'stream' ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.05)',
+                    color: streamDisplayMode === 'stream' ? '#6ee7b7' : '#94a3b8',
+                    border: streamDisplayMode === 'stream' ? '1px solid #10b981' : '1px solid rgba(255, 255, 255, 0.1)',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  🎬 Clean Stream
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStreamDisplayMode('youtube')}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: 6,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    background: streamDisplayMode === 'youtube' ? 'rgba(239, 68, 68, 0.25)' : 'rgba(255, 255, 255, 0.05)',
+                    color: streamDisplayMode === 'youtube' ? '#fca5a5' : '#94a3b8',
+                    border: streamDisplayMode === 'youtube' ? '1px solid #ef4444' : '1px solid rgba(255, 255, 255, 0.1)',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  📺 YouTube Embed
+                </button>
+              </div>
+              <span style={{ color: isPlaying ? '#10b981' : '#94a3b8', fontSize: 10, fontWeight: 600 }}>
+                {isPlaying ? '● Live Stream Sync' : 'Playback Sync'}
+              </span>
+            </div>
+          )}
+
           <div
             ref={videoContainerRef}
             id="live-gaming-source-video-container"
@@ -891,7 +1185,10 @@ export default function LiveGamingRegionSelector({
             style={{
               position: 'relative',
               width: '100%',
+              maxWidth: 'calc(min(34vh, 320px) * 16 / 9)',
+              maxHeight: 'min(34vh, 320px)',
               aspectRatio: '16/9',
+              margin: '0 auto',
               background: '#070810',
               borderRadius: 12,
               overflow: 'hidden',
@@ -906,7 +1203,7 @@ export default function LiveGamingRegionSelector({
               <iframe
                 ref={iframeRef}
                 id="live-gaming-youtube-preview-frame"
-                src={`https://www.youtube.com/embed/${effectiveVideoId}?enablejsapi=1&origin=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}&rel=0&playsinline=1`}
+                src={`https://www.youtube.com/embed/${effectiveVideoId}?autoplay=1&mute=1&enablejsapi=1&origin=${encodeURIComponent(typeof window !== 'undefined' ? window.location.origin : '')}&rel=0&playsinline=1&controls=1&modestbranding=1`}
                 title="Livestream Source Preview"
                 onLoad={handleIframeLoad}
                 onError={() => setIframeFailed(true)}
@@ -917,6 +1214,9 @@ export default function LiveGamingRegionSelector({
                   height: '100%',
                   border: 'none',
                   pointerEvents: dragState ? 'none' : 'auto',
+                  opacity: streamDisplayMode === 'stream' && isPlaying ? 0 : 1,
+                  zIndex: streamDisplayMode === 'stream' && isPlaying ? 0 : 1,
+                  transition: 'opacity 0.2s ease',
                 }}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 allowFullScreen
@@ -954,7 +1254,7 @@ export default function LiveGamingRegionSelector({
               </div>
             )}
 
-            {/* Hidden Synchronized HTML5 Video Element (drives live 60fps moving canvas preview) */}
+            {/* Hidden/Clean Synchronized HTML5 Video Element (drives live 60fps moving canvas preview) */}
             {sourceVideoUrl && (
               <video
                 ref={(el) => {
@@ -988,9 +1288,11 @@ export default function LiveGamingRegionSelector({
                   inset: 0,
                   width: '100%',
                   height: '100%',
-                  opacity: 0.001,
+                  objectFit: 'contain',
+                  opacity: streamDisplayMode === 'stream' && isPlaying ? 1 : 0.001,
                   pointerEvents: 'none',
-                  zIndex: 0,
+                  zIndex: streamDisplayMode === 'stream' && isPlaying ? 2 : 0,
+                  transition: 'opacity 0.2s ease',
                 }}
               />
             )}
@@ -1034,7 +1336,7 @@ export default function LiveGamingRegionSelector({
                   boxShadow: activeTool === 'gameplay' ? '0 0 16px rgba(16, 185, 129, 0.3)' : 'none',
                   cursor: 'move',
                   pointerEvents: 'auto',
-                  borderRadius: facecamShape === 'circle' ? '50%' : facecamShape === 'squircle' ? 12 : 2,
+                  borderRadius: 2,
                   transition: 'all 0.15s ease',
                   opacity: 1,
                 }}
@@ -1126,6 +1428,9 @@ export default function LiveGamingRegionSelector({
           {/* Quick instructions & Coordinates indicator */}
           <div
             style={{
+              width: '100%',
+              maxWidth: 'calc(min(48vh, 450px) * 16 / 9)',
+              margin: '0 auto',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -1155,373 +1460,835 @@ export default function LiveGamingRegionSelector({
           </div>
         </div>
 
-        {/* Right: 9:16 Composite Canvas Preview & Overlay Placement */}
-        <div
-          style={{
-            background: '#070810',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
-            borderRadius: 12,
-            padding: 16,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>9:16 Shorts Preview</span>
-            <span style={{ fontSize: 10, color: isPlaying ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
-              {isPlaying ? '● Live 60fps' : '1080×1920'}
-            </span>
-          </div>
+        {/* ── Reusable Shorts Canvas & Pan Slider Helpers ── */}
+        {(() => null)()}
 
-          {/* Canvas Component with Connected HTML5 Video Element */}
+        {/* ── WORKFLOW TAB 1: Area Selection (Source Framing + 9:16 Preview) ── */}
+        {activeWorkflowTab === 'area' && (
           <div
             style={{
-              width: 190,
-              minHeight: 350,
-              borderRadius: 8,
-              position: 'relative',
+              background: '#070810',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              borderRadius: 12,
+              padding: 16,
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
+              gap: 12,
             }}
           >
-            <GamingCompositeCanvas
-              videoRef={videoRef}
-              videoElement={videoElement}
-              isPlaying={isPlaying}
-              videoWidth={videoDimensions.width}
-              videoHeight={videoDimensions.height}
-              gameplayRoi={previewGameplayRoi}
-              facecamRoi={facecamRoi}
-              facecamOutputRect={facecamOutputRect}
-              facecamPlacement={facecamPlacement}
-              facecamShape={facecamShape}
-              hookHeadingEnabled={hookHeadingEnabled}
-              hookHeadingStyle={hookHeadingStyle}
-              hookHeadingRect={hookHeadingRect}
-              youtubeVideoId={effectiveVideoId}
-              showPresets={false}
-              showReset={false}
-              onFacecamOutputRectChange={(rect, preset) => {
-                onChangePlacement(preset || 'custom', rect);
-              }}
-              onGameplayRoiChange={setPreviewGameplayRoi}
-              onChangeHookHeadingRect={onChangeHookHeadingRect}
-            />
-          </div>
-
-          {/* ── Dynamic Primary Area (Gameplay) Framing & Alignment Controls ── */}
-          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <label
-                style={{
-                  fontSize: 11,
-                  color: '#34d399',
-                  fontWeight: 600,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <span>🎮 Gameplay Framing (Pan)</span>
-              </label>
-              <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace' }}>
-                X: {Math.round(previewGameplayRoi.x * 100)}%
+            <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>9:16 Shorts Preview</span>
+              <span style={{ fontSize: 10, color: isPlaying ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
+                {isPlaying ? '● Live 60fps' : '1080×1920'}
               </span>
             </div>
-            {/* Quick 3-Way Framing Alignment */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-              <button
-                type="button"
-                id="live-gameplay-pan-left-btn"
-                onClick={() => {
-                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: 0 });
+
+            {/* Canvas Component with Connected HTML5 Video Element */}
+            <div
+              style={{
+                width: 155,
+                minHeight: 275,
+                borderRadius: 8,
+                position: 'relative',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+              }}
+            >
+              <GamingCompositeCanvas
+                videoRef={videoRef}
+                videoElement={videoElement}
+                isPlaying={isPlaying}
+                videoWidth={videoDimensions.width}
+                videoHeight={videoDimensions.height}
+                gameplayRoi={previewGameplayRoi}
+                facecamRoi={facecamRoi}
+                facecamOutputRect={facecamOutputRect}
+                facecamPlacement={facecamPlacement}
+                facecamShape={facecamShape}
+                hookHeadingEnabled={false}
+                hookHeadingStyle={hookHeadingStyle}
+                hookHeadingRect={hookHeadingRect}
+                hookHeadingText={hookHeadingText}
+                youtubeVideoId={effectiveVideoId}
+                showPresets={false}
+                showReset={false}
+                onFacecamOutputRectChange={(rect, preset) => {
+                  onChangePlacement(preset || 'custom', rect);
                 }}
-                style={{
-                  background: 'rgba(16, 185, 129, 0.1)',
-                  border: '1px solid rgba(16, 185, 129, 0.3)',
-                  borderRadius: 6,
-                  padding: '4px 6px',
-                  color: '#6ee7b7',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  textAlign: 'center',
-                }}
-                title="Pan Gameplay Framing to Left Edge"
+                onGameplayRoiChange={handleUpdateGameplayRoi}
+                onChangeHookHeadingRect={handleUpdateHookHeadingRect}
+                onChangeHookHeadingText={onChangeHookHeadingText}
               >
-                ◄ Left
-              </button>
+                <LiveCaptionPreviewOverlay
+                  captionEnabled={false}
+                  captionStyle={activeCaptionStyle}
+                  captionRect={activeCaptionRect}
+                  onChangeCaptionRect={handleSelectCaptionRect}
+                  disabled={false}
+                />
+              </GamingCompositeCanvas>
+            </div>
+
+            {/* ── Dynamic Primary Area (Gameplay) Framing & Alignment Controls ── */}
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <label
+                  style={{
+                    fontSize: 11,
+                    color: '#34d399',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <span>🎮 Gameplay Framing (Pan)</span>
+                </label>
+                <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace' }}>
+                  X: {Math.round(previewGameplayRoi.x * 100)}%
+                </span>
+              </div>
+              {/* Quick 3-Way Framing Alignment */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+                <button
+                  type="button"
+                  id="live-gameplay-pan-left-btn"
+                  onClick={() => {
+                    handleUpdateGameplayRoi({ ...previewGameplayRoi, x: 0 });
+                  }}
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.3)',
+                    borderRadius: 6,
+                    padding: '4px 6px',
+                    color: '#6ee7b7',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                  }}
+                  title="Pan Gameplay Framing to Left Edge"
+                >
+                  ◄ Left
+                </button>
+                <button
+                  type="button"
+                  id="live-gameplay-pan-center-btn"
+                  onClick={() => {
+                    const centerX = Math.max(0, (1 - previewGameplayRoi.width) / 2);
+                    handleUpdateGameplayRoi({ ...previewGameplayRoi, x: centerX });
+                  }}
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.16)',
+                    border: '1px solid rgba(16, 185, 129, 0.5)',
+                    borderRadius: 6,
+                    padding: '4px 6px',
+                    color: '#34d399',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                  }}
+                  title="Center Gameplay Framing"
+                >
+                  ⬍ Center
+                </button>
+                <button
+                  type="button"
+                  id="live-gameplay-pan-right-btn"
+                  onClick={() => {
+                    const rightX = Math.max(0, 1 - previewGameplayRoi.width);
+                    handleUpdateGameplayRoi({ ...previewGameplayRoi, x: rightX });
+                  }}
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.3)',
+                    borderRadius: 6,
+                    padding: '4px 6px',
+                    color: '#6ee7b7',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                  }}
+                  title="Pan Gameplay Framing to Right Edge"
+                >
+                  Right ►
+                </button>
+              </div>
+              {/* Fine-Tuning Pan Slider */}
+              <input
+                type="range"
+                id="live-gameplay-pan-slider"
+                min="0"
+                max={Math.max(1, Math.round(Math.max(0, 1 - previewGameplayRoi.width) * 1000))}
+                value={Math.round(previewGameplayRoi.x * 1000)}
+                onChange={(e) => {
+                  const nextX = Number(e.target.value) / 1000;
+                  handleUpdateGameplayRoi({ ...previewGameplayRoi, x: nextX });
+                }}
+                aria-label="Gameplay horizontal framing position"
+                style={{
+                  width: '100%',
+                  accentColor: '#10b981',
+                  cursor: 'ew-resize',
+                  height: 4,
+                }}
+              />
+            </div>
+
+            {/* TAB 1 CONTROLS: Area Selection (Facecam shape & position) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(99, 102, 241, 0.1)', border: '1px solid rgba(99, 102, 241, 0.25)', fontSize: 11, color: '#c7d2fe' }}>
+                💡 <strong>Step 1:</strong> Drag Box 1 (Gameplay/Host) and Box 2 (Facecam/Guest) on the widescreen player on the left.
+              </div>
+
+              {/* Secondary Area (Facecam) Shape Selector */}
+              <div style={{ width: '100%' }}>
+                <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
+                  Secondary Area Shape
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {([
+                    { key: 'squircle', label: '🔲 Squircle' },
+                    { key: 'circle', label: '⚪ Circle' },
+                    { key: 'chamfer', label: '⚡ Cyber Chamfer' },
+                    { key: 'rectangle', label: '⏹️ Classic Box' },
+                  ] as const).map(({ key, label }) => {
+                    const isSelected = (facecamShape || 'squircle') === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        id={`shape-btn-${key}`}
+                        onClick={() => onChangeFacecamShape?.(key)}
+                        style={{
+                          background: isSelected ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                          border: isSelected ? '1px solid #f59e0b' : '1px solid rgba(255, 255, 255, 0.08)',
+                          borderRadius: 6,
+                          padding: '5px 8px',
+                          color: isSelected ? '#fbbf24' : '#cbd5e1',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          textAlign: 'center',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Facecam Placement Presets */}
+              <div style={{ width: '100%' }}>
+                <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
+                  Facecam Position Preset
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as FacecamPreset[]).map((preset) => {
+                    const isSelected = facecamPlacement === preset;
+                    const labels: Record<FacecamPreset, string> = {
+                      'top-left': '↖ Top Left',
+                      'top-right': '↗ Top Right',
+                      'bottom-left': '↙ Bottom Left',
+                      'bottom-right': '↘ Bottom Right',
+                    };
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          const newRect = getDefaultFacecamOutputRect(preset);
+                          onChangePlacement(preset, newRect);
+                        }}
+                        style={{
+                          background: isSelected ? 'rgba(99, 102, 241, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                          border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
+                          borderRadius: 6,
+                          padding: '5px 8px',
+                          color: isSelected ? '#a5b4fc' : '#cbd5e1',
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          textAlign: 'center',
+                        }}
+                      >
+                        {labels[preset]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Next Button to Hook Placement */}
               <button
                 type="button"
-                id="live-gameplay-pan-center-btn"
-                onClick={() => {
-                  const centerX = Math.max(0, (1 - previewGameplayRoi.width) / 2);
-                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: centerX });
-                }}
+                onClick={() => setActiveWorkflowTab('hook')}
                 style={{
-                  background: 'rgba(16, 185, 129, 0.16)',
-                  border: '1px solid rgba(16, 185, 129, 0.5)',
-                  borderRadius: 6,
-                  padding: '4px 6px',
-                  color: '#34d399',
-                  fontSize: 10,
+                  width: '100%',
+                  marginTop: 6,
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  background: 'linear-gradient(135deg, #6366f1, #06b6d4)',
+                  color: '#fff',
+                  fontSize: 12.5,
                   fontWeight: 700,
+                  border: 'none',
                   cursor: 'pointer',
-                  textAlign: 'center',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)',
                 }}
-                title="Center Gameplay Framing"
               >
-                ⬍ Center
-              </button>
-              <button
-                type="button"
-                id="live-gameplay-pan-right-btn"
-                onClick={() => {
-                  const rightX = Math.max(0, 1 - previewGameplayRoi.width);
-                  setPreviewGameplayRoi({ ...previewGameplayRoi, x: rightX });
-                }}
-                style={{
-                  background: 'rgba(16, 185, 129, 0.1)',
-                  border: '1px solid rgba(16, 185, 129, 0.3)',
-                  borderRadius: 6,
-                  padding: '4px 6px',
-                  color: '#6ee7b7',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  textAlign: 'center',
-                }}
-                title="Pan Gameplay Framing to Right Edge"
-              >
-                Right ►
+                <span>Next: Hook Placement →</span>
               </button>
             </div>
-            {/* Fine-Tuning Pan Slider */}
-            <input
-              type="range"
-              id="live-gameplay-pan-slider"
-              min="0"
-              max={Math.max(1, Math.round(Math.max(0, 1 - previewGameplayRoi.width) * 1000))}
-              value={Math.round(previewGameplayRoi.x * 1000)}
-              onChange={(e) => {
-                const nextX = Number(e.target.value) / 1000;
-                setPreviewGameplayRoi({ ...previewGameplayRoi, x: nextX });
-              }}
-              aria-label="Gameplay horizontal framing position"
-              style={{
-                width: '100%',
-                accentColor: '#10b981',
-                cursor: 'ew-resize',
-                height: 4,
-              }}
-            />
           </div>
+        )}
 
-          {/* Secondary Area (Facecam) Shape Selector */}
-          <div style={{ width: '100%' }}>
-            <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
-              Secondary Area Shape
-            </label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              {([
-                { key: 'squircle', label: '🔲 Squircle' },
-                { key: 'circle', label: '⚪ Circle' },
-                { key: 'chamfer', label: '⚡ Cyber Chamfer' },
-                { key: 'rectangle', label: '⏹️ Classic Box' },
-              ] as const).map(({ key, label }) => {
-                const isSelected = (facecamShape || 'squircle') === key;
-                return (
+        {/* ── WORKFLOW TAB 2: Hook Placement (Clean 9:16 Preview + Hook Headline Studio) ── */}
+        {activeWorkflowTab === 'hook' && (
+          <>
+            {/* Left: 9:16 Preview Container (No 16:9 YouTube source clutter) */}
+            <div
+              style={{
+                background: '#070810',
+                border: '1px solid rgba(6, 182, 212, 0.25)',
+                borderRadius: 12,
+                padding: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 12,
+                boxShadow: '0 8px 30px rgba(0, 0, 0, 0.4)',
+              }}
+            >
+              <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#67e8f9' }}>9:16 Shorts Preview</span>
+                <span style={{ fontSize: 10, color: isPlaying ? '#06b6d4' : '#94a3b8', fontWeight: 600 }}>
+                  {isPlaying ? '● Live 60fps' : 'Hook Live'}
+                </span>
+              </div>
+
+              {/* Canvas with Hook Heading Enabled */}
+              <div
+                style={{
+                  width: 250,
+                  minHeight: 444,
+                  borderRadius: 10,
+                  position: 'relative',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                }}
+              >
+                <GamingCompositeCanvas
+                  videoRef={videoRef}
+                  videoElement={videoElement}
+                  isPlaying={isPlaying}
+                  videoWidth={videoDimensions.width}
+                  videoHeight={videoDimensions.height}
+                  gameplayRoi={previewGameplayRoi}
+                  facecamRoi={facecamRoi}
+                  facecamOutputRect={facecamOutputRect}
+                  facecamPlacement={facecamPlacement}
+                  facecamShape={facecamShape}
+                  hookHeadingEnabled={Boolean(hookHeadingEnabled)}
+                  hookHeadingStyle={hookHeadingStyle}
+                  hookHeadingRect={hookHeadingRect}
+                  hookHeadingText={hookHeadingText}
+                  youtubeVideoId={effectiveVideoId}
+                  showPresets={false}
+                  showReset={false}
+                  onFacecamOutputRectChange={(rect, preset) => {
+                    onChangePlacement(preset || 'custom', rect);
+                  }}
+                  onGameplayRoiChange={handleUpdateGameplayRoi}
+                  onChangeHookHeadingRect={handleUpdateHookHeadingRect}
+                  onChangeHookHeadingText={onChangeHookHeadingText}
+                >
+                  <LiveCaptionPreviewOverlay
+                    captionEnabled={false}
+                    captionStyle={activeCaptionStyle}
+                    captionRect={activeCaptionRect}
+                    onChangeCaptionRect={handleSelectCaptionRect}
+                    disabled={false}
+                  />
+                </GamingCompositeCanvas>
+              </div>
+
+              {/* Pan Slider */}
+              <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label style={{ fontSize: 11, color: '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span>🎮 Gameplay Framing (Pan)</span>
+                  </label>
+                  <span style={{ fontSize: 10, color: '#64748b', fontFamily: 'monospace' }}>
+                    X: {Math.round(previewGameplayRoi.x * 100)}%
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
                   <button
-                    key={key}
                     type="button"
-                    id={`shape-btn-${key}`}
-                    onClick={() => onChangeFacecamShape?.(key)}
+                    onClick={() => handleUpdateGameplayRoi({ ...previewGameplayRoi, x: 0 })}
+                    style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 6, padding: '4px 6px', color: '#6ee7b7', fontSize: 10, fontWeight: 600, cursor: 'pointer', textAlign: 'center' }}
+                  >
+                    ◄ Left
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const centerX = Math.max(0, (1 - previewGameplayRoi.width) / 2);
+                      handleUpdateGameplayRoi({ ...previewGameplayRoi, x: centerX });
+                    }}
+                    style={{ background: 'rgba(16, 185, 129, 0.16)', border: '1px solid rgba(16, 185, 129, 0.5)', borderRadius: 6, padding: '4px 6px', color: '#34d399', fontSize: 10, fontWeight: 700, cursor: 'pointer', textAlign: 'center' }}
+                  >
+                    ⬍ Center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rightX = Math.max(0, 1 - previewGameplayRoi.width);
+                      handleUpdateGameplayRoi({ ...previewGameplayRoi, x: rightX });
+                    }}
+                    style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 6, padding: '4px 6px', color: '#6ee7b7', fontSize: 10, fontWeight: 600, cursor: 'pointer', textAlign: 'center' }}
+                  >
+                    Right ►
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max={Math.max(1, Math.round(Math.max(0, 1 - previewGameplayRoi.width) * 1000))}
+                  value={Math.round(previewGameplayRoi.x * 1000)}
+                  onChange={(e) => {
+                    const nextX = Number(e.target.value) / 1000;
+                    handleUpdateGameplayRoi({ ...previewGameplayRoi, x: nextX });
+                  }}
+                  aria-label="Gameplay horizontal framing position"
+                  style={{ width: '100%', accentColor: '#10b981', cursor: 'ew-resize', height: 4 }}
+                />
+              </div>
+            </div>
+
+            {/* Right: Dedicated Hook Heading Controls */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ padding: '10px 14px', borderRadius: 8, background: 'rgba(6, 182, 212, 0.1)', border: '1px solid rgba(6, 182, 212, 0.25)', fontSize: 12, color: '#67e8f9' }}>
+                💡 <strong>Step 2:</strong> Drag and position Box 3 directly on the 9:16 vertical preview to place your hook headline.
+              </div>
+
+              {/* Persistent On-Screen Hook Heading Controls (Box 3) */}
+              <div
+                id="hook-heading-controls-panel"
+                style={{
+                  width: '100%',
+                  padding: '14px 16px',
+                  background: 'rgba(6, 182, 212, 0.08)',
+                  borderRadius: 12,
+                  border: '1px solid rgba(6, 182, 212, 0.25)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label style={{ fontSize: 12, color: '#38bdf8', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>🔥 Hook Heading (Box 3)</span>
+                  </label>
+                  <button
+                    type="button"
+                    id="toggle-hook-heading-btn"
+                    onClick={() => onChangeHookHeadingEnabled?.(!hookHeadingEnabled)}
                     style={{
-                      background: isSelected ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                      border: isSelected ? '1px solid #f59e0b' : '1px solid rgba(255, 255, 255, 0.08)',
+                      background: hookHeadingEnabled ? 'rgba(6, 182, 212, 0.25)' : 'rgba(239, 68, 68, 0.2)',
+                      border: hookHeadingEnabled ? '1px solid #06b6d4' : '1px solid #ef4444',
                       borderRadius: 6,
-                      padding: '5px 8px',
-                      color: isSelected ? '#fbbf24' : '#cbd5e1',
+                      padding: '4px 10px',
+                      color: hookHeadingEnabled ? '#38bdf8' : '#f87171',
                       fontSize: 11,
-                      fontWeight: 600,
+                      fontWeight: 700,
                       cursor: 'pointer',
-                      textAlign: 'center',
                       transition: 'all 0.15s ease',
                     }}
                   >
-                    {label}
+                    {hookHeadingEnabled ? '✓ Enabled' : '✕ Disabled'}
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                </div>
+                <p style={{ fontSize: 11, color: '#94a3b8', margin: 0, lineHeight: 1.4 }}>
+                  {hookHeadingEnabled
+                    ? 'Drag & resize Box 3 on the 9:16 portrait preview to position above or below facecam.'
+                    : 'Turned off. No persistent hook heading will be burned on the clip.'}
+                </p>
+                {hookHeadingEnabled && (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <button
+                      type="button"
+                      id="hook-style-white-banner-btn"
+                      onClick={() => onChangeHookHeadingStyle?.('white_banner')}
+                      style={{
+                        background: hookHeadingStyle === 'white_banner' ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                        border: hookHeadingStyle === 'white_banner' ? '1px solid #ffffff' : '1px solid rgba(255, 255, 255, 0.1)',
+                        borderRadius: 6,
+                        padding: '8px 10px',
+                        color: hookHeadingStyle === 'white_banner' ? '#ffffff' : '#cbd5e1',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      🏷️ White Banner
+                    </button>
+                    <button
+                      type="button"
+                      id="hook-style-top-clean-btn"
+                      onClick={() => onChangeHookHeadingStyle?.('top_clean')}
+                      style={{
+                        background: hookHeadingStyle === 'top_clean' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                        border: hookHeadingStyle === 'top_clean' ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
+                        borderRadius: 6,
+                        padding: '8px 10px',
+                        color: hookHeadingStyle === 'top_clean' ? '#38bdf8' : '#cbd5e1',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      ✨ Top Clean
+                    </button>
+                  </div>
+                )}
+                {hookHeadingEnabled && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>Custom Headline Text:</span>
+                      <span style={{ fontSize: 10, color: '#38bdf8' }}>or double-tap Box 3 on preview</span>
+                    </div>
+                    <input
+                      type="text"
+                      id="custom-hook-heading-input"
+                      value={hookHeadingText || ''}
+                      onChange={(e) => onChangeHookHeadingText?.(e.target.value)}
+                      placeholder="e.g. IShowSpeed can't believe this happened 💀"
+                      style={{
+                        width: '100%',
+                        padding: '8px 12px',
+                        fontSize: 12,
+                        background: 'rgba(0, 0, 0, 0.4)',
+                        border: '1px solid rgba(6, 182, 212, 0.4)',
+                        borderRadius: 6,
+                        color: '#f8fafc',
+                        outline: 'none',
+                        fontFamily: 'inherit',
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
 
-          {/* Facecam Placement Presets */}
-          <div style={{ width: '100%' }}>
-            <label style={{ display: 'block', fontSize: 11, color: '#94a3b8', marginBottom: 6, fontWeight: 600 }}>
-              Facecam Position Preset
-            </label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as FacecamPreset[]).map((preset) => {
-                const isSelected = facecamPlacement === preset;
-                const labels: Record<FacecamPreset, string> = {
-                  'top-left': '↖ Top Left',
-                  'top-right': '↗ Top Right',
-                  'bottom-left': '↙ Bottom Left',
-                  'bottom-right': '↘ Bottom Right',
-                };
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => {
-                      const newRect = getDefaultFacecamOutputRect(preset);
-                      onChangePlacement(preset, newRect);
-                    }}
-                    style={{
-                      background: isSelected ? 'rgba(99, 102, 241, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                      border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
-                      borderRadius: 6,
-                      padding: '5px 8px',
-                      color: isSelected ? '#a5b4fc' : '#cbd5e1',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      textAlign: 'center',
-                    }}
-                  >
-                    {labels[preset]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Persistent On-Screen Hook Heading Controls (Box 3) */}
-          <div
-            id="hook-heading-controls-panel"
-            style={{
-              width: '100%',
-              padding: '10px 12px',
-              background: 'rgba(6, 182, 212, 0.08)',
-              borderRadius: 10,
-              border: '1px solid rgba(6, 182, 212, 0.25)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <label style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span>🔥 Hook Heading (Box 3)</span>
-              </label>
-              <button
-                type="button"
-                id="toggle-hook-heading-btn"
-                onClick={() => onChangeHookHeadingEnabled?.(!hookHeadingEnabled)}
-                style={{
-                  background: hookHeadingEnabled ? 'rgba(6, 182, 212, 0.25)' : 'rgba(239, 68, 68, 0.2)',
-                  border: hookHeadingEnabled ? '1px solid #06b6d4' : '1px solid #ef4444',
-                  borderRadius: 6,
-                  padding: '3px 8px',
-                  color: hookHeadingEnabled ? '#38bdf8' : '#f87171',
-                  fontSize: 10,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-              >
-                {hookHeadingEnabled ? '✓ Enabled' : '✕ Disabled'}
-              </button>
-            </div>
-            <p style={{ fontSize: 10, color: '#94a3b8', margin: 0, lineHeight: 1.35 }}>
-              {hookHeadingEnabled
-                ? 'Drag & resize Box 3 on the 9:16 portrait preview to position above or below facecam.'
-                : 'Turned off. No persistent hook heading will be burned on the clip.'}
-            </p>
-            {hookHeadingEnabled && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              {/* Navigation buttons */}
+              <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
                 <button
                   type="button"
-                  id="hook-style-white-banner-btn"
-                  onClick={() => onChangeHookHeadingStyle?.('white_banner')}
+                  onClick={() => setActiveWorkflowTab('area')}
                   style={{
-                    background: hookHeadingStyle === 'white_banner' ? 'rgba(255, 255, 255, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                    border: hookHeadingStyle === 'white_banner' ? '1px solid #ffffff' : '1px solid rgba(255, 255, 255, 0.1)',
-                    borderRadius: 6,
-                    padding: '6px 8px',
-                    color: hookHeadingStyle === 'white_banner' ? '#ffffff' : '#cbd5e1',
-                    fontSize: 10,
-                    fontWeight: 700,
+                    flex: 1,
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    color: '#94a3b8',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    fontSize: 12,
+                    fontWeight: 600,
                     cursor: 'pointer',
-                    textAlign: 'center',
-                    transition: 'all 0.15s ease',
                   }}
                 >
-                  🏷️ White Banner
+                  ← Area Setup
                 </button>
                 <button
                   type="button"
-                  id="hook-style-top-clean-btn"
-                  onClick={() => onChangeHookHeadingStyle?.('top_clean')}
+                  onClick={() => setActiveWorkflowTab('captions')}
                   style={{
-                    background: hookHeadingStyle === 'top_clean' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                    border: hookHeadingStyle === 'top_clean' ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.1)',
-                    borderRadius: 6,
-                    padding: '6px 8px',
-                    color: hookHeadingStyle === 'top_clean' ? '#38bdf8' : '#cbd5e1',
-                    fontSize: 10,
+                    flex: 1.5,
+                    padding: '10px 14px',
+                    borderRadius: 8,
+                    background: 'linear-gradient(135deg, #06b6d4, #f59e0b)',
+                    color: '#fff',
+                    fontSize: 12,
                     fontWeight: 700,
+                    border: 'none',
                     cursor: 'pointer',
-                    textAlign: 'center',
-                    transition: 'all 0.15s ease',
+                    boxShadow: '0 4px 14px rgba(6, 182, 212, 0.3)',
                   }}
                 >
-                  ✨ Top Clean
+                  Next: Captions Setup →
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          </>
+        )}
 
-          {/* Start Clipping Action Button directly under Preview */}
-          {onStartMonitoring && (
-            <button
-              type="button"
-              onClick={onStartMonitoring}
-              disabled={!canStart || isStarting}
+        {/* ── WORKFLOW TAB 3: Captions & Placement (Large 9:16 Preview + Compact Scrollable Caption Options Side-by-Side) ── */}
+        {activeWorkflowTab === 'captions' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%' }}>
+            {/* Top / Main Section: Large 9:16 Live Preview (Left) + Compact Scrollable Caption Selector (Right) */}
+            <div
               style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(300px, 340px) 1fr',
+                gap: 20,
+                alignItems: 'start',
                 width: '100%',
-                marginTop: 4,
-                background: canStart
-                  ? 'linear-gradient(135deg, #10b981 0%, #6366f1 100%)'
-                  : 'rgba(255, 255, 255, 0.08)',
-                border: 'none',
-                borderRadius: 10,
-                padding: '12px 14px',
-                color: '#fff',
-                fontSize: 13,
-                fontWeight: 700,
-                cursor: canStart && !isStarting ? 'pointer' : 'not-allowed',
-                opacity: canStart && !isStarting ? 1 : 0.45,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                boxShadow: canStart ? '0 4px 16px rgba(16, 185, 129, 0.35)' : 'none',
-                transition: 'all 0.2s',
               }}
             >
-              {isStarting ? (
-                <>⏳ Starting...</>
-              ) : (
-                <>⚡ Start Clipping Now</>
-              )}
-            </button>
-          )}
-        </div>
+              {/* Left: 9:16 preview container for subtitle placement (Enlarged for clear typography & animation visibility) */}
+              <div
+                style={{
+                  background: '#070810',
+                  border: '1px solid rgba(245, 158, 11, 0.3)',
+                  borderRadius: 14,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 8,
+                  boxShadow: '0 8px 30px rgba(0, 0, 0, 0.5)',
+                }}
+              >
+                <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#fcd34d', display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <span>📱</span>
+                    <span>9:16 Live Preview</span>
+                  </span>
+                  <span style={{ fontSize: 10, color: isPlaying ? '#10b981' : '#94a3b8', fontWeight: 600, background: isPlaying ? 'rgba(16, 185, 129, 0.15)' : 'rgba(255, 255, 255, 0.05)', padding: '2px 8px', borderRadius: 4 }}>
+                    {isPlaying ? '● Live 60fps' : 'Drag Subtitles'}
+                  </span>
+                </div>
+
+                <div
+                  id="step3-large-live-preview-container"
+                  style={{
+                    width: 265,
+                    minHeight: 471,
+                    borderRadius: 10,
+                    position: 'relative',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.55)',
+                  }}
+                >
+                  <GamingCompositeCanvas
+                    videoRef={videoRef}
+                    videoElement={videoElement}
+                    isPlaying={isPlaying}
+                    videoWidth={videoDimensions.width}
+                    videoHeight={videoDimensions.height}
+                    gameplayRoi={previewGameplayRoi}
+                    facecamRoi={facecamRoi}
+                    facecamOutputRect={facecamOutputRect}
+                    facecamPlacement={facecamPlacement}
+                    facecamShape={facecamShape}
+                    hookHeadingEnabled={false}
+                    hookHeadingStyle={hookHeadingStyle}
+                    hookHeadingRect={hookHeadingRect}
+                    hookHeadingText={hookHeadingText}
+                    youtubeVideoId={effectiveVideoId}
+                    showPresets={false}
+                    showReset={false}
+                    onFacecamOutputRectChange={(rect, preset) => {
+                      onChangePlacement(preset || 'custom', rect);
+                    }}
+                    onGameplayRoiChange={handleUpdateGameplayRoi}
+                    onChangeHookHeadingRect={handleUpdateHookHeadingRect}
+                    onChangeHookHeadingText={onChangeHookHeadingText}
+                  >
+                    <LiveCaptionPreviewOverlay
+                      captionEnabled={true}
+                      captionStyle={activeCaptionStyle}
+                      captionRect={activeCaptionRect}
+                      onChangeCaptionRect={handleSelectCaptionRect}
+                      disabled={false}
+                    />
+                  </GamingCompositeCanvas>
+                </div>
+
+                {/* Pan slider */}
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <label style={{ fontSize: 10.5, color: '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span>🎮 Gameplay Framing (Pan)</span>
+                    </label>
+                    <span style={{ fontSize: 9.5, color: '#64748b', fontFamily: 'monospace' }}>
+                      X: {Math.round(previewGameplayRoi.x * 100)}%
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateGameplayRoi({ ...previewGameplayRoi, x: 0 })}
+                      style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 5, padding: '3px 6px', color: '#6ee7b7', fontSize: 9.5, fontWeight: 600, cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      ◄ Left
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const centerX = Math.max(0, (1 - previewGameplayRoi.width) / 2);
+                        handleUpdateGameplayRoi({ ...previewGameplayRoi, x: centerX });
+                      }}
+                      style={{ background: 'rgba(16, 185, 129, 0.16)', border: '1px solid rgba(16, 185, 129, 0.5)', borderRadius: 5, padding: '3px 6px', color: '#34d399', fontSize: 9.5, fontWeight: 700, cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      ⬍ Center
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rightX = Math.max(0, 1 - previewGameplayRoi.width);
+                        handleUpdateGameplayRoi({ ...previewGameplayRoi, x: rightX });
+                      }}
+                      style={{ background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 5, padding: '3px 6px', color: '#6ee7b7', fontSize: 9.5, fontWeight: 600, cursor: 'pointer', textAlign: 'center' }}
+                    >
+                      Right ►
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max(1, Math.round(Math.max(0, 1 - previewGameplayRoi.width) * 1000))}
+                    value={Math.round(previewGameplayRoi.x * 1000)}
+                    onChange={(e) => {
+                      const nextX = Number(e.target.value) / 1000;
+                      handleUpdateGameplayRoi({ ...previewGameplayRoi, x: nextX });
+                    }}
+                    aria-label="Gameplay horizontal framing position"
+                    style={{ width: '100%', accentColor: '#10b981', cursor: 'ew-resize', height: 4 }}
+                  />
+                </div>
+              </div>
+
+              {/* Right: Caption Options at the side of 9:16 Live Preview (Compact & Scrollable) */}
+              <div
+                id="step3-caption-selector-scroll-container"
+                style={{
+                  background: 'rgba(15, 23, 42, 0.55)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: 14,
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  width: '100%',
+                  maxHeight: 520,
+                  overflowY: 'auto',
+                  scrollbarWidth: 'thin',
+                  scrollbarColor: 'rgba(99, 102, 241, 0.45) rgba(15, 23, 42, 0.2)',
+                }}
+              >
+                <CaptionPreviewSelector
+                  value={activeCaptionStyle}
+                  onChange={handleSelectCaptionStyle}
+                  label="Caption Style Preset"
+                  description="Choose from kinetic ASS and studio presets with real-time typography animation. The active animation renders directly on the large 9:16 phone preview on the left."
+                  badge="Live Animated"
+                  columns={2}
+                  compact={true}
+                />
+              </div>
+            </div>
+
+            {/* Bottom: Instructions, Selected Style Badge, & Action Navigation Controls */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 16,
+                padding: '14px 18px',
+                borderRadius: 12,
+                background: 'rgba(245, 158, 11, 0.06)',
+                border: '1px solid rgba(245, 158, 11, 0.22)',
+                width: '100%',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 12, color: '#fcd34d', lineHeight: 1.4 }}>
+                  💡 <strong>Step 3: Subtitle Placement & Style:</strong> Drag the amber caption box directly on the 9:16 vertical preview on the left to adjust subtitle height.
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>Active Preset:</span>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fcd34d', background: 'rgba(245, 158, 11, 0.18)', padding: '2px 8px', borderRadius: 6, border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                    {formatCaptionStyleName(activeCaptionStyle)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => setActiveWorkflowTab('hook')}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: 8,
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    color: '#94a3b8',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  ← Back to Hook Placement
+                </button>
+
+                {onStartMonitoring && (
+                  <button
+                    type="button"
+                    onClick={onStartMonitoring}
+                    disabled={!canStart || isStarting}
+                    style={{
+                      background: canStart
+                        ? 'linear-gradient(135deg, #10b981 0%, #6366f1 100%)'
+                        : 'rgba(255, 255, 255, 0.08)',
+                      border: 'none',
+                      borderRadius: 8,
+                      padding: '10px 20px',
+                      color: '#fff',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: canStart && !isStarting ? 'pointer' : 'not-allowed',
+                      opacity: canStart && !isStarting ? 1 : 0.45,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      boxShadow: canStart ? '0 4px 16px rgba(16, 185, 129, 0.35)' : 'none',
+                      transition: 'all 0.2s',
+                    }}
+                  >
+                    {isStarting ? (
+                      <>⏳ Starting Pipeline...</>
+                    ) : (
+                      <>{startLabel || '⚡ Start Clipping Now'}</>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

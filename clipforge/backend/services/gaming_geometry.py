@@ -120,6 +120,8 @@ class PixelRect(dict):
 # Semantic aliases per task specification
 SourceCrop = PixelRect
 CanvasOverlay = PixelRect
+CropRect = PixelRect
+DestRect = PixelRect
 
 
 @dataclass
@@ -145,6 +147,7 @@ class GamingCanvasPlan:
     ffmpeg_facecam_crop: str = ""
     ffmpeg_facecam_scale: str = ""
     ffmpeg_overlay: str = ""
+    ffmpeg_filtergraph_wide: str = ""
 
     def __post_init__(self):
         if not self.ffmpeg_gameplay_crop:
@@ -291,6 +294,7 @@ def get_facecam_preset(
     Computes normalized coordinates for standard facecam placement presets.
     """
     preset_str = preset.value if isinstance(preset, FacecamPreset) else str(preset).lower()
+    preset_str = preset_str.replace("_", "-")
 
     if preset_str == "top-left":
         x = margin_x
@@ -546,12 +550,18 @@ def validate_gaming_layout(input_data: Dict[str, Any]) -> bool:
     if not isinstance(input_data, dict):
         raise ValueError("Gaming layout input must be a dictionary")
 
-    validate_normalized_rect(input_data.get("gameplay_roi"), "gameplay_roi")
-    validate_normalized_rect(input_data.get("facecam_roi"), "facecam_roi")
+    if input_data.get("gameplay_roi") is not None:
+        validate_normalized_rect(input_data.get("gameplay_roi"), "gameplay_roi")
+    if input_data.get("facecam_roi") is not None:
+        validate_normalized_rect(input_data.get("facecam_roi"), "facecam_roi")
 
     output_rect = input_data.get("facecam_output_rect")
     if output_rect is not None:
         validate_normalized_rect(output_rect, "facecam_output_rect")
+
+    hook_rect = input_data.get("hook_heading_rect")
+    if hook_rect is not None:
+        validate_normalized_rect(hook_rect, "hook_heading_rect")
 
     preset = input_data.get("facecam_placement")
     if preset and preset != "custom":
@@ -572,12 +582,61 @@ def calculate_gaming_coordinates(
     data = dict(input_data or {})
     data.update(kwargs)
 
-    validate_gaming_layout(data)
+    # Unpack category_config or gaming_layout if present and top-level keys are absent
+    nested_cfg = data.get("category_config") or data.get("gaming_layout")
+    if isinstance(nested_cfg, dict):
+        if "gaming_layout" in nested_cfg and isinstance(nested_cfg["gaming_layout"], dict) and "gameplay_roi" not in nested_cfg:
+            nested_cfg = nested_cfg["gaming_layout"]
+        for key in (
+            "gameplay_roi",
+            "facecam_roi",
+            "facecam_output_rect",
+            "facecam_placement",
+            "facecam_shape",
+            "hook_heading_rect",
+            "hook_heading_enabled",
+            "hook_heading_style",
+            "hook_heading_text",
+            "caption_rect",
+            "caption_style",
+            "caption_burn_in",
+        ):
+            if key in nested_cfg and data.get(key) is None:
+                data[key] = nested_cfg[key]
 
-    src_w = int(data["src_w"])
-    src_h = int(data["src_h"])
-    canvas_w = int(data.get("canvas_w", DEFAULT_CANVAS_WIDTH))
-    canvas_h = int(data.get("canvas_h", DEFAULT_CANVAS_HEIGHT))
+    src_w = int(data.get("src_w", data.get("source_w", 1920)))
+    src_h = int(data.get("src_h", data.get("source_h", 1080)))
+    canvas_w = int(data.get("canvas_w", data.get("canvas_width", DEFAULT_CANVAS_WIDTH)))
+    canvas_h = int(data.get("canvas_h", data.get("canvas_height", DEFAULT_CANVAS_HEIGHT)))
+
+    if "gameplay_crop" in data and (data.get("gameplay_roi") is None):
+        gc = data["gameplay_crop"]
+        data["gameplay_roi"] = NormalizedRect(
+            (gc["x"] if isinstance(gc, dict) else gc.x) / src_w,
+            (gc["y"] if isinstance(gc, dict) else gc.y) / src_h,
+            (gc["w"] if isinstance(gc, dict) else gc.w) / src_w,
+            (gc["h"] if isinstance(gc, dict) else gc.h) / src_h,
+        )
+
+    if "facecam_crop" in data and (data.get("facecam_roi") is None):
+        fc = data["facecam_crop"]
+        data["facecam_roi"] = NormalizedRect(
+            (fc["x"] if isinstance(fc, dict) else fc.x) / src_w,
+            (fc["y"] if isinstance(fc, dict) else fc.y) / src_h,
+            (fc["w"] if isinstance(fc, dict) else fc.w) / src_w,
+            (fc["h"] if isinstance(fc, dict) else fc.h) / src_h,
+        )
+
+    if "facecam_dest" in data and (data.get("facecam_output_rect") is None):
+        fd = data["facecam_dest"]
+        data["facecam_output_rect"] = NormalizedRect(
+            (fd["x"] if isinstance(fd, dict) else fd.x) / canvas_w,
+            (fd["y"] if isinstance(fd, dict) else fd.y) / canvas_h,
+            (fd["w"] if isinstance(fd, dict) else fd.w) / canvas_w,
+            (fd["h"] if isinstance(fd, dict) else fd.h) / canvas_h,
+        )
+
+    validate_gaming_layout(data)
 
     gameplay_roi = validate_normalized_rect(data["gameplay_roi"], "gameplay_roi")
     facecam_roi = validate_normalized_rect(data["facecam_roi"], "facecam_roi")
@@ -605,13 +664,45 @@ def calculate_gaming_coordinates(
     # 5. FFmpeg Filters
     ffmpeg_crop_gameplay = f"crop={gameplay_crop.w}:{gameplay_crop.h}:{gameplay_crop.x}:{gameplay_crop.y}"
     ffmpeg_crop_facecam = f"crop={facecam_crop.w}:{facecam_crop.h}:{facecam_crop.x}:{facecam_crop.y}"
-    ffmpeg_filtergraph = (
+
+    gp_aspect = gameplay_crop.w / max(1, gameplay_crop.h)
+    is_wide = gp_aspect > 0.65
+    dest_w = canvas_w
+    dest_h = int(round(canvas_w / gp_aspect) // 2 * 2) if is_wide else canvas_h
+    dest_y = int(round((canvas_h - dest_h) / 2) // 2 * 2) if is_wide else 0
+
+    ffmpeg_filtergraph_crop = (
         f"[0:v]crop={gameplay_crop.w}:{gameplay_crop.h}:{gameplay_crop.x}:{gameplay_crop.y},"
         f"scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h}[v0];"
         f"[1:v]crop={facecam_crop.w}:{facecam_crop.h}:{facecam_crop.x}:{facecam_crop.y},"
         f"scale={facecam_dest.w}:{facecam_dest.h}:force_original_aspect_ratio=increase,crop={facecam_dest.w}:{facecam_dest.h}[v1];"
         f"[v0][v1]overlay=x={facecam_dest.x}:y={facecam_dest.y}:eof_action=pass:repeatlast=0,setsar=1[outv]"
     )
+
+    if is_wide:
+        ffmpeg_filtergraph_wide = (
+            f"[0:v]crop={gameplay_crop.w}:{gameplay_crop.h}:{gameplay_crop.x}:{gameplay_crop.y},split=2[gp_bg][gp_fg];"
+            f"[gp_bg]scale={canvas_w}:{canvas_h}:force_original_aspect_ratio=increase,crop={canvas_w}:{canvas_h},boxblur=luma_radius=30:luma_power=2[bg];"
+            f"[gp_fg]scale={dest_w}:{dest_h}:force_original_aspect_ratio=decrease[fg];"
+            f"[1:v]crop={facecam_crop.w}:{facecam_crop.h}:{facecam_crop.x}:{facecam_crop.y},"
+            f"scale={facecam_dest.w}:{facecam_dest.h}:force_original_aspect_ratio=increase,crop={facecam_dest.w}:{facecam_dest.h}[fc];"
+            f"[bg][fg]overlay=0:{dest_y}[base];"
+            f"[base][fc]overlay={facecam_dest.x}:{facecam_dest.y}:eof_action=pass:repeatlast=0,setsar=1[outv]"
+        )
+    else:
+        ffmpeg_filtergraph_wide = ""
+
+    use_wide_fg = False
+    if is_wide:
+        if (
+            data.get("ambient_blur") is True
+            or data.get("wide_backdrop") is True
+            or data.get("gameplay_framing") in ("ambient_blur", "wide")
+            or data.get("gameplay_scale") in ("ambient_blur", "contain", "blur")
+        ):
+            use_wide_fg = True
+
+    ffmpeg_filtergraph = ffmpeg_filtergraph_wide if use_wide_fg else ffmpeg_filtergraph_crop
 
     return GamingCanvasPlan(
         gameplay_crop=gameplay_crop,
@@ -626,6 +717,7 @@ def calculate_gaming_coordinates(
         ffmpeg_crop_gameplay=ffmpeg_crop_gameplay,
         ffmpeg_crop_facecam=ffmpeg_crop_facecam,
         ffmpeg_filtergraph=ffmpeg_filtergraph,
+        ffmpeg_filtergraph_wide=ffmpeg_filtergraph_wide,
         is_valid=True
     )
 
@@ -634,10 +726,49 @@ def calculate_gaming_coordinates(
 resolve_gaming_geometry = calculate_gaming_coordinates
 
 
+def generate_gaming_filtergraph(
+    plan_or_input: Union[GamingCanvasPlan, Dict[str, Any]],
+    ambient_blur: Optional[bool] = None,
+    canvas_w: int = DEFAULT_CANVAS_WIDTH,
+    canvas_h: int = DEFAULT_CANVAS_HEIGHT,
+    source_w: Optional[int] = None,
+    source_h: Optional[int] = None,
+    **kwargs: Any,
+) -> str:
+    """
+    Generates the authoritative FFmpeg filtergraph for dual-region gaming layout.
+    When ambient_blur is True (or by default when gameplay aspect ratio > 0.65),
+    generates ambient blurred letterbox backdrop with centered crisp gameplay and facecam overlay
+    matching GamingCompositeCanvas.tsx.
+    """
+    if isinstance(plan_or_input, GamingCanvasPlan):
+        plan = plan_or_input
+    else:
+        cfg = dict(plan_or_input or {})
+        cfg.update(kwargs)
+        if source_w is not None:
+            cfg["source_w"] = source_w
+        if source_h is not None:
+            cfg["source_h"] = source_h
+        if ambient_blur is not None:
+            cfg["ambient_blur"] = ambient_blur
+        plan = calculate_gaming_coordinates(cfg, canvas_w=canvas_w, canvas_h=canvas_h)
+
+    gp_aspect = plan.gameplay_crop.w / max(1, plan.gameplay_crop.h)
+    is_wide = gp_aspect > 0.65
+
+    if ambient_blur is True or (ambient_blur is None and is_wide):
+        return plan.ffmpeg_filtergraph_wide if plan.ffmpeg_filtergraph_wide else plan.ffmpeg_filtergraph
+    return plan.ffmpeg_filtergraph
+
+
 def create_gaming_layout_plan(
     config: Union[Dict[str, Any], Any],
-    src_w: int,
-    src_h: int
+    src_w: Optional[int] = None,
+    src_h: Optional[int] = None,
+    source_w: Optional[int] = None,
+    source_h: Optional[int] = None,
+    **kwargs: Any,
 ) -> LayoutPlan:
     """
     Synthesizes a canonical, validated LayoutPlan for ClipForge Dual-Region Gaming Layout.
@@ -645,14 +776,16 @@ def create_gaming_layout_plan(
     Layer 2 (Facecam): z_order=2, source_index=1, overlay at facecam_dest.
     Maintains zero-caption invariant and native primary audio copying.
     """
+    resolved_src_w = src_w or source_w or 1920
+    resolved_src_h = src_h or source_h or 1080
     if isinstance(config, dict):
         cfg = dict(config)
-        cfg["src_w"] = src_w
-        cfg["src_h"] = src_h
+        cfg["src_w"] = resolved_src_w
+        cfg["src_h"] = resolved_src_h
     else:
         cfg = {
-            "src_w": src_w,
-            "src_h": src_h,
+            "src_w": resolved_src_w,
+            "src_h": resolved_src_h,
             "gameplay_roi": getattr(config, "gameplay_roi", None),
             "facecam_roi": getattr(config, "facecam_roi", None),
             "facecam_placement": getattr(config, "facecam_placement", "top-right"),
@@ -660,25 +793,55 @@ def create_gaming_layout_plan(
             "canvas_w": getattr(config, "canvas_width", DEFAULT_CANVAS_WIDTH),
             "canvas_h": getattr(config, "canvas_height", DEFAULT_CANVAS_HEIGHT),
         }
+    cfg.update(kwargs)
 
     plan_geom = calculate_gaming_coordinates(cfg)
 
-    # Default to ScaleMode.CROP to preserve Tier 1 layout invariants,
-    # or ScaleMode.CONTAIN if explicitly configured
-    gameplay_scale = ScaleMode.CONTAIN if cfg.get("gameplay_scale") == "contain" else ScaleMode.CROP
+    gp_aspect = plan_geom.gameplay_crop.w / max(1, plan_geom.gameplay_crop.h)
+    is_wide = gp_aspect > 0.65
 
-    r_gameplay = RegionModel(
-        source_index=0,
-        x=0,
-        y=0,
-        w=plan_geom.canvas_width,
-        h=plan_geom.canvas_height,
-        scale_mode=gameplay_scale,
-        z_order=1,
-        crop_coords=plan_geom.gameplay_crop.to_crop_tuple()
-    )
+    force_crop = cfg.get("gameplay_scale") == "crop" or cfg.get("scale_to_fill") is True or cfg.get("ambient_blur") is False
+    use_ambient_blur = False
+    if is_wide and not force_crop:
+        # Wide gameplay (> 0.65 aspect ratio, such as 16:9 or custom wide crop)
+        # matches GamingCompositeCanvas.tsx line 324: renders centered with ambient blur backdrop
+        # unless explicit force_crop / scale_to_fill / ambient_blur=False is requested.
+        use_ambient_blur = True
 
-    facecam_radius = int(cfg.get("facecam_corner_radius", 32))
+    if use_ambient_blur:
+        dest_w = plan_geom.canvas_width
+        dest_h = int(round(plan_geom.canvas_width / gp_aspect) // 2 * 2)
+        dest_y = int(round((plan_geom.canvas_height - dest_h) / 2) // 2 * 2)
+        dest_x = 0
+
+        r_gameplay = RegionModel(
+            source_index=0,
+            x=dest_x,
+            y=dest_y,
+            w=dest_w,
+            h=dest_h,
+            scale_mode=ScaleMode.FIT,
+            z_order=1,
+            crop_coords=plan_geom.gameplay_crop.to_crop_tuple()
+        )
+        bg_policy = BackgroundPolicy.NONE
+    else:
+        # Default to ScaleMode.CROP to preserve Tier 1 layout invariants,
+        # or ScaleMode.CONTAIN if explicitly configured
+        gameplay_scale = ScaleMode.CONTAIN if cfg.get("gameplay_scale") == "contain" else ScaleMode.CROP
+        r_gameplay = RegionModel(
+            source_index=0,
+            x=0,
+            y=0,
+            w=plan_geom.canvas_width,
+            h=plan_geom.canvas_height,
+            scale_mode=gameplay_scale,
+            z_order=1,
+            crop_coords=plan_geom.gameplay_crop.to_crop_tuple()
+        )
+        bg_policy = BackgroundPolicy.NONE
+
+    facecam_radius = int(cfg.get("facecam_corner_radius", 80))
     facecam_shape = str(cfg.get("facecam_shape", "squircle"))
 
     r_facecam = RegionModel(
@@ -701,6 +864,6 @@ def create_gaming_layout_plan(
         canvas_width=plan_geom.canvas_width,
         canvas_height=plan_geom.canvas_height,
         regions=[r_gameplay, r_facecam],
-        background_policy=BackgroundPolicy.NONE,
+        background_policy=bg_policy,
         audio_policy=AudioPolicy.PRIMARY_ONLY
     )

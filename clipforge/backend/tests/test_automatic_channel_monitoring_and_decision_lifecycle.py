@@ -792,3 +792,54 @@ def test_equal_splits_duration_and_count_interaction():
     for c in clips_3:
         assert c["duration"] == 30.0
 
+
+@pytest.mark.asyncio
+async def test_deactivate_auto_clip_with_deleted_destination_no_422():
+    """Verify deactivating automated monitoring (auto_clip=False) does not raise HTTP 422 when destination was deleted."""
+    tag = uuid.uuid4().hex[:6]
+    ch_id = f"src_del_dest_{tag}"
+    dest_id = f"dest_to_del_{tag}"
+
+    with SyncSessionLocal() as session:
+        dest = Channel(
+            id=dest_id,
+            youtube_channel_id=f"yt_dest_{tag}",
+            channel_name=f"Dest To Delete {tag}",
+            channel_url="https://youtube.com/@DestToDel",
+            is_destination=True,
+            is_active=True,
+            is_test=True,
+        )
+        session.add(dest)
+        session.flush()
+
+        src = Channel(
+            id=ch_id,
+            youtube_channel_id=f"yt_src_{tag}",
+            channel_name=f"Del Dest Source {tag}",
+            channel_url="https://youtube.com/@DelDestSrc",
+            auto_clip=True,
+            auto_publish=True,
+            publish_destination_id=dest_id,
+            is_destination=False,
+            is_active=True,
+            is_test=True,
+        )
+        session.add(src)
+        session.commit()
+
+        # Now simulate destination deletion: publish_destination_id is cleared or points to None, but auto_publish remains True
+        src.publish_destination_id = None
+        session.delete(dest)
+        session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # Patching auto_clip to False should succeed with 200, NOT fail with 422
+        resp = await ac.patch(f"/api/channels/{ch_id}", json={"auto_clip": False})
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        data = resp.json()
+        assert data["auto_clip"] is False
+        assert data["auto_publish"] is False
+
+

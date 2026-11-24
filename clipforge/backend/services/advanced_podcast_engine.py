@@ -259,19 +259,42 @@ def detect_faces_in_frame(
     h_f, w_f = bgr_frame.shape[:2]
     detected_faces: List[Dict[str, Any]] = []
 
+    # 4K / High-Resolution proxy downsampling optimization (TASK-MED-01)
+    if h_f > 1080 or w_f > 1920:
+        target_h = 540
+        target_w = max(1, int(w_f * 540.0 / h_f))
+        detect_frame = cv2.resize(bgr_frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        scale_x = w_f / float(target_w)
+        scale_y = h_f / float(target_h)
+        detect_w, detect_h = target_w, target_h
+    else:
+        detect_frame = bgr_frame
+        scale_x = 1.0
+        scale_y = 1.0
+        detect_w, detect_h = w_f, h_f
+
     # 1. Primary: OpenCV YuNet Deep Learning Detector
-    yn_detector = _get_yunet_detector(w_f, h_f, min_confidence=min_confidence)
+    yn_detector = _get_yunet_detector(detect_w, detect_h, min_confidence=min_confidence)
     if yn_detector is not None:
         try:
-            _, raw_yn = yn_detector.detect(bgr_frame)
+            _, raw_yn = yn_detector.detect(detect_frame)
             if raw_yn is not None:
                 for face in raw_yn:
                     fx, fy, fw, fh = float(face[0]), float(face[1]), float(face[2]), float(face[3])
                     conf = float(face[-1])
-                    bx = max(0.0, fx / w_f)
-                    by = max(0.0, fy / h_f)
-                    bw = min(1.0 - bx, fw / w_f)
-                    bh = min(1.0 - by, fh / h_f)
+                    bx = max(0.0, min(1.0, fx / float(detect_w)))
+                    by = max(0.0, min(1.0, fy / float(detect_h)))
+                    bw = max(0.0, min(1.0 - bx, fw / float(detect_w)))
+                    bh = max(0.0, min(1.0 - by, fh / float(detect_h)))
+
+                    # Rescale raw_face landmarks back to full-frame pixel coordinates for SFace alignment
+                    if scale_x != 1.0 or scale_y != 1.0:
+                        raw_face_scaled = np.array(face, dtype=np.float32).copy()
+                        raw_face_scaled[0:14:2] *= scale_x
+                        raw_face_scaled[1:14:2] *= scale_y
+                    else:
+                        raw_face_scaled = face
+
                     candidate = {
                         "x": round(bx, 4),
                         "y": round(by, 4),
@@ -279,7 +302,7 @@ def detect_faces_in_frame(
                         "height": round(bh, 4),
                         "confidence": round(conf, 3),
                         "detector": "yunet",
-                        "raw_face": face.tolist() if hasattr(face, "tolist") else list(face)
+                        "raw_face": raw_face_scaled.tolist() if hasattr(raw_face_scaled, "tolist") else list(raw_face_scaled)
                     }
                     if validate_bounding_box(candidate, min_confidence=min_confidence):
                         detected_faces.append(candidate)

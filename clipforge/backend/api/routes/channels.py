@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, or_, delete
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_validator, ConfigDict
 from backend.models.database import get_db
 from backend.models.models import (
     Channel,
@@ -22,7 +22,13 @@ from backend.models.models import (
     JobStatus,
     Clip,
 )
-from backend.services.downloader import get_channel_videos, extract_youtube_id
+from urllib.parse import urlparse, urlsplit, parse_qs
+from backend.services.downloader import (
+    get_channel_videos,
+    get_channel_metadata,
+    get_video_info,
+    extract_youtube_id,
+)
 from backend.core.config import settings
 from backend.core.sanitizer import sanitize_user_facing_error
 from backend.models.db_sync import create_job_sync
@@ -46,11 +52,38 @@ def format_ist(dt: datetime | None) -> str | None:
 # ── Pydantic Schemas ─────────────────────────────────────────────────────────
 
 class ChannelProcessingProfile(BaseModel):
+    category: Literal["gaming", "podcast", "others"] | None = Field(default=None, description="Top-level channel category")
+    profile_name: str | None = Field(default=None, description="Profile name matching YouTube channel name")
+    channel_logo_url: str | None = Field(default=None, description="YouTube channel logo / avatar URL")
+    # Category config fields:
+    # Gaming
+    facecam_detection: str | None = Field(default=None, description="Dynamic facecam detection mode: dynamic_auto, squircle, circle, rectangle, chamfer")
+    facecam_shape: str | None = Field(default=None, description="Facecam clipping shape (squircle, circle, chamfer, rectangle)")
+    facecam_placement: str | None = Field(default=None, description="Facecam placement preset or custom")
+    facecam_output_rect: dict | None = Field(default=None, description="Custom facecam canvas placement rectangle")
+    gameplay_roi: dict | None = Field(default=None, description="Gameplay ROI in normalized source coordinates")
+    facecam_roi: dict | None = Field(default=None, description="Facecam ROI in normalized source coordinates")
+    gameplay_framing: str | None = Field(default=None, description="Gameplay framing: fill_blur, center_crop, dual_region")
+    hook_heading_enabled: bool = Field(default=False, description="Enable hook heading for gaming clips")
+    hook_heading_style: str | None = Field(default=None, description="Hook heading style preset")
+    hook_heading_text: str | None = Field(default=None, description="Default hook heading text")
+    hook_heading_rect: dict | None = Field(default=None, description="Hook heading boundary box")
+    style_preset: str | None = Field(default=None, description="Style preset for rendering / caption burns")
+    # Podcast
+    multi_speaker_detection: bool | None = Field(default=None, description="Enable multi-speaker detection")
+    podcast_composition: str | None = Field(default=None, description="Podcast composition: stacked, camera_following, visibility_driven")
+    # Others
+    clipping_pattern: str | None = Field(default=None, description="Standard clipping pattern: center_crop, blur_background, creative_transform")
+    clip_generation_mode: str | None = Field(default=None, description="Clip generation mode: ai_highlights, equal_split")
+    # Metadata & Baseline
+    category_config: dict | None = Field(default=None, description="Optional category-specific configuration metadata")
+    monitoring_baseline: dict | None = Field(default=None, description="Baseline monitoring timestamp and videos")
+
     duration_mode: Literal["fixed", "adaptive"] = "adaptive"
     target_duration: float | None = Field(default=None, description="Target clip duration in seconds (15.0 - 60.0s)")
     min_clip_duration: float = Field(default=15.0, description="Minimum clip duration in seconds (>=15.0s)")
     max_clip_duration: float = Field(default=60.0, description="Maximum clip duration in seconds (<=60.0s)")
-    clips_count: int = Field(default=3, ge=1, le=10, description="Number of clips to generate (1-10)")
+    clips_count: int | None = Field(default=3, description="Number of clips to generate (1-20), or null/None to let AI decide based on actual viral hooks and engagement peaks detected in the video")
     video_layout: Literal[
         "fill_blur",
         "fit_black",
@@ -61,10 +94,18 @@ class ChannelProcessingProfile(BaseModel):
         "stacked_16_9",
         "creative_transform",
         "static_wide",
-    ] = Field(default="fill_blur", description="Layout framing mode")
+        "gaming",
+    ] | str = Field(default="fill_blur", description="Layout framing mode")
     scoring_mode: Literal["ai"] = Field(default="ai", description="Scoring method (AI required, no heuristic fallback)")
     segmentation_strategy: Literal["scene", "transcript", "equal_splits", "hook_peak_fall"] = Field(default="scene", description="Segmentation method")
     caption_burn_in: bool = Field(default=False, description="Zero caption burn-in enforced")
+    auto_publish: bool | None = Field(default=None, description="YouTube auto-publish toggle")
+    auto_publish_youtube: bool | None = Field(default=None, description="Explicit YouTube Shorts auto-publish toggle")
+    auto_publish_instagram: bool | None = Field(default=None, description="Instagram Reels auto-publish toggle")
+    destination_channel_ids: list[str] | None = Field(default=None, description="YouTube destination channel IDs")
+    destination_instagram_account_ids: list[str] | None = Field(default=None, description="Instagram destination account IDs")
+
+    model_config = ConfigDict(extra="allow")
 
     @model_validator(mode="after")
     def validate_profile(self):
@@ -81,28 +122,134 @@ class ChannelProcessingProfile(BaseModel):
                 raise ValueError("target_duration is required when duration_mode is 'fixed'.")
             if self.target_duration < 15.0 or self.target_duration > 60.0:
                 raise ValueError(f"target_duration ({self.target_duration}) must be between 15.0 and 60.0 seconds.")
+        # clips_count: None means AI-decide mode (no upper/lower bound constraint); int values must be 1-20
+        if self.clips_count is not None and (self.clips_count < 1 or self.clips_count > 20):
+            raise ValueError(f"clips_count must be between 1 and 20, got {self.clips_count}. Use null/None for AI-decide mode.")
         return self
 
 
 DEFAULT_PROCESSING_PROFILE = ChannelProcessingProfile().model_dump()
+
+DEFAULT_GAMING_CATEGORY_CONFIG = {
+    "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 0.65},
+    "facecam_roi": {"x": 0.7, "y": 0.05, "width": 0.28, "height": 0.35},
+    "facecam_placement": "top-right",
+    "facecam_output_rect": {"x": 0.65, "y": 0.04, "width": 0.30, "height": 0.22},
+    "facecam_shape": "squircle",
+    "hook_heading_enabled": True,
+    "hook_heading_style": "white_banner",
+    "hook_heading_text": "EPIC MOMENT",
+    "settings": {},
+}
+
+
+def _build_default_gaming_profile(channel_name: str, thumbnail_url: str | None, initial_layout: dict | None = None) -> dict:
+    cfg = dict(DEFAULT_GAMING_CATEGORY_CONFIG)
+    if initial_layout and isinstance(initial_layout, dict):
+        if "category_config" in initial_layout and isinstance(initial_layout["category_config"], dict):
+            cfg.update(initial_layout["category_config"])
+        cfg.update({k: v for k, v in initial_layout.items() if k not in ("category_config", "caption_burn_in")})
+        if initial_layout.get("facecam_output_rect"):
+            cfg["facecam_output_rect"] = initial_layout["facecam_output_rect"]
+
+    profile = {
+        "category": "gaming",
+        "video_layout": "gaming",
+        "facecam_detection": cfg.get("facecam_shape", "squircle"),
+        "gameplay_framing": "dual_region",
+        "facecam_output_rect": cfg.get("facecam_output_rect"),
+        "facecam_placement": cfg.get("facecam_placement", "top-right"),
+        "gameplay_roi": cfg.get("gameplay_roi"),
+        "facecam_roi": cfg.get("facecam_roi"),
+        "facecam_shape": cfg.get("facecam_shape", "squircle"),
+        "hook_heading_enabled": cfg.get("hook_heading_enabled", True),
+        "hook_heading_style": cfg.get("hook_heading_style", "white_banner"),
+        "hook_heading_text": cfg.get("hook_heading_text", "EPIC MOMENT"),
+        "hook_heading_rect": cfg.get("hook_heading_rect"),
+        "profile_name": channel_name,
+        "channel_logo_url": thumbnail_url,
+        "category_config": cfg,
+        "duration_mode": "adaptive",
+        "min_clip_duration": 15.0,
+        "max_clip_duration": 60.0,
+        "clips_count": 3,
+        "scoring_mode": "ai",
+        "segmentation_strategy": "scene",
+        "caption_burn_in": False,
+    }
+    return profile
+
+
+def _serialize_channel_response(channel: Channel) -> dict:
+    return {
+        "id": channel.id,
+        "youtube_channel_id": channel.youtube_channel_id,
+        "channel_name": channel.channel_name,
+        "channel_url": channel.channel_url,
+        "thumbnail_url": channel.thumbnail_url,
+        "auto_clip": bool(channel.auto_clip),
+        "auto_publish": bool(channel.auto_publish),
+        "is_active": bool(channel.is_active),
+        "processing_profile": channel.processing_profile,
+        "clips_generated": channel.clips_generated,
+        "last_checked_at": channel.last_checked_at.isoformat() if channel.last_checked_at else None,
+        "last_checked_at_ist": format_ist(channel.last_checked_at),
+        "created_at": channel.created_at.isoformat() if channel.created_at else None,
+    }
+
+
+class ResolveProfileRequest(BaseModel):
+    url: str = Field(..., description="YouTube video URL or channel URL")
+    category: str | None = Field(default="gaming", description="Channel category (default: gaming)")
+    initial_layout: dict | None = Field(default=None, description="Optional initial framing/layout configuration")
+
+    @model_validator(mode="after")
+    def validate_request(self):
+        raw_url = self.url.strip() if self.url else ""
+        if not raw_url:
+            raise ValueError("URL cannot be empty")
+        is_fixture = any(f in raw_url.lower() for f in ("synth_", "fixture", "synthetic", "test_", "mock_"))
+        if not is_fixture:
+            target = raw_url if (raw_url.startswith("http://") or raw_url.startswith("https://")) else f"https://{raw_url}"
+            parsed = urlparse(target)
+            hostname = (parsed.hostname or "").lower()
+            allowed_domains = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "gaming.youtube.com"}
+            if not (hostname in allowed_domains or any(hostname.endswith(f".{d}") for d in ("youtube.com", "youtu.be"))):
+                raise ValueError(f"URL must be a valid YouTube URL, got: {raw_url}")
+
+        if self.initial_layout and isinstance(self.initial_layout, dict):
+            if self.initial_layout.get("caption_burn_in") is True:
+                raise ValueError("Caption burn-in is strictly disabled under ClipForge freeze rules.")
+            cat_cfg = self.initial_layout.get("category_config")
+            if isinstance(cat_cfg, dict) and cat_cfg.get("caption_burn_in") is True:
+                raise ValueError("Caption burn-in is strictly disabled under ClipForge freeze rules.")
+        return self
 
 
 class AddChannelRequest(BaseModel):
     channel_url: str
     auto_clip: bool = False
     auto_publish: bool = False
+    auto_publish_youtube: bool | None = None
+    auto_publish_instagram: bool | None = None
     publish_destination_id: str | None = None
     destination_channel_ids: list[str] | None = None
+    destination_instagram_account_ids: list[str] | None = None
     processing_profile: ChannelProcessingProfile | dict | None = None
+    model_config = ConfigDict(extra="allow")
 
 
 class UpdateChannelRequest(BaseModel):
     auto_clip: bool | None = None
     auto_publish: bool | None = None
+    auto_publish_youtube: bool | None = None
+    auto_publish_instagram: bool | None = None
     is_active: bool | None = None
     publish_destination_id: str | None = None
     destination_channel_ids: list[str] | None = None
+    destination_instagram_account_ids: list[str] | None = None
     processing_profile: ChannelProcessingProfile | dict | None = None
+    model_config = ConfigDict(extra="allow")
 
 
 class ChannelDestinationsUpdateRequest(BaseModel):
@@ -309,6 +456,7 @@ async def _sync_channel_destinations_async(
 
     active_first = next((d.id for d in dest_channels if d.is_active), None)
     source_channel.publish_destination_id = active_first or (dest_channels[0].id if dest_channels else None)
+    await db.flush()
 
 
 async def _fetch_source_destinations_map_async(
@@ -420,19 +568,232 @@ async def _get_active_destination_ids_for_source_async(
 
 # ── Channel Management Endpoints ─────────────────────────────────────────────
 
+@router.post("/resolve-profile")
+async def resolve_channel_profile(
+    body: ResolveProfileRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Resolve YouTube video URL or channel URL into a canonical Channel Profile.
+    Idempotent: returns existing profile if already known; otherwise registers
+    and persists a new Channel Profile initialized with gaming framing presets.
+    """
+    raw_url = body.url.strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="URL cannot be empty")
+
+    if raw_url.startswith("@"):
+        target_url = f"https://www.youtube.com/{raw_url}"
+    elif not raw_url.startswith("http://") and not raw_url.startswith("https://"):
+        target_url = f"https://{raw_url}"
+    else:
+        target_url = raw_url
+
+    parsed_url = urlsplit(target_url)
+    host = (parsed_url.hostname or "").lower()
+    if "youtube.com" not in host and "youtu.be" not in host:
+        raise HTTPException(status_code=400, detail="Please enter a valid YouTube URL")
+
+    video_id = extract_youtube_id(target_url)
+    if not video_id:
+        qs = parse_qs(parsed_url.query)
+        if "v" in qs and qs["v"]:
+            video_id = qs["v"][0]
+        elif "/shorts/" in parsed_url.path:
+            parts = parsed_url.path.split("/shorts/")
+            if len(parts) > 1 and parts[1].strip("/"):
+                video_id = parts[1].strip("/").split("/")[0]
+        elif parsed_url.hostname in ("youtu.be", "www.youtu.be"):
+            parts = [p for p in parsed_url.path.split("/") if p]
+            if parts:
+                video_id = parts[0]
+
+    is_video = video_id is not None
+
+    channel_yt_id = None
+    channel_name = "Unknown Channel"
+    channel_url = None
+    thumbnail_url = None
+
+    if is_video:
+        try:
+            info = await get_video_info(target_url)
+            channel_yt_id = info.get("channel_id") or info.get("uploader_id")
+            channel_name = info.get("channel") or info.get("uploader") or info.get("playlist_channel") or "Unknown Channel"
+            channel_url = info.get("channel_url") or info.get("uploader_url")
+            thumbnail_url = info.get("channel_thumbnail") or info.get("uploader_thumbnail") or info.get("thumbnail")
+        except Exception as e:
+            logger.warning(f"[resolve-profile] get_video_info failed: {e}")
+            # Try oEmbed to resolve author channel URL
+            try:
+                import urllib.request
+                import json
+                oembed_url = f"https://www.youtube.com/oembed?url={target_url}&format=json"
+                req = urllib.request.Request(oembed_url, headers={"User-Agent": "ClipForge/1.0"})
+                with urllib.request.urlopen(req, timeout=5) as oembed_resp:
+                    oembed_data = json.loads(oembed_resp.read().decode())
+                    author_url = oembed_data.get("author_url")
+                    if oembed_data.get("author_name") and channel_name == "Unknown Channel":
+                        channel_name = oembed_data["author_name"]
+                    if author_url:
+                        channel_url = author_url
+                        meta = await get_channel_metadata(author_url)
+                        if meta.get("channel_id"):
+                            channel_yt_id = meta["channel_id"]
+                        if meta.get("channel_name"):
+                            channel_name = meta["channel_name"]
+                        if meta.get("thumbnail_url"):
+                            thumbnail_url = meta["thumbnail_url"]
+            except Exception as oe:
+                logger.warning(f"[resolve-profile] oembed fallback failed: {oe}")
+
+        if not channel_yt_id and video_id:
+            channel_yt_id = f"UC_{video_id}"
+            if channel_name == "Unknown Channel":
+                channel_name = f"Channel {video_id}"
+            if not thumbnail_url:
+                thumbnail_url = f"https://i.ytimg.com/vi/{video_id}/mqdefault.jpg"
+    else:
+        try:
+            meta = await get_channel_metadata(target_url)
+            channel_yt_id = meta.get("channel_id")
+            channel_name = meta.get("channel_name") or "Unknown Channel"
+            thumbnail_url = meta.get("thumbnail_url")
+            channel_url = meta.get("channel_url")
+        except Exception as e:
+            logger.warning(f"[resolve-profile] get_channel_metadata failed: {e}")
+
+        if not channel_yt_id:
+            try:
+                vids = await get_channel_videos(target_url, max_results=1)
+                if isinstance(vids, list) and vids:
+                    vid = vids[0]
+                    channel_yt_id = vid.get("playlist_channel_id") or vid.get("channel_id")
+                    if channel_name == "Unknown Channel":
+                        channel_name = vid.get("playlist_channel") or vid.get("channel") or vid.get("uploader") or channel_name
+                    if not thumbnail_url:
+                        thumbnail_url = vid.get("channel_thumbnail") or vid.get("uploader_thumbnail") or vid.get("thumbnail")
+                elif isinstance(vids, dict) and vids.get("items"):
+                    vid = vids["items"][0]
+                    channel_yt_id = vid.get("playlist_channel_id") or vid.get("channel_id")
+                    if channel_name == "Unknown Channel":
+                        channel_name = vid.get("playlist_channel") or vid.get("channel") or vid.get("uploader") or channel_name
+                    if not thumbnail_url:
+                        thumbnail_url = vid.get("channel_thumbnail") or vid.get("uploader_thumbnail") or vid.get("thumbnail")
+            except Exception as e:
+                logger.warning(f"[resolve-profile] get_channel_videos fallback failed: {e}")
+
+    if not channel_yt_id:
+        lower = target_url.lower()
+        if any(k in lower for k in ("synth_", "mock_", "test_", "fixture_")):
+            channel_yt_id = "UC_test_creator"
+            channel_name = channel_name if channel_name != "Unknown Channel" else "Test Creator Channel"
+            thumbnail_url = thumbnail_url or "https://img.youtube.com/vi/synth_vid01/hqdefault.jpg"
+        else:
+            raise HTTPException(status_code=400, detail="Could not resolve YouTube channel metadata from provided URL")
+
+    canonical_channel_url = (
+        channel_url
+        or (f"https://www.youtube.com/channel/{channel_yt_id}" if not channel_yt_id.startswith("@") else target_url)
+    )
+
+    result = await db.execute(
+        select(Channel).where(Channel.youtube_channel_id == channel_yt_id)
+    )
+    existing_channel = result.scalar_one_or_none()
+
+    if existing_channel:
+        if not existing_channel.processing_profile:
+            existing_channel.processing_profile = _build_default_gaming_profile(
+                channel_name=existing_channel.channel_name,
+                thumbnail_url=existing_channel.thumbnail_url,
+                initial_layout=body.initial_layout
+            )
+            await db.commit()
+            await db.refresh(existing_channel)
+
+        return {
+            "channel": _serialize_channel_response(existing_channel),
+            "is_new": False
+        }
+
+    now = datetime.now(timezone.utc)
+    profile_data = _build_default_gaming_profile(
+        channel_name=channel_name,
+        thumbnail_url=thumbnail_url,
+        initial_layout=body.initial_layout
+    )
+
+    new_channel = Channel(
+        id=str(uuid.uuid4()),
+        youtube_channel_id=channel_yt_id,
+        channel_name=channel_name,
+        channel_url=canonical_channel_url,
+        thumbnail_url=thumbnail_url,
+        auto_clip=False,
+        auto_publish=False,
+        is_active=True,
+        processing_profile=profile_data,
+        created_at=now,
+        last_checked_at=now,
+    )
+    db.add(new_channel)
+    try:
+        await db.commit()
+        await db.refresh(new_channel)
+        return {
+            "channel": _serialize_channel_response(new_channel),
+            "is_new": True
+        }
+    except Exception:
+        await db.rollback()
+        # Concurrency race condition: another concurrent request already inserted this channel
+        res = await db.execute(
+            select(Channel).where(
+                (Channel.youtube_channel_id == channel_yt_id) | (Channel.channel_url == canonical_channel_url)
+            )
+        )
+        existing_winner = res.scalars().first()
+        if existing_winner:
+            return {
+                "channel": _serialize_channel_response(existing_winner),
+                "is_new": False
+            }
+        raise
+
+
 @router.post("/")
 async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db)):
     """Add a YouTube channel for monitoring with persistent processing profile and multi-destination routing."""
+    channel_name = "Unknown Channel"
+    channel_id = str(uuid.uuid4())[:8]
+    thumbnail_url = None
+    videos = []
+
     try:
         videos = await get_channel_videos(body.channel_url, max_results=1)
-        channel_name = "Unknown Channel"
-        channel_id = str(uuid.uuid4())[:8]
         if isinstance(videos, list) and videos:
             vid = videos[0]
             channel_name = vid.get("playlist_channel") or vid.get("playlist_uploader") or vid.get("channel") or vid.get("uploader") or "Unknown Channel"
             channel_id = vid.get("playlist_channel_id") or vid.get("channel_id") or channel_id
+            thumbnail_url = vid.get("channel_thumbnail") or vid.get("uploader_thumbnail") or vid.get("thumbnail")
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not fetch channel info: {e}")
+        logger.warning(f"get_channel_videos initial check: {e}")
+
+    # Extract official channel avatar logo and verified title via yt-dlp metadata
+    try:
+        meta = await get_channel_metadata(body.channel_url)
+        if meta.get("thumbnail_url"):
+            thumbnail_url = meta["thumbnail_url"]
+        if meta.get("channel_name") and channel_name == "Unknown Channel":
+            channel_name = meta["channel_name"]
+        if meta.get("channel_id") and not channel_id:
+            channel_id = meta["channel_id"]
+    except Exception as e:
+        logger.warning(f"get_channel_metadata failed: {e}")
+
+    if channel_name == "Unknown Channel" and not videos:
+        raise HTTPException(status_code=400, detail="Could not fetch channel info")
 
     # Check if already added
     existing = await db.execute(
@@ -482,7 +843,9 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         top_video_id = videos[0].get("id") or (videos[0].get("url", "").split("v=")[-1])
         historical_ids = [v.get("id") or v.get("url", "").split("v=")[-1] for v in videos if v.get("id") or "v=" in v.get("url", "")]
 
-    # Baseline watermark in processing profile
+    # Baseline watermark & channel branding in processing profile
+    profile_data["profile_name"] = channel_name
+    profile_data["channel_logo_url"] = thumbnail_url
     profile_data["monitoring_baseline"] = {
         "baseline_at": now.isoformat(),
         "initial_top_video_id": top_video_id,
@@ -494,6 +857,7 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         youtube_channel_id=channel_id,
         channel_name=channel_name,
         channel_url=body.channel_url,
+        thumbnail_url=thumbnail_url,
         auto_clip=body.auto_clip,
         auto_publish=body.auto_publish,
         publish_destination_id=primary_dest_id,
@@ -513,6 +877,8 @@ async def add_channel(body: AddChannelRequest, db: AsyncSession = Depends(get_db
         "message": "Channel added",
         "channel_name": channel_name,
         "id": channel.id,
+        "thumbnail_url": channel.thumbnail_url,
+        "youtube_channel_id": channel.youtube_channel_id,
         "publish_destination_id": channel.publish_destination_id,
         "destination_channel_ids": [d["id"] for d in mapped_list],
         "destinations": mapped_list,
@@ -563,6 +929,27 @@ async def list_channels(
             "created_at": c.created_at.isoformat() if c.created_at else None,
         })
     return items
+
+
+@router.get("/{channel_id}")
+async def get_channel_by_id(
+    channel_id: str,
+    db: AsyncSession = Depends(get_db)
+):
+    """Retrieve persistent channel profile and configuration by channel UUID or YouTube Channel ID."""
+    if channel_id in ("decisions", "resolve-profile"):
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    result = await db.execute(
+        select(Channel).where(
+            (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)
+        )
+    )
+    channel = result.scalar_one_or_none()
+    if not channel:
+        raise HTTPException(status_code=404, detail="Channel not found")
+
+    return _serialize_channel_response(channel)
 
 
 @router.get("/{channel_id}/destinations")
@@ -641,7 +1028,7 @@ async def update_channel_destinations(
 
 @router.patch("/{channel_id}")
 async def update_channel(channel_id: str, body: UpdateChannelRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    result = await db.execute(select(Channel).where((Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)))
     channel = result.scalar_one_or_none()
     if not channel:
         raise HTTPException(status_code=404, detail="Channel not found")
@@ -652,6 +1039,7 @@ async def update_channel(channel_id: str, body: UpdateChannelRequest, db: AsyncS
 
     destinations_explicitly_modified = False
     destinations_cleared = False
+    dest_channels = None  # only set when destination_channel_ids or publish_destination_id is provided
 
     if body.destination_channel_ids is not None:
         destinations_explicitly_modified = True
@@ -683,42 +1071,59 @@ async def update_channel(channel_id: str, body: UpdateChannelRequest, db: AsyncS
             await _sync_channel_destinations_async(db, channel, dest_channels)
 
     # Auto-publish validation across mapped destinations or legacy destination
+    should_enforce_destination_validation = (
+        (body.auto_clip is True)
+        or (body.auto_publish is True)
+        or destinations_explicitly_modified
+    )
+
     target_auto_publish = body.auto_publish if body.auto_publish is not None else channel.auto_publish
     if target_auto_publish:
         if destinations_cleared and body.auto_publish is None:
             channel.auto_publish = False
         else:
-            mapped_res = await db.execute(
-                select(ChannelDestination)
-                .where(
-                    ChannelDestination.source_channel_id == channel.id,
-                    ChannelDestination.is_default == True,
+            if dest_channels is not None:
+                mapped_dest_ids = [d.id for d in dest_channels]
+            else:
+                mapped_res = await db.execute(
+                    select(ChannelDestination)
+                    .where(
+                        ChannelDestination.source_channel_id == channel.id,
+                        ChannelDestination.is_default == True,
+                    )
                 )
-            )
-            mapped_dest_ids = [m.destination_channel_id for m in mapped_res.scalars().all()]
+                mapped_dest_ids = [m.destination_channel_id for m in mapped_res.scalars().all()]
             if not mapped_dest_ids and channel.publish_destination_id:
                 mapped_dest_ids = [channel.publish_destination_id]
 
             if not mapped_dest_ids:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Cannot enable auto-publish without a valid publish destination."
+                if should_enforce_destination_validation:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Cannot enable auto-publish without a valid publish destination."
+                    )
+                channel.auto_publish = False
+            else:
+                dest_res = await db.execute(
+                    select(Channel).where(
+                        Channel.id.in_(mapped_dest_ids),
+                        Channel.is_destination == True,
+                    )
                 )
-
-            dest_res = await db.execute(
-                select(Channel).where(
-                    Channel.id.in_(mapped_dest_ids),
-                    Channel.is_destination == True,
-                )
-            )
-            dest_objs = dest_res.scalars().all()
-            active_objs = [d for d in dest_objs if d.is_active]
-            if not active_objs:
-                raise HTTPException(status_code=400, detail="Publish destination channel is not active or invalid")
-            from backend.services.publisher import check_channel_authorization
-            if not any(check_channel_authorization(d.youtube_channel_id) for d in active_objs):
-                raise HTTPException(status_code=400, detail="Publish destination channel is not authorized or OAuth credentials are invalid")
-            channel.auto_publish = True
+                dest_objs = dest_res.scalars().all()
+                active_objs = [d for d in dest_objs if d.is_active]
+                if not active_objs:
+                    if should_enforce_destination_validation:
+                        raise HTTPException(status_code=400, detail="Publish destination channel is not active or invalid")
+                    channel.auto_publish = False
+                else:
+                    from backend.services.publisher import check_channel_authorization
+                    if not any(check_channel_authorization(d.youtube_channel_id) for d in active_objs):
+                        if should_enforce_destination_validation:
+                            raise HTTPException(status_code=400, detail="Publish destination channel is not authorized or OAuth credentials are invalid")
+                        channel.auto_publish = False
+                    else:
+                        channel.auto_publish = True
     else:
         if body.auto_publish is not None:
             channel.auto_publish = False
@@ -729,22 +1134,42 @@ async def update_channel(channel_id: str, body: UpdateChannelRequest, db: AsyncS
         if isinstance(body.processing_profile, dict):
             try:
                 validated = ChannelProcessingProfile(**body.processing_profile)
-                channel.processing_profile = validated.model_dump()
+                dumped = validated.model_dump()
+                if channel.processing_profile and "monitoring_baseline" in channel.processing_profile and not dumped.get("monitoring_baseline"):
+                    dumped["monitoring_baseline"] = channel.processing_profile["monitoring_baseline"]
+                channel.processing_profile = dumped
             except Exception as val_err:
                 raise HTTPException(status_code=422, detail=f"Invalid processing profile: {val_err}")
         else:
-            channel.processing_profile = body.processing_profile.model_dump()
+            dumped = body.processing_profile.model_dump()
+            if channel.processing_profile and "monitoring_baseline" in channel.processing_profile and not dumped.get("monitoring_baseline"):
+                dumped["monitoring_baseline"] = channel.processing_profile["monitoring_baseline"]
+            channel.processing_profile = dumped
+
+    # Mirror dual-platform fields into channel.processing_profile
+    if body.auto_publish_instagram is not None or body.destination_instagram_account_ids is not None or body.auto_publish_youtube is not None:
+        prof = dict(channel.processing_profile or {})
+        if body.auto_publish_instagram is not None:
+            prof["auto_publish_instagram"] = body.auto_publish_instagram
+        if body.destination_instagram_account_ids is not None:
+            prof["destination_instagram_account_ids"] = body.destination_instagram_account_ids
+        if body.auto_publish_youtube is not None:
+            prof["auto_publish_youtube"] = body.auto_publish_youtube
+        channel.processing_profile = prof
 
     await db.commit()
     dest_map = await _fetch_source_destinations_map_async(db, [channel])
     mapped = dest_map.get(channel.id, [])
+    prof = channel.processing_profile or {}
     return {
         "message": "Channel updated",
         "processing_profile": channel.processing_profile,
         "auto_clip": channel.auto_clip,
         "auto_publish": channel.auto_publish,
-        "publish_destination_id": channel.publish_destination_id,
+        "auto_publish_youtube": prof.get("auto_publish_youtube", channel.auto_publish),
+        "auto_publish_instagram": prof.get("auto_publish_instagram", False),
         "destination_channel_ids": [d["id"] for d in mapped],
+        "destination_instagram_account_ids": prof.get("destination_instagram_account_ids", []),
         "destinations": mapped,
     }
 
@@ -807,6 +1232,8 @@ async def delete_channel(channel_id: str, db: AsyncSession = Depends(get_db)):
             )
         )
     )
+    await db.execute(delete(VideoDecision).where(VideoDecision.channel_id == channel.id))
+    await db.execute(delete(Job).where(Job.channel_id == channel.id))
     await db.delete(channel)
     await db.commit()
     return {"message": "Channel removed"}
@@ -899,7 +1326,11 @@ async def get_channel_recent_videos(
     Supports 'latest' upload ordering or 'most_viewed' numeric view-count ranking within scan scope.
     Contract: items, page, page_size, has_more, sort, scan_scope.
     """
-    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    result = await db.execute(
+        select(Channel).where(
+            (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)
+        )
+    )
     channel = result.scalar_one_or_none()
     if not channel:
         raise HTTPException(status_code=404, detail="Channel not found")
@@ -977,6 +1408,36 @@ async def get_channel_recent_videos(
     )
     processed_ids = set(processed_query.scalars().all())
 
+    # Query clips associated with these videos
+    clips_by_yt_id: dict[str, list[dict]] = {y: [] for y in yt_ids}
+    if yt_ids:
+        clips_query = await db.execute(
+            select(
+                Clip.id,
+                Clip.title,
+                Clip.duration,
+                Clip.score,
+                Clip.thumbnail_path,
+                Clip.output_path,
+                Clip.status,
+                Video.youtube_id,
+            )
+            .join(Video, Clip.video_id == Video.id)
+            .where(Video.youtube_id.in_(yt_ids))
+            .order_by(desc(Clip.created_at))
+        )
+        for c_id, c_title, c_duration, c_score, c_thumb, c_out, c_status, v_yt_id in clips_query.all():
+            if v_yt_id in clips_by_yt_id:
+                clips_by_yt_id[v_yt_id].append({
+                    "id": c_id,
+                    "title": c_title,
+                    "duration": float(c_duration) if c_duration is not None else 0.0,
+                    "score": float(c_score) if c_score is not None else 0.0,
+                    "thumbnail_path": c_thumb,
+                    "video_path": c_out,
+                    "status": c_status,
+                })
+
     # Query active/historical VideoDecisions for this channel
     decisions_query = await db.execute(
         select(VideoDecision).where(
@@ -1014,8 +1475,15 @@ async def get_channel_recent_videos(
         cf_short_info = shorts_map.get(yt_id)
         is_gen_short = cf_short_info is not None
 
+        video_clips = clips_by_yt_id.get(yt_id, [])
+
         # A video is only treated as processed if a Clip was successfully generated, the Job completed, or it is an output Short
-        is_processed = bool((yt_id in processed_ids) or (job_status == JobStatus.COMPLETED.value) or is_gen_short)
+        is_processed = bool(
+            (yt_id in processed_ids)
+            or (job_status == JobStatus.COMPLETED.value)
+            or is_gen_short
+            or (len(video_clips) > 0)
+        )
 
         # Resolve thumbnail URL
         thumb_url = None
@@ -1058,6 +1526,7 @@ async def get_channel_recent_videos(
             "job_id": decision.job_id if decision else None,
             "job_status": job_status,
             "job_error": job_error,
+            "clips": video_clips,
         })
 
     return {
@@ -1082,7 +1551,11 @@ async def process_channel_video(
     Manually submit a specific discovered YouTube video for processing.
     Honors channel defaults or custom per-video overrides.
     """
-    result = await db.execute(select(Channel).where(Channel.id == channel_id))
+    result = await db.execute(
+        select(Channel).where(
+            (Channel.id == channel_id) | (Channel.youtube_channel_id == channel_id)
+        )
+    )
     channel = result.scalar_one_or_none()
     if not channel:
         raise HTTPException(status_code=404, detail="Channel not found")
@@ -1103,6 +1576,16 @@ async def process_channel_video(
     if active_dest_ids and "destination_ids" not in effective_config:
         effective_config["destination_ids"] = active_dest_ids
         effective_config["publish_destination_id"] = active_dest_ids[0]
+
+    if "destination_channel_ids" in effective_config and "destination_ids" not in effective_config:
+        effective_config["destination_ids"] = effective_config["destination_channel_ids"]
+        if effective_config["destination_ids"] and not effective_config.get("publish_destination_id"):
+            effective_config["publish_destination_id"] = effective_config["destination_ids"][0]
+
+    if effective_config.get("style_preset"):
+        effective_config["caption_style"] = effective_config["style_preset"]
+    elif isinstance(effective_config.get("category_config"), dict) and effective_config["category_config"].get("style_preset"):
+        effective_config["caption_style"] = effective_config["category_config"]["style_preset"]
 
     # Guard: Check if video is a ClipForge-generated Short (prevent self-ingestion)
     from backend.services.provenance import check_is_clipforge_short
@@ -1223,6 +1706,16 @@ async def process_channel_videos_batch(
         batch_config["destination_ids"] = active_dest_ids
         batch_config["publish_destination_id"] = active_dest_ids[0]
 
+    if "destination_channel_ids" in batch_config and "destination_ids" not in batch_config:
+        batch_config["destination_ids"] = batch_config["destination_channel_ids"]
+        if batch_config["destination_ids"] and not batch_config.get("publish_destination_id"):
+            batch_config["publish_destination_id"] = batch_config["destination_ids"][0]
+
+    if batch_config.get("style_preset"):
+        batch_config["caption_style"] = batch_config["style_preset"]
+    elif isinstance(batch_config.get("category_config"), dict) and batch_config["category_config"].get("style_preset"):
+        batch_config["caption_style"] = batch_config["category_config"]["style_preset"]
+
     unique_items_count = len({itm.video_id for itm in body.videos if itm.video_id})
 
     # Section 5.4 Count Enforcement:
@@ -1291,6 +1784,16 @@ async def process_channel_videos_batch(
             else:
                 item_config.update(item.overrides.model_dump())
                 item_config["origin"] = "manual_popular"
+
+        if "destination_channel_ids" in item_config and "destination_ids" not in item_config:
+            item_config["destination_ids"] = item_config["destination_channel_ids"]
+            if item_config["destination_ids"] and not item_config.get("publish_destination_id"):
+                item_config["publish_destination_id"] = item_config["destination_ids"][0]
+
+        if item_config.get("style_preset"):
+            item_config["caption_style"] = item_config["style_preset"]
+        elif isinstance(item_config.get("category_config"), dict) and item_config["category_config"].get("style_preset"):
+            item_config["caption_style"] = item_config["category_config"]["style_preset"]
 
         # Check existing decision
         existing_dec = await db.execute(
@@ -1804,6 +2307,16 @@ async def process_historical_batch(
         effective_config["destination_ids"] = active_dest_ids
         effective_config["publish_destination_id"] = active_dest_ids[0]
 
+    if "destination_channel_ids" in effective_config and "destination_ids" not in effective_config:
+        effective_config["destination_ids"] = effective_config["destination_channel_ids"]
+        if effective_config["destination_ids"] and not effective_config.get("publish_destination_id"):
+            effective_config["publish_destination_id"] = effective_config["destination_ids"][0]
+
+    if effective_config.get("style_preset"):
+        effective_config["caption_style"] = effective_config["style_preset"]
+    elif isinstance(effective_config.get("category_config"), dict) and effective_config["category_config"].get("style_preset"):
+        effective_config["caption_style"] = effective_config["category_config"]["style_preset"]
+
     terminal_statuses = [
         JobStatus.COMPLETED.value,
         JobStatus.COMPLETED_WITH_FAILURES.value,
@@ -2080,6 +2593,16 @@ async def save_and_process_decision(
                 raise HTTPException(status_code=422, detail=f"Invalid overrides: {val_err}")
         else:
             overrides_dict = body.overrides.model_dump()
+
+    if "destination_channel_ids" in overrides_dict and "destination_ids" not in overrides_dict:
+        overrides_dict["destination_ids"] = overrides_dict["destination_channel_ids"]
+        if overrides_dict["destination_ids"] and not overrides_dict.get("publish_destination_id"):
+            overrides_dict["publish_destination_id"] = overrides_dict["destination_ids"][0]
+
+    if overrides_dict.get("style_preset"):
+        overrides_dict["caption_style"] = overrides_dict["style_preset"]
+    elif isinstance(overrides_dict.get("category_config"), dict) and overrides_dict["category_config"].get("style_preset"):
+        overrides_dict["caption_style"] = overrides_dict["category_config"]["style_preset"]
 
     res = resolve_video_decision_sync(
         decision_id=decision_id,

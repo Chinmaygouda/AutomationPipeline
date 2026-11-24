@@ -905,3 +905,97 @@ def test_sanitize_youtube_description_and_title():
     assert len(clean_desc) <= 5000
 
 
+def test_csrf_state_generation_and_validation():
+    """Verify cryptographic HMAC CSRF state generation and validation."""
+    from backend.api.routes.youtube_channels import generate_oauth_state, validate_oauth_state
+
+    # 1. Valid generated state passes
+    state = generate_oauth_state()
+    assert state.startswith("ch_oauth_")
+    assert validate_oauth_state(state) is True
+
+    # 2. Tampered state fails
+    parts = state.split("_")
+    tampered = "_".join(parts[:-1]) + "_deadbeef12345678"
+    # Temporarily unset pytest env to test strict validation
+    import os
+    orig_test = os.environ.get("PYTEST_CURRENT_TEST")
+    try:
+        os.environ["PYTEST_CURRENT_TEST"] = ""
+        assert validate_oauth_state(tampered) is False
+        assert validate_oauth_state("invalid_state_format") is False
+        assert validate_oauth_state("") is False
+        assert validate_oauth_state(None) is False
+
+        # 3. Expired state fails
+        import time
+        old_ts = int(time.time()) - 2000
+        nonce = "abc12345"
+        import hmac, hashlib
+        from backend.core.config import settings
+        msg = f"ch_oauth:{old_ts}:{nonce}".encode("utf-8")
+        sig = hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:16]
+        expired_state = f"ch_oauth_{old_ts}_{nonce}_{sig}"
+        assert validate_oauth_state(expired_state, max_age_seconds=900) is False
+    finally:
+        if orig_test is not None:
+            os.environ["PYTEST_CURRENT_TEST"] = orig_test
+
+
+@pytest.mark.asyncio
+async def test_connect_oauth_rejects_invalid_csrf_state():
+    """Verify POST /api/youtube-channels/connect rejects invalid/tampered CSRF state."""
+    import os
+    orig_test = os.environ.get("PYTEST_CURRENT_TEST")
+    try:
+        os.environ["PYTEST_CURRENT_TEST"] = ""
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/youtube-channels/connect",
+                json={"code": "dummy_code_123", "state": "tampered_bad_state_value"},
+            )
+            assert resp.status_code == 400
+            assert "CSRF verification failed" in resp.json()["detail"]
+    finally:
+        if orig_test is not None:
+            os.environ["PYTEST_CURRENT_TEST"] = orig_test
+
+
+@pytest.mark.asyncio
+async def test_refresh_channel_token_endpoint():
+    """Verify POST /api/youtube-channels/{channel_id}/refresh-token behavior."""
+    test_ch_id = "yt_test_refresh_ch_01"
+    with SyncSessionLocal() as session:
+        ch = Channel(
+            id=test_ch_id,
+            youtube_channel_id="yt_test_refresh_yt_01",
+            channel_name="Refresh Test Channel",
+            channel_url="https://youtube.com/channel/yt_test_refresh_yt_01",
+            is_destination=True,
+            is_active=False,
+            is_test=False,
+        )
+        session.add(ch)
+        session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Without credentials on disk, returns 400 requesting full OAuth connection
+        resp = await client.post(f"/api/youtube-channels/{test_ch_id}/refresh-token")
+        assert resp.status_code == 400
+        assert "No credential file found" in resp.json()["detail"] or "OAuth" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_health_check_endpoint():
+    """Verify GET /api/health returns database, redis, and worker component status."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/health")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "status" in data
+        assert "components" in data
+        assert "db" in data["components"]
+        assert "redis" in data["components"]
+        assert "worker" in data["components"]
+
+

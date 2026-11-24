@@ -162,9 +162,23 @@ class TestPhase2AIReliabilityAndZeroFallback:
             assert "Heuristic scoring fallback is strictly forbidden" in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_router_failover_to_nvidia(self):
-        """When OpenRouter fails, router automatically fails over to Nvidia NIM."""
+    async def test_router_failover_to_groq(self):
+        """When OpenRouter fails, router automatically fails over to Groq."""
         with patch("backend.core.config.settings.OPENROUTER_API_KEY", "fake-openrouter-key"), \
+             patch("backend.core.config.settings.GROQ_API_KEY", "fake-groq-key"), \
+             patch("backend.core.config.settings.OPENROUTER_MODEL", "meta-llama/llama-3-8b"), \
+             patch("backend.services.llm_router.get_ranked_openrouter_models", AsyncMock(return_value=[])), \
+             patch("backend.services.llm_router.query_openrouter", side_effect=Exception("OpenRouter connection error")), \
+             patch("backend.services.llm_router.query_groq", AsyncMock(return_value="Groq response successfully generated")):
+
+            result = await route_and_generate("Test prompt")
+            assert result == "Groq response successfully generated"
+
+    @pytest.mark.asyncio
+    async def test_router_failover_to_nvidia(self):
+        """When OpenRouter and Groq fail, router automatically fails over to Nvidia NIM."""
+        with patch("backend.core.config.settings.OPENROUTER_API_KEY", "fake-openrouter-key"), \
+             patch("backend.core.config.settings.GROQ_API_KEY", ""), \
              patch("backend.core.config.settings.NVIDIA_API_KEY", "fake-nvidia-key"), \
              patch("backend.core.config.settings.OPENROUTER_MODEL", "meta-llama/llama-3-8b"), \
              patch("backend.core.config.settings.NVIDIA_MODEL", "nvidia/llama-3.1-nemotron-70b-instruct"), \

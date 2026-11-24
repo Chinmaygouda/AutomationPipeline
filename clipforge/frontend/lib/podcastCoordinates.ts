@@ -58,10 +58,10 @@ export function clampNormalizedRect(
   rect: { x: number; y: number; width: number; height: number },
   minSize: number = 0.05
 ): { x: number; y: number; width: number; height: number } {
-  let x = Math.max(0.0, Math.min(1.0 - minSize, rect.x));
-  let y = Math.max(0.0, Math.min(1.0 - minSize, rect.y));
-  let width = Math.max(minSize, Math.min(1.0 - x, rect.width));
-  let height = Math.max(minSize, Math.min(1.0 - y, rect.height));
+  const x = Math.max(0.0, Math.min(1.0 - minSize, rect.x));
+  const y = Math.max(0.0, Math.min(1.0 - minSize, rect.y));
+  const width = Math.max(minSize, Math.min(1.0 - x, rect.width));
+  const height = Math.max(minSize, Math.min(1.0 - y, rect.height));
 
   return {
     x: Math.round(x * 10000) / 10000,
@@ -160,15 +160,10 @@ export function calculatePanelFraming(
   srcH: number = 1080
 ): PanelFraming {
   // 1. Convert normalized region to source pixel coordinates (aligned to even pixels)
-  let cropX = Math.round(region.x * srcW);
-  let cropY = Math.round(region.y * srcH);
-  let cropW = Math.round(region.width * srcW);
-  let cropH = Math.round(region.height * srcH);
-
-  cropX = Math.floor(cropX / 2) * 2;
-  cropY = Math.floor(cropY / 2) * 2;
-  cropW = Math.max(2, Math.floor(cropW / 2) * 2);
-  cropH = Math.max(2, Math.floor(cropH / 2) * 2);
+  const cropX = Math.floor(Math.round(region.x * srcW) / 2) * 2;
+  const cropY = Math.floor(Math.round(region.y * srcH) / 2) * 2;
+  let cropW = Math.max(2, Math.floor(Math.round(region.width * srcW) / 2) * 2);
+  let cropH = Math.max(2, Math.floor(Math.round(region.height * srcH) / 2) * 2);
 
   if (cropX + cropW > srcW) {
     cropW = Math.max(2, Math.floor((srcW - cropX) / 2) * 2);
@@ -267,7 +262,7 @@ export function calculateSideBySideParticipantCrop(
   const rw = Number(region.width ?? region.w ?? 0.35);
 
   // 1. Outward integer conversion bounded by even source dimensions
-  let regionLeft = Math.max(0, Math.min(maxSrcW, Math.floor(rx * maxSrcW)));
+  const regionLeft = Math.max(0, Math.min(maxSrcW, Math.floor(rx * maxSrcW)));
   let regionRight = Math.max(0, Math.min(maxSrcW, Math.ceil((rx + rw) * maxSrcW)));
   if (regionRight <= regionLeft) {
     regionRight = Math.min(maxSrcW, regionLeft + 2);
@@ -296,13 +291,14 @@ export function calculateSideBySideParticipantCrop(
   const cropXMin = Math.max(0, regionRight - alignedCropW);
   const cropXMax = Math.min(regionLeft, maxSrcW - alignedCropW);
 
-  let evenCropXMin = Math.floor((cropXMin + 1) / 2) * 2;
-  let evenCropXMax = Math.floor(cropXMax / 2) * 2;
-
-  if (evenCropXMin > evenCropXMax) {
-    evenCropXMin = Math.max(0, Math.min(maxSrcW - alignedCropW, alignedLeft));
-    evenCropXMax = evenCropXMin;
-  }
+  const rawEvenCropXMin = Math.floor((cropXMin + 1) / 2) * 2;
+  const rawEvenCropXMax = Math.floor(cropXMax / 2) * 2;
+  const evenCropXMin = rawEvenCropXMin > rawEvenCropXMax
+    ? Math.max(0, Math.min(maxSrcW - alignedCropW, alignedLeft))
+    : rawEvenCropXMin;
+  const evenCropXMax = rawEvenCropXMin > rawEvenCropXMax
+    ? evenCropXMin
+    : rawEvenCropXMax;
 
   // 5. Target center: check face box consistency
   let useFace = false;
@@ -383,6 +379,25 @@ export function calculateSideBySideParticipantCrop(
  * - Fixed Two-Person (1080x1920 single continuous canvas framing both participants)
  * - Shot-specific compositions (A_ONLY, B_ONLY, UNKNOWN_REVIEW)
  */
+export interface ActiveShotCrop {
+  norm_x?: number;
+  norm_y?: number;
+  norm_w?: number;
+  norm_h?: number;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+}
+
+export interface ActiveShot {
+  crop_a?: ActiveShotCrop;
+  crop_b?: ActiveShotCrop;
+  face_crop?: ActiveShotCrop;
+  crop_rect?: ActiveShotCrop;
+  [key: string]: unknown;
+}
+
 export function getOutputPreviewGeometry(
   composition: string = 'stacked',
   regions: PodcastRegion[] = [],
@@ -391,7 +406,7 @@ export function getOutputPreviewGeometry(
   srcW: number = 1920,
   srcH: number = 1080,
   outerBoundary?: { x: number; y: number; width: number; height: number },
-  activeShot?: any
+  activeShot?: ActiveShot
 ): OutputPreviewGeometry {
   const compLower = (composition || 'stacked').toLowerCase();
 
@@ -540,10 +555,10 @@ export function getOutputPreviewGeometry(
     const effectiveRegion = shotCrop ? {
       id: reg2.id,
       label: reg2.label || 'Area 2 (Speaker 2)',
-      x: Number(shotCrop.norm_x ?? (shotCrop.x / srcW)),
-      y: Number(shotCrop.norm_y ?? (shotCrop.y / srcH)),
-      width: Number(shotCrop.norm_w ?? (shotCrop.w / srcW)),
-      height: Number(shotCrop.norm_h ?? (shotCrop.h / srcH)),
+      x: Number(shotCrop.norm_x ?? (shotCrop.x != null ? shotCrop.x / srcW : 0)),
+      y: Number(shotCrop.norm_y ?? (shotCrop.y != null ? shotCrop.y / srcH : 0)),
+      width: Number(shotCrop.norm_w ?? (shotCrop.w != null ? shotCrop.w / srcW : 0.5)),
+      height: Number(shotCrop.norm_h ?? (shotCrop.h != null ? shotCrop.h / srcH : 0.5)),
       color: reg2.color || '#8b5cf6',
     } : reg2;
     const framing = calculatePanelFraming(effectiveRegion, canvasWidth, canvasHeight, srcW, srcH);
@@ -575,10 +590,10 @@ export function getOutputPreviewGeometry(
     const centerFallback = shotCrop ? {
       id: 'unknown-review-fallback',
       label: 'Safe Fallback (Review Recommended)',
-      x: Number(shotCrop.norm_x ?? (shotCrop.x / srcW)),
-      y: Number(shotCrop.norm_y ?? (shotCrop.y / srcH)),
-      width: Number(shotCrop.norm_w ?? (shotCrop.w / srcW)),
-      height: Number(shotCrop.norm_h ?? (shotCrop.h / srcH)),
+      x: Number(shotCrop.norm_x ?? (shotCrop.x != null ? shotCrop.x / srcW : 0.25)),
+      y: Number(shotCrop.norm_y ?? (shotCrop.y != null ? shotCrop.y / srcH : 0.0)),
+      width: Number(shotCrop.norm_w ?? (shotCrop.w != null ? shotCrop.w / srcW : 0.50)),
+      height: Number(shotCrop.norm_h ?? (shotCrop.h != null ? shotCrop.h / srcH : 1.0)),
       color: '#f59e0b',
     } : {
       id: 'unknown-review-fallback',
@@ -620,10 +635,10 @@ export function getOutputPreviewGeometry(
     const primaryRegion = (shotCrop && (compLower === 'a_only' || compLower === 'speaker_a')) ? {
       id: reg1.id,
       label: reg1.label || 'Area 1 (Speaker 1)',
-      x: Number(shotCrop.norm_x ?? (shotCrop.x / srcW)),
-      y: Number(shotCrop.norm_y ?? (shotCrop.y / srcH)),
-      width: Number(shotCrop.norm_w ?? (shotCrop.w / srcW)),
-      height: Number(shotCrop.norm_h ?? (shotCrop.h / srcH)),
+      x: Number(shotCrop.norm_x ?? (shotCrop.x != null ? shotCrop.x / srcW : 0)),
+      y: Number(shotCrop.norm_y ?? (shotCrop.y != null ? shotCrop.y / srcH : 0)),
+      width: Number(shotCrop.norm_w ?? (shotCrop.w != null ? shotCrop.w / srcW : 0.5)),
+      height: Number(shotCrop.norm_h ?? (shotCrop.h != null ? shotCrop.h / srcH : 0.5)),
       color: reg1.color || '#3b82f6',
     } : reg1;
     const framing = calculatePanelFraming(primaryRegion, canvasWidth, canvasHeight, srcW, srcH);

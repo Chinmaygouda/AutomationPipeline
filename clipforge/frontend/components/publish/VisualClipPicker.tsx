@@ -12,6 +12,8 @@ export interface VisualClipItem {
   thumbnail_path?: string | null;
   publish_destination_id?: string | null;
   source_channel_name?: string | null;
+  publish_status?: string | null;
+  youtube_short_id?: string | null;
 }
 
 export interface VisualClipPickerProps {
@@ -372,6 +374,33 @@ export default function VisualClipPicker({
                         title={clip.source_channel_name}
                       >
                         • {clip.source_channel_name}
+                      </span>
+                    )}
+
+                    {/* Publish Status Badge */}
+                    {clip.publish_status && clip.publish_status !== 'draft' && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.03em',
+                          background: clip.publish_status === 'published' ? 'rgba(16,185,129,0.18)' :
+                                      clip.publish_status === 'failed' ? 'rgba(239,68,68,0.18)' :
+                                      'rgba(59,130,246,0.18)',
+                          color: clip.publish_status === 'published' ? '#10b981' :
+                                 clip.publish_status === 'failed' ? '#ef4444' :
+                                 '#60a5fa',
+                          border: `1px solid ${clip.publish_status === 'published' ? 'rgba(16,185,129,0.35)' :
+                                               clip.publish_status === 'failed' ? 'rgba(239,68,68,0.35)' :
+                                               'rgba(59,130,246,0.35)'}`
+                        }}
+                      >
+                        {clip.publish_status === 'published' ? '✓ Published' :
+                         clip.publish_status === 'failed' ? '⚠ Failed' :
+                         '⚡ Uploading'}
                       </span>
                     )}
                   </div>

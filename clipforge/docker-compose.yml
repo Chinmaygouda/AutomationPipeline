@@ -24,7 +24,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U clipforge_user -d clipforge"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 15
+      start_period: 60s
 
   backend:
     build:
@@ -35,8 +36,6 @@ services:
     ports:
       - "8000:8000"
       - "8080:8080"
-      - "127.0.0.1:8000:8000"
-      - "127.0.0.1:8080:8080"
     volumes:
       - ./backend:/app/backend
       - ./uploads:/app/uploads
@@ -63,7 +62,7 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
-    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/backend --timeout-graceful-shutdown 5
 
   worker:
     image: clipforge-backend:latest

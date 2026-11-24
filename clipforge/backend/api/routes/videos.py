@@ -27,13 +27,14 @@ router = APIRouter(prefix="/api/videos", tags=["videos"])
 
 def validate_clip_mode_and_duration(
     clip_mode: str | None,
-    max_clip_duration: int | None,
-    target_duration: float | None
+    max_clip_duration: int | str | None,
+    target_duration: float | str | None
 ) -> str:
     """
     Validate clip_mode and Shorts duration bounds (15-60s).
     Enforce that AI scoring requires at least one configured AI provider with zero fallback.
     In Equal Splits mode, maximum clip duration is strictly mandatory and cannot silently fall back.
+    In AI Highlights mode, target_duration may be 'auto', 0, or None.
     """
     import math
     from backend.services.llm_router import is_ai_provider_configured
@@ -61,7 +62,7 @@ def validate_clip_mode_and_duration(
 
     if effective_mode == "equal_split":
         eff_dur = target_duration if target_duration is not None else max_clip_duration
-        if eff_dur is None:
+        if eff_dur is None or (isinstance(eff_dur, str) and eff_dur.strip().lower() in ("auto", "none", "")):
             raise HTTPException(
                 status_code=400,
                 detail="Maximum clip duration (target_duration or max_clip_duration) is mandatory for Equal Splits mode. Default fallback is prohibited."
@@ -81,20 +82,35 @@ def validate_clip_mode_and_duration(
         if not (15.0 <= val <= 60.0):
             raise HTTPException(
                 status_code=400,
-                detail=f"Equal Splits maximum clip duration must be between 15 and 60 seconds (got {eff_dur})."
+                detail=f"Equal Splits maximum clip duration must be between 15.0 and 60.0 seconds (got {eff_dur})."
             )
 
-    if max_clip_duration is not None:
-        if not (15 <= max_clip_duration <= 60):
+    if max_clip_duration is not None and str(max_clip_duration).strip().lower() not in ("auto", "none", "", "0"):
+        try:
+            m_val = float(max_clip_duration)
+            if not (15 <= m_val <= 60):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"max_clip_duration must be between 15 and 60 seconds (got {max_clip_duration})."
+                )
+        except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"max_clip_duration must be between 15 and 60 seconds (got {max_clip_duration})."
+                detail=f"Invalid max_clip_duration: {max_clip_duration}"
             )
-    if target_duration is not None:
-        if not (15.0 <= target_duration <= 60.0):
+
+    if target_duration is not None and str(target_duration).strip().lower() not in ("auto", "none", "", "0"):
+        try:
+            t_val = float(target_duration)
+            if not (15.0 <= t_val <= 60.0):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"target_duration must be between 15.0 and 60.0 seconds (got {target_duration})."
+                )
+        except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"target_duration must be between 15.0 and 60.0 seconds (got {target_duration})."
+                detail=f"Invalid target_duration: {target_duration}"
             )
 
     return effective_mode
@@ -192,18 +208,18 @@ async def _resolve_source_channel_destinations_async(db: AsyncSession, channel_i
 async def process_youtube_url(
     url: str = Form(...),
     num_clips: int | None = Form(None),
-    clips_count: int | None = Form(3),
+    clips_count: int | None = Form(None),
     reframe_mode: str | None = Form(None),
     hook_title: bool | None = Form(None),
     clip_mode: str | None = Form("ai_highlights"),
-    max_clip_duration: int | None = Form(None),
+    max_clip_duration: int | str | None = Form(None),
     enable_broll: bool = Form(False),
     enable_hook: bool = Form(False),
     target_language: str | None = Form(None),
     publish_destination_id: str | None = Form(None),
     destination_ids: str | None = Form(None),
     channel_id: str | None = Form(None),
-    target_duration: float | None = Form(None),
+    target_duration: float | str | None = Form(None),
     segmentation_strategy: str | None = Form(None),
     regions: str | None = Form(None),
     podcast_composition: str | None = Form(None),
@@ -433,13 +449,23 @@ async def process_youtube_url(
         effective_podcast_comp = podcast_composition or ("advanced_podcast" if is_advanced else ("stacked" if parsed_regions and len(parsed_regions) > 1 else "single_region"))
         effective_job_mode = "advanced_podcast" if is_advanced else ("podcast_interview" if parsed_regions else "standard")
 
+    # Resolve effective clips count (None = 🤖 Auto / Let AI Decide)
+    raw_clips = clips_count if clips_count is not None else num_clips
+    parsed_clips_count = None
+    if clip_mode != "equal_split":
+        if raw_clips is not None and str(raw_clips).strip().lower() not in ("null", "none", "auto", ""):
+            try:
+                parsed_clips_count = int(raw_clips)
+            except (ValueError, TypeError):
+                parsed_clips_count = None
+
     # Create job record
     job_id = str(uuid.uuid4())
     dispatch_kwargs = {
         "youtube_url": url,
         "job_id": job_id,
-        "num_clips": (num_clips or clips_count) if clip_mode != "equal_split" else None,
-        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "num_clips": parsed_clips_count,
+        "clips_count": parsed_clips_count,
         "reframe_mode": reframe_mode,
         "hook_title": hook_title,
         "clip_mode": clip_mode,
@@ -464,7 +490,7 @@ async def process_youtube_url(
         "enable_broll": enable_broll,
         "enable_hook": enable_hook,
         "target_language": target_language,
-        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "clips_count": parsed_clips_count,
         "publish_destination_id": publish_destination_id,
         "destination_ids": parsed_destination_ids,
         "channel_id": channel_id,
@@ -702,16 +728,16 @@ from pydantic import BaseModel, HttpUrl
 
 class BatchURLRequest(BaseModel):
     urls: list[str]
-    clips_count: int | None = 3
+    clips_count: int | None = None
     clip_mode: str | None = "ai_highlights"
-    max_clip_duration: int | None = 49
+    max_clip_duration: int | str | None = 49
     enable_broll: bool | None = False
     enable_hook: bool | None = False
     target_language: str | None = "none"
     reframe_mode: str | None = None
     publish_destination_id: str | None = None
     destination_ids: list[str] | None = None
-    target_duration: float | None = None
+    target_duration: float | str | None = None
     segmentation_strategy: str | None = None
     is_test: bool = False
 
@@ -864,17 +890,17 @@ async def process_youtube_urls_batch(
 async def upload_video_file(
     file: UploadFile = File(...),
     num_clips: int | None = Form(None),
-    clips_count: int | None = Form(3),
+    clips_count: int | None = Form(None),
     reframe_mode: str | None = Form(None),
     hook_title: bool | None = Form(None),
     clip_mode: str | None = Form("ai_highlights"),
-    max_clip_duration: int | None = Form(None),
+    max_clip_duration: int | str | None = Form(None),
     enable_broll: bool = Form(False),
     enable_hook: bool = Form(False),
     target_language: str | None = Form(None),
     publish_destination_id: str | None = Form(None),
     destination_ids: str | None = Form(None),
-    target_duration: float | None = Form(None),
+    target_duration: float | str | None = Form(None),
     segmentation_strategy: str | None = Form(None),
     gaming_layout: str | None = Form(None),
     regions: str | None = Form(None),
@@ -947,14 +973,54 @@ async def upload_video_file(
         publish_destination_id = validated[0]
         parsed_destination_ids = validated
 
-    # Save uploaded file
+    # Save uploaded file (enforce 2GB maximum upload file size limit)
     video_id = str(uuid.uuid4())
     upload_dir = settings.UPLOAD_DIR / video_id
     upload_dir.mkdir(parents=True, exist_ok=True)
     file_path = upload_dir / "video.mp4"
 
-    with open(file_path, "wb") as f:
-        shutil.copyfileobj(file.file, f)
+    max_upload_size = 2 * 1024 * 1024 * 1024  # 2GB limit
+    chunk_size = 1024 * 1024  # 1MB chunks
+    bytes_written = 0
+    size_exceeded = False
+
+    try:
+        with open(file_path, "wb") as f:
+            while True:
+                reader = getattr(file, "read", None)
+                if reader is not None:
+                    chunk = reader(chunk_size)
+                else:
+                    chunk = file.file.read(chunk_size)
+                if asyncio.iscoroutine(chunk):
+                    chunk = await chunk
+                if not chunk:
+                    break
+                bytes_written += len(chunk)
+                if bytes_written > max_upload_size:
+                    size_exceeded = True
+                    break
+                f.write(chunk)
+
+        if size_exceeded:
+            if file_path.exists():
+                try:
+                    file_path.unlink()
+                except Exception:
+                    pass
+            raise HTTPException(
+                status_code=413,
+                detail="File size exceeds maximum allowed limit of 2GB.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        if file_path.exists():
+            try:
+                file_path.unlink()
+            except Exception:
+                pass
+        raise
 
     # Validate gaming_layout if provided
     parsed_gaming_layout = None
@@ -1076,6 +1142,16 @@ async def upload_video_file(
 
     # Create job record
     job_id = str(uuid.uuid4())
+    # Resolve effective clips count (None = 🤖 Auto / Let AI Decide)
+    raw_clips = clips_count if clips_count is not None else num_clips
+    parsed_clips_count = None
+    if clip_mode != "equal_split":
+        if raw_clips is not None and str(raw_clips).strip().lower() not in ("null", "none", "auto", ""):
+            try:
+                parsed_clips_count = int(raw_clips)
+            except (ValueError, TypeError):
+                parsed_clips_count = None
+
     config_data = {
         "reframe_mode": reframe_mode,
         "clip_mode": clip_mode,
@@ -1083,7 +1159,7 @@ async def upload_video_file(
         "enable_broll": enable_broll,
         "enable_hook": enable_hook,
         "target_language": target_language,
-        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "clips_count": parsed_clips_count,
         "publish_destination_id": publish_destination_id,
         "destination_ids": parsed_destination_ids,
         "target_duration": target_duration,
@@ -1100,8 +1176,8 @@ async def upload_video_file(
     dispatch_kwargs = {
         "local_path": str(file_path),
         "job_id": job_id,
-        "num_clips": (num_clips or clips_count) if clip_mode != "equal_split" else None,
-        "clips_count": (clips_count or num_clips) if clip_mode != "equal_split" else None,
+        "num_clips": parsed_clips_count,
+        "clips_count": parsed_clips_count,
         "reframe_mode": reframe_mode,
         "hook_title": hook_title,
         "clip_mode": clip_mode,
@@ -1199,18 +1275,14 @@ async def resolve_youtube_stream_url(url: str) -> str:
 
     cmd = [
         "yt-dlp",
-        "--extractor-args", "youtube:player_client=android,web",
+        "--extractor-args", "youtube:player_client=visionos,web",
         "-g",
-        "-f", "best[ext=mp4]/best/18/b",
+        "-f", "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]/bestvideo[height<=1080][ext=mp4]/best[height<=1080]/best",
         "--no-playlist",
         "--quiet",
     ]
-    # Add cookies if available
-    for path_str in ["/app/backend/cookies.txt", "/app/cookies.txt"]:
-        p = Path(path_str)
-        if p.exists():
-            cmd.extend(["--cookies", str(p)])
-            break
+    from backend.services.downloader import get_yt_dlp_base_args
+    cmd.extend(get_yt_dlp_base_args())
 
     cmd.append(url)
 

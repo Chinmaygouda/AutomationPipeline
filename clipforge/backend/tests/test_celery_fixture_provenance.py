@@ -115,6 +115,10 @@ class TestCeleryFixtureProvenance:
         """
         yt_id = "realsamp_11"  # Valid 11-char YouTube ID
         yt_url = f"https://www.youtube.com/watch?v={yt_id}"
+        # Ensure no leftover cached target from prior test executions
+        for p in [Path("uploads") / f"{yt_id}.mp4", Path("clipforge/uploads") / f"{yt_id}.mp4"]:
+            if p.exists():
+                p.unlink(missing_ok=True)
 
         # Create a distinct mock downloaded video file (different content from synthetic fixture)
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
@@ -155,6 +159,9 @@ class TestCeleryFixtureProvenance:
         finally:
             if mock_video_path.exists():
                 mock_video_path.unlink()
+            for p in [Path("uploads") / f"{yt_id}.mp4", Path("clipforge/uploads") / f"{yt_id}.mp4"]:
+                if p.exists():
+                    p.unlink(missing_ok=True)
 
     def test_cached_youtube_url_uses_cache_without_downloader(self, standard_regions_json: str):
         """

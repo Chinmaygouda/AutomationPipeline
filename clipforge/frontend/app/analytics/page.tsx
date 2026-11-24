@@ -18,19 +18,24 @@ import {
   SEOAnalysisResponse,
   OptimizationLogResponse,
   ActiveTracker,
+  PipelineSummary,
+  ABTestItem,
+  ChannelInsight,
+  PatternClipInsight,
+  Clip,
 } from '@/lib/api';
 
 export default function AnalyticsPage() {
   // Aggregate states
-  const [summary, setSummary] = useState<any>(null);
-  const [abTests, setAbTests] = useState<any[]>([]);
-  const [insights, setInsights] = useState<any>(null);
+  const [summary, setSummary] = useState<PipelineSummary | null>(null);
+  const [abTests, setAbTests] = useState<ABTestItem[]>([]);
+  const [insights, setInsights] = useState<ChannelInsight | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   // Per-video analytics states
-  const [clips, setClips] = useState<any[]>([]);
+  const [clips, setClips] = useState<Clip[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string>('');
   const [videoAnalytics, setVideoAnalytics] = useState<VideoAnalyticsResponse | null>(null);
   const [seoAnalysis, setSeoAnalysis] = useState<SEOAnalysisResponse | null>(null);
@@ -68,8 +73,8 @@ export default function AnalyticsPage() {
         setActiveTrackers(trackersData.active_trackers);
       }
       setError('');
-    } catch (err: any) {
-      setError(err.message || 'Failed to load pipeline summary');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err) || 'Failed to load pipeline summary');
     } finally {
       setLoading(false);
     }
@@ -89,8 +94,8 @@ export default function AnalyticsPage() {
       setVideoAnalytics(analyticsData);
       setSeoAnalysis(seoData);
       setOptLog(logData);
-    } catch (err: any) {
-      setPerVideoError(err.message || 'Failed to fetch detailed metrics for this clip');
+    } catch (err: unknown) {
+      setPerVideoError(err instanceof Error ? err.message : String(err) || 'Failed to fetch detailed metrics for this clip');
     } finally {
       setLoadingPerVideo(false);
     }
@@ -139,8 +144,9 @@ export default function AnalyticsPage() {
       setIsAutoOptimizing(targetState);
       setActionMessage(`✓ Auto-optimization ${targetState ? 'enabled' : 'disabled'}`);
       setTimeout(() => setActionMessage(''), 4000);
-    } catch (err: any) {
-      setActionMessage(`❌ Failed to update flag: ${err.message || 'Server error'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionMessage(`❌ Failed to update flag: ${msg || 'Server error'}`);
     } finally {
       setActionLoading('');
     }
@@ -158,8 +164,9 @@ export default function AnalyticsPage() {
       // Refresh optimization log & SEO
       await loadClipAnalytics(selectedClipId);
       setTimeout(() => setActionMessage(''), 5000);
-    } catch (err: any) {
-      setActionMessage(`❌ Optimization error: ${err.message || 'Check logs'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionMessage(`❌ Optimization error: ${msg || 'Check logs'}`);
     } finally {
       setActionLoading('');
     }
@@ -177,8 +184,9 @@ export default function AnalyticsPage() {
       const trackersData = await getActiveTrackers().catch(() => ({ active_trackers: [] }));
       setActiveTrackers(trackersData.active_trackers || []);
       setTimeout(() => setActionMessage(''), 5000);
-    } catch (err: any) {
-      setActionMessage(`❌ Tracker error: ${err.message || 'Failed to start'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionMessage(`❌ Tracker error: ${msg || 'Failed to start'}`);
     } finally {
       setActionLoading('');
     }
@@ -192,8 +200,9 @@ export default function AnalyticsPage() {
       setActiveTrackers((prev) => prev.filter((t) => t.task_id !== taskId));
       setActionMessage(`✓ Tracker ${taskId.slice(0, 8)}... cancelled`);
       setTimeout(() => setActionMessage(''), 4000);
-    } catch (err: any) {
-      setActionMessage(`❌ Failed to cancel tracker: ${err.message || 'Error'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionMessage(`❌ Failed to cancel tracker: ${msg || 'Error'}`);
     } finally {
       setActionLoading('');
     }
@@ -885,9 +894,9 @@ export default function AnalyticsPage() {
               <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 14 }}>
                 Top performing titles whose structural patterns are automatically prioritized in future prompt cycles:
               </p>
-              {insights?.top_performing?.length > 0 ? (
+              {insights && insights.top_performing && insights.top_performing.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {insights.top_performing.map((clip: any, idx: number) => (
+                  {insights.top_performing.map((clip: PatternClipInsight, idx: number) => (
                     <div key={idx} style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(52,211,153,0.06)', border: '1px solid rgba(52,211,153,0.2)', fontSize: 13, display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ fontWeight: 500 }}>"{clip.title}"</span>
                       <span style={{ color: '#34d399', fontWeight: 700 }}>{(clip.analytics_view_score || 0).toFixed(1)} VSI</span>
@@ -908,9 +917,9 @@ export default function AnalyticsPage() {
               <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 14 }}>
                 Low-scoring title phrasing that the LLM is explicitly instructed to avoid:
               </p>
-              {insights?.bottom_performing?.length > 0 ? (
+              {insights && insights.bottom_performing && insights.bottom_performing.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {insights.bottom_performing.map((clip: any, idx: number) => (
+                  {insights.bottom_performing.map((clip: PatternClipInsight, idx: number) => (
                     <div key={idx} style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(248,113,113,0.06)', border: '1px solid rgba(248,113,113,0.2)', fontSize: 13, display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ fontWeight: 500 }}>"{clip.title}"</span>
                       <span style={{ color: '#f87171', fontWeight: 700 }}>{(clip.analytics_view_score || 0).toFixed(1)} VSI</span>
@@ -944,7 +953,7 @@ export default function AnalyticsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {abTests.map((exp: any) => (
+                    {abTests.map((exp: ABTestItem) => (
                       <tr key={exp.id} style={{ borderBottom: '1px solid #1e293b' }}>
                         <td style={{ padding: '12px' }}>
                           <span style={{

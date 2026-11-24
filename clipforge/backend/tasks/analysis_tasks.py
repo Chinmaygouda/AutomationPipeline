@@ -36,7 +36,7 @@ def candidate_generation_task(self, chord_results):
             break
             
     logger.info(f"Generating candidates for video {video_id}")
-    update_job_sync(job_id, "analyzing", 40, "Generating clip candidates...")
+    update_job_sync(job_id, "analyzing", 48, "Generating clip candidates from transcript...")
     
     try:
         with SyncSessionLocal() as session:
@@ -91,6 +91,8 @@ def candidate_generation_task(self, chord_results):
                 max_dur = settings.MAX_CLIP_DURATION
                 seg_strategy = None
                 target_duration = None
+                is_auto_duration = False
+                ai_decide_clips = False
                 num_clips = None
                 config_dict = {}
                 raw_max = None
@@ -102,26 +104,54 @@ def candidate_generation_task(self, chord_results):
                             try:
                                 config_dict = json.loads(job.config)
                                 seg_strategy = config_dict.get("segmentation_strategy")
-                                target_duration = config_dict.get("target_duration")
-                                if target_duration is not None:
-                                    target_duration = float(target_duration)
+                                raw_target_duration = config_dict.get("target_duration")
+                                if raw_target_duration in (None, "", "auto", "Auto", 0, 0.0, "0"):
+                                    is_auto_duration = True
+                                    target_duration = None
+                                else:
+                                    try:
+                                        target_duration = float(raw_target_duration)
+                                        if target_duration <= 0:
+                                            is_auto_duration = True
+                                            target_duration = None
+                                    except (ValueError, TypeError):
+                                        is_auto_duration = True
+                                        target_duration = None
+
+                                raw_count = config_dict.get("clips_count")
+                                if (
+                                    (raw_count is None and "clips_count" in config_dict)
+                                    or config_dict.get("ai_decide_clips") is True
+                                    or is_auto_duration
+                                ):
+                                    ai_decide_clips = True
+
                                 num_clips = config_dict.get("clips_count") or config_dict.get("num_clips")
                                 if num_clips is not None:
-                                    num_clips = int(num_clips)
+                                    try:
+                                        num_clips = int(num_clips)
+                                    except (ValueError, TypeError):
+                                        num_clips = None
                                 raw_min = config_dict.get("min_clip_duration")
                                 raw_max = config_dict.get("max_clip_duration")
                                 if raw_min is not None:
-                                    raw_min = int(raw_min)
-                                    if raw_min > 0:
-                                        min_dur = raw_min
-                                    else:
-                                        logger.warning(f"Invalid min_clip_duration={raw_min}, using default {min_dur}")
+                                    try:
+                                        raw_min = int(raw_min)
+                                        if raw_min > 0:
+                                            min_dur = raw_min
+                                        else:
+                                            logger.warning(f"Invalid min_clip_duration={raw_min}, using default {min_dur}")
+                                    except (ValueError, TypeError):
+                                        pass
                                 if raw_max is not None:
-                                    raw_max = int(raw_max)
-                                    if raw_max > 0 and raw_max >= min_dur:
-                                        max_dur = raw_max
-                                    else:
-                                        logger.warning(f"Invalid max_clip_duration={raw_max}, using default {max_dur}")
+                                    try:
+                                        raw_max = int(raw_max)
+                                        if raw_max > 0 and raw_max >= min_dur:
+                                            max_dur = raw_max
+                                        else:
+                                            logger.warning(f"Invalid max_clip_duration={raw_max}, using default {max_dur}")
+                                    except (ValueError, TypeError):
+                                        pass
                             except (ValueError, TypeError) as e:
                                 logger.warning(f"Failed to parse Job.config for min/max duration: {e}")
                             except Exception as e:
@@ -176,23 +206,40 @@ def candidate_generation_task(self, chord_results):
                     )
                 else:
                     # Duration bounds for AI Highlights mode (Shorts max 60.0s)
-                    target_limit = target_duration or raw_max or max_dur or 60.0
-                    target_limit = min(60.0, max(15.0, float(target_limit)))
-                    eff_min = max(15, min(int(min_dur), int(target_limit)))
-                    eff_max = min(60, max(int(target_limit), eff_min))
+                    if is_auto_duration or ai_decide_clips or target_duration is None:
+                        eff_min = 15
+                        eff_max = 60
+                        logger.info(f"[CandidateGeneration] Dynamic AI duration active: eff_min={eff_min}, eff_max={eff_max}")
+                    else:
+                        target_limit = min(60.0, max(15.0, float(target_duration)))
+                        eff_min = max(15, min(int(min_dur), int(target_limit)))
+                        eff_max = min(60, max(int(target_limit), eff_min))
+
+                    # Determine content category from source metadata or job config
+                    effective_category = "general"
+                    try:
+                        if "source_meta" in locals() and source_meta and getattr(source_meta, "primary_category", None):
+                            effective_category = source_meta.primary_category
+                    except Exception:
+                        pass
+                    if not effective_category or effective_category == "general":
+                        effective_category = config_dict.get("category") or config_dict.get("genre") or "general"
 
                     candidates = build_candidate_windows(
                         segments,
                         video_path=temp_video_path,
                         min_dur=eff_min,
                         max_dur=eff_max,
-                        scenes=scenes
+                        scenes=scenes,
+                        audio_path=temp_video_path,
+                        category=effective_category
                     )
                 
                 # Save candidates to artifact
                 with open(temp_candidates_path, "w") as f:
                     json.dump(candidates, f)
                     
+                update_job_sync(job_id, "analyzing", 56, f"Candidate moments generated • {len(candidates)} candidates ready for scoring")
                 candidate_hash = hashlib.md5(json.dumps(candidates, sort_keys=True).encode()).hexdigest()
         
     except Exception as e:
@@ -234,6 +281,8 @@ def scoring_task(self, result: dict):
             with open(temp_candidates_path, "r") as f:
                 candidates = json.load(f)
                 
+            update_job_sync(job_id, "analyzing", 60, f"AI scoring moments... (evaluating {len(candidates)} candidates)")
+                
             # Read config for clips_count and segmentation_strategy
             from backend.models.database import SyncSessionLocal
             from backend.models.models import Job
@@ -243,6 +292,7 @@ def scoring_task(self, result: dict):
             clips_count = settings.CLIPS_PER_VIDEO
             seg_strategy = result.get("segmentation_strategy")
             raw_scoring_mode = None
+            ai_decide_clips = False  # True when user selected 🤖 Auto (AI decides)
             if job_id:
                 with SyncSessionLocal() as session:
                     job = session.query(Job).filter_by(id=job_id).first()
@@ -254,13 +304,34 @@ def scoring_task(self, result: dict):
                                 seg_strategy = config_dict.get("segmentation_strategy")
                             if not seg_strategy and config_dict.get("clip_mode") in ("equal_split", "equal_splits"):
                                 seg_strategy = "equal_splits"
+                            raw_target_duration = config_dict.get("target_duration")
+                            is_auto_duration = (
+                                raw_target_duration in ("auto", "Auto", 0, 0.0, "0")
+                                or ("target_duration" in config_dict and raw_target_duration is None)
+                            )
                             raw_count = config_dict.get("clips_count")
-                            if raw_count is not None:
+                            if raw_count is None and "clips_count" in config_dict:
+                                # Explicit null = 🤖 Auto (Let AI Decide): AI returns all genuine viral hooks
+                                ai_decide_clips = True
+                                clips_count = 20  # Upper safety bound; AI scorer culls by quality, not by count
+                                logger.info(f"[AI-Decide] clips_count=null detected — AI will select all genuine viral hooks (top_n={clips_count})")
+                            elif config_dict.get("ai_decide_clips") is True:
+                                ai_decide_clips = True
+                                clips_count = 20
+                                logger.info(f"[AI-Decide] ai_decide_clips=True detected — AI will select all genuine viral hooks (top_n={clips_count})")
+                            elif is_auto_duration and raw_count is None:
+                                ai_decide_clips = True
+                                clips_count = 20
+                                logger.info(f"[AI-Decide] Auto duration detected with null count — AI will select all genuine viral hooks (top_n={clips_count})")
+                            elif raw_count is not None:
                                 raw_count = int(raw_count)
                                 if raw_count > 0:
                                     clips_count = raw_count
                                 else:
                                     logger.warning(f"Invalid clips_count={raw_count}, using default {clips_count}")
+                            elif is_auto_duration:
+                                ai_decide_clips = True
+                                clips_count = 20
                         except (ValueError, TypeError) as e:
                             logger.warning(f"Failed to parse Job.config for clips_count: {e}")
                         except Exception as e:
@@ -297,9 +368,13 @@ def scoring_task(self, result: dict):
                 ]
                 score_version = "test_v1"
             else:
-                logger.info(f"AI scoring required with clips_count={clips_count} for job {job_id}")
+                logger.info(f"AI scoring required with clips_count={clips_count} (ai_decide={ai_decide_clips}) for job {job_id}")
                 # Call the async ai_score_candidates (strictly requires AI provider)
-                scored_clips = asyncio.run(ai_score_candidates(candidates, top_n=clips_count))
+                # When ai_decide_clips=True, pass auto_decide=True so AI uses quality threshold instead of fixed count
+                if ai_decide_clips:
+                    scored_clips = asyncio.run(ai_score_candidates(candidates, top_n=clips_count, auto_decide=True))
+                else:
+                    scored_clips = asyncio.run(ai_score_candidates(candidates, top_n=clips_count))
                 
                 # Convert scored_clips back to dicts for JSON serialization
                 scored_clips_dicts = [
@@ -331,6 +406,7 @@ def scoring_task(self, result: dict):
                 # Save scored clips to artifact
                 with open(temp_scored_path, "w") as f:
                     json.dump(scored_clips_dicts, f)
+                update_job_sync(job_id, "analyzing", 76, f"AI scoring complete • {len(scored_clips_dicts)} moments evaluated • 76%")
             
         result["scoring_version"] = score_version
         
@@ -370,7 +446,7 @@ def clip_selection_task(self, result: dict):
     run_identity = f"{job_id}_{score_version}_{candidate_hash}"
     
     logger.info(f"Selecting clips for video {video_id} with run identity {run_identity}")
-    update_job_sync(job_id, "selecting", 80, "Selecting best clips...")
+    update_job_sync(job_id, "selecting", 78, "Selecting top scoring clips...")
     
     try:
         with managed_download_sync(storage_key=scored_storage_key) as temp_scored_path:
@@ -477,6 +553,7 @@ def clip_selection_task(self, result: dict):
                             channel.clips_generated += actual_new
                             session.commit()
                             logger.info(f"Incremented Channel {channel.id} clips_generated by {actual_new}")
+            update_job_sync(job_id, "selecting", 80, f"Selected {len(clip_ids)} viral clips for processing • 80%")
             
     except Exception as e:
         logger.error(f"Clip selection failed: {e}")
@@ -569,6 +646,11 @@ def analyze_podcast_shots_task(self, url: str, regions_json: str, ref_timestamp:
                             # Remove temporary download wrapper directory now that cached copy exists
                             if resolved_path.parent.name.startswith("clipforge_dl_"):
                                 shutil.rmtree(resolved_path.parent, ignore_errors=True)
+                            elif resolved_path != cached_target:
+                                try:
+                                    resolved_path.unlink(missing_ok=True)
+                                except Exception:
+                                    pass
                             resolved_path = cached_target
                             cleanup_needed = False
                         except Exception:

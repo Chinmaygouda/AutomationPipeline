@@ -171,14 +171,28 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
               <span style={{ color: 'var(--text-primary)' }}>{shortTitle(job)}</span>
             )}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'flex', gap: 6, alignItems: 'center' }}>
-            <span>
-              {job.status === 'cancelled'
-                ? 'Cancelled by user'
-                : job.status === 'completed'
-                ? 'Completed successfully'
-                : (job.current_step || job.status)}
-            </span>
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              {!isTerminal && (
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: color,
+                    boxShadow: `0 0 6px ${color}`,
+                  }}
+                />
+              )}
+              <span style={{ color: !isTerminal ? '#e2e8f0' : 'var(--text-muted)', fontWeight: !isTerminal ? 500 : 400 }}>
+                {job.status === 'cancelled'
+                  ? 'Cancelled by user'
+                  : job.status === 'completed'
+                  ? 'Completed successfully'
+                  : (job.current_step || job.status)}
+              </span>
+            </div>
             {job.source_url && (
               <>
                 <span>•</span>
@@ -210,7 +224,10 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
           <span style={{
             fontSize: 11, fontWeight: 700, color, background: `${color}20`,
             borderRadius: 6, padding: '3px 8px', whiteSpace: 'nowrap',
+            border: `1px solid ${color}40`,
+            display: 'inline-flex', alignItems: 'center', gap: 5,
           }}>
+            {!isTerminal && <span style={{ width: 5, height: 5, borderRadius: '50%', background: color, display: 'inline-block' }} />}
             {job.status === 'cancelled' ? 'Cancelled' :
              job.status === 'completed' ? 'Done' :
              job.status === 'failed' ? 'Failed' : `${job.progress}%`}
@@ -260,15 +277,28 @@ function ActiveJobCard({ job, onCancel }: { job: Job; onCancel: (id: string) => 
             const isDone = stepIdx > i && !['failed', 'cancelled'].includes(job.status);
             return (
               <div key={step.key} style={{
-                display: 'flex', alignItems: 'center', gap: 4,
-                fontSize: 10, padding: '3px 8px', borderRadius: 20,
-                background: isDone ? 'rgba(16,185,129,0.12)' : isCurrent ? `${color}20` : 'transparent',
-                border: `1px solid ${isDone ? 'rgba(16,185,129,0.3)' : isCurrent ? `${color}50` : 'var(--border)'}`,
-                color: isDone ? '#10b981' : isCurrent ? color : 'var(--text-muted)',
+                display: 'flex', alignItems: 'center', gap: 5,
+                fontSize: 10, padding: '3px 9px', borderRadius: 20,
+                background: isDone ? 'rgba(16,185,129,0.12)' : isCurrent ? `${color}25` : 'transparent',
+                border: `1px solid ${isDone ? 'rgba(16,185,129,0.35)' : isCurrent ? `${color}80` : 'var(--border)'}`,
+                color: isDone ? '#10b981' : isCurrent ? '#f1f5f9' : 'var(--text-muted)',
                 fontWeight: isCurrent ? 700 : 400,
-                transition: 'all 0.3s',
+                boxShadow: isCurrent ? `0 0 10px ${color}35` : 'none',
+                transition: 'all 0.25s ease',
               }}>
                 {isDone ? '✓' : step.icon} {step.label}
+                {isCurrent && (
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      width: 5,
+                      height: 5,
+                      borderRadius: '50%',
+                      background: color,
+                      boxShadow: `0 0 6px ${color}`,
+                    }}
+                  />
+                )}
               </div>
             );
           })}
@@ -567,9 +597,27 @@ function RecentJobCard({
               ⏳ {job.current_step}
             </span>
           ) : (
-            <span style={{ color: 'var(--text-muted)' }}>
-              Stage: {job.current_step || job.status}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {!isTerminal && (
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 5,
+                    height: 5,
+                    borderRadius: '50%',
+                    background: color,
+                    boxShadow: `0 0 6px ${color}`,
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <span
+                style={{ color: !isTerminal ? '#cbd5e1' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                title={job.current_step || job.status}
+              >
+                {job.current_step || `Stage: ${job.status}`}
+              </span>
+            </div>
           )}
         </div>
 
@@ -660,7 +708,7 @@ function RecentJobCard({
               >
                 ✕ Cancel
               </button>
-            ) : (job.status === 'failed' || job.status === 'cancelled') ? (
+            ) : job.status === 'failed' ? (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -682,6 +730,30 @@ function RecentJobCard({
                 🔄 Retry
               </button>
             ) : null}
+            {['completed', 'completed_with_failures'].includes(job.status) && (
+              <Link
+                href={`/clips?video_id=${job.video_id || ''}`}
+                onClick={(e) => e.stopPropagation()}
+                title="View retention and clips"
+                style={{
+                  padding: '4px 9px',
+                  borderRadius: 6,
+                  fontSize: 10,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  border: '1px solid rgba(16,185,129,0.35)',
+                  background: 'rgba(16,185,129,0.1)',
+                  color: '#10b981',
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                📊 Retention & Clips
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -698,9 +770,9 @@ export default function DashboardPage() {
   const [queueStats, setQueueStats] = useState<QueueStats | null>(null);
   const [numClips, setNumClips] = useState<number | ''>('');
   const [customClips, setCustomClips] = useState('');
-  const [clipsCount, setClipsCount] = useState(3);
+  const [clipsCount, setClipsCount] = useState<number | null>(3);
   const [clipMode, setClipMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
-  const [maxClipDuration, setMaxClipDuration] = useState<number>(49);
+  const [maxClipDuration, setMaxClipDuration] = useState<number | 'auto'>(49);
   const [showModal, setShowModal] = useState(false);
   const [showPodcastModal, setShowPodcastModal] = useState(false);
   const [isSubmittingPodcastModal, setIsSubmittingPodcastModal] = useState(false);
@@ -928,6 +1000,11 @@ export default function DashboardPage() {
   // Open modal for file upload
   const handleFileUpload = (file: File) => {
     if (!file) return;
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      setError('File size exceeds maximum limit of 2GB.');
+      alert('File size exceeds maximum limit of 2GB.');
+      return;
+    }
     setPendingFile(file);
     setPendingUrl('');
     setIsPendingBatch(false);
@@ -952,7 +1029,7 @@ export default function DashboardPage() {
     setTargetLanguage(config.targetLanguage);
 
     const computedClipsCount = config.clipMode === 'equal_split' ? undefined : config.clipsCount;
-    const targetDuration = config.clipMode === 'equal_split' ? (config.targetDuration || config.maxClipDuration) : undefined;
+    const targetDuration = config.clipMode === 'equal_split' ? (config.targetDuration || config.maxClipDuration) : (config.maxClipDuration === 'auto' ? 'auto' : undefined);
     const segmentationStrategy = config.clipMode === 'equal_split' ? 'equal_splits' : undefined;
     setIsSubmittingModal(true);
     setLoading(true);
@@ -962,7 +1039,7 @@ export default function DashboardPage() {
     try {
       if (isPendingBatch) {
         const rawList = batchUrls.split('\n').map(u => u.trim()).filter(Boolean);
-        await submitBatchYouTubeUrls(
+        const res = await submitBatchYouTubeUrls(
           rawList,
           computedClipsCount,
           config.maxClipDuration,
@@ -975,6 +1052,12 @@ export default function DashboardPage() {
           segmentationStrategy,
           config.destinationIds
         );
+        if (res && res.total_skipped > 0) {
+          const skippedDetails = Array.isArray(res.skipped)
+            ? res.skipped.map((s: any) => typeof s === 'string' ? s : `${s.url || 'Unknown URL'}${s.reason ? ` (${s.reason})` : ''}`).join('\n')
+            : '';
+          alert(`Warning: ${res.total_skipped} URL(s) were skipped:\n${skippedDetails}`);
+        }
         setBatchUrls('');
         setIsPendingBatch(false);
         setShowModal(false);

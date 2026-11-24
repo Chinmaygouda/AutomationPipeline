@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { getClipRetention, applyAutofix as apiApplyAutofix, getSfxPlan, generateSfxPlan, applySfxPlan, SFXPlan } from '@/lib/api';
+import { getClipRetention, applyAutofix as apiApplyAutofix } from '@/lib/api';
 
 interface DropoffRisk {
   start_time: number;
@@ -22,7 +22,15 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [autofixing, setAutofixing] = useState(false);
-  const [applyingSfx, setApplyingSfx] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type: 'info' | 'error' | 'success' } | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => {
+      setToast(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   const fetchRetentionData = useCallback(() => {
     setLoading(true);
@@ -61,37 +69,17 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
     setAutofixing(true);
     try {
       const json = await apiApplyAutofix(clipId);
-      alert(`Auto-fix variant rendering started with ${json.interventions} zoom interventions! You can preview it in the clip preview modal once complete.`);
+      setToast({
+        message: `Auto-fix variant rendering started with ${json.interventions} zoom interventions! You can preview it in the clip preview modal once complete.`,
+        type: 'success',
+      });
     } catch (err: any) {
-      alert(`Error applying Auto-fix: ${err.message}`);
+      setToast({
+        message: `Error applying Auto-fix: ${err?.message || 'Unknown error'}`,
+        type: 'error',
+      });
     } finally {
       setAutofixing(false);
-    }
-  };
-
-  const applySfx = async () => {
-    setApplyingSfx(true);
-    try {
-      let plan: SFXPlan;
-      try {
-        plan = await getSfxPlan(clipId);
-      } catch {
-        plan = await generateSfxPlan(clipId);
-      }
-      if (!plan.placements || plan.placements.length === 0) {
-        alert("No suitable sound-effect placements were found. The clip was not modified.");
-        return;
-      }
-      const res = await applySfxPlan(clipId, plan);
-      if (res.applied === false) {
-        alert(res.message || "No suitable sound-effect placements were found. The clip was not modified.");
-        return;
-      }
-      alert(`Auto-SFX applied! Task started. Note: This creates a new ClipVariant.`);
-    } catch (err: any) {
-      alert(`Error applying Auto-SFX: ${err.message}`);
-    } finally {
-      setApplyingSfx(false);
     }
   };
 
@@ -107,6 +95,62 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
 
   return (
     <div style={{ background: 'rgba(59,130,246,0.05)', border: '1px solid rgba(59,130,246,0.2)', borderRadius: 12, padding: '16px', marginBottom: 16 }}>
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '10px 14px',
+            borderRadius: 8,
+            marginBottom: 12,
+            fontSize: 12,
+            fontWeight: 500,
+            background:
+              toast.type === 'success'
+                ? 'rgba(16, 185, 129, 0.15)'
+                : toast.type === 'error'
+                ? 'rgba(239, 68, 68, 0.15)'
+                : 'rgba(59, 130, 246, 0.15)',
+            border: `1px solid ${
+              toast.type === 'success'
+                ? 'rgba(16, 185, 129, 0.4)'
+                : toast.type === 'error'
+                ? 'rgba(239, 68, 68, 0.4)'
+                : 'rgba(59, 130, 246, 0.4)'
+            }`,
+            color:
+              toast.type === 'success'
+                ? '#34d399'
+                : toast.type === 'error'
+                ? '#f87171'
+                : '#60a5fa',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{toast.type === 'success' ? '✓' : toast.type === 'error' ? '⚠️' : 'ℹ️'}</span>
+            <span>{toast.message}</span>
+          </div>
+          <button
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'currentColor',
+              fontSize: 16,
+              cursor: 'pointer',
+              padding: '0 4px',
+              marginLeft: 8,
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
         <div>
           <div style={{ fontSize: 14, fontWeight: 700, color: '#60a5fa' }}>Retention Heatmap & Auto-Fix</div>
@@ -115,22 +159,6 @@ export function RetentionHeatmap({ clipId }: RetentionHeatmapProps) {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button 
-            onClick={applySfx}
-            disabled={applyingSfx || data.risks.length === 0}
-            style={{
-              background: applyingSfx || data.risks.length === 0 ? 'rgba(255,255,255,0.1)' : '#8b5cf6',
-              color: '#fff',
-              border: 'none',
-              padding: '8px 12px',
-              borderRadius: 8,
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: applyingSfx || data.risks.length === 0 ? 'not-allowed' : 'pointer',
-            }}
-          >
-            {applyingSfx ? 'Applying...' : 'Auto-SFX'}
-          </button>
           <button 
             onClick={applyAutofix}
             disabled={autofixing || data.risks.length === 0}

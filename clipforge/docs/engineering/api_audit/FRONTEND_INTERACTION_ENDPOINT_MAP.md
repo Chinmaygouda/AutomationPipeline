@@ -80,6 +80,14 @@
 | `FE-AUT-024` | Video Sort Toggle | "📅 Latest" / "🔥 Most Viewed" | Click -> `handleToggleSortMode(chId, mode)` | `getChannelVideos` (`GET /api/channels/{id}/videos?sort=...`) | `BE-CHN-006` | Toggles discovered video sorting between latest and YouTube view count ranking within scan depth | **Verified working (Repaired SORT)** |
 | `FE-AUT-025` | Decision History Provenance | Thumbnail, Source link & Error alert | Display in audit table | `getDecisionHistory` (`GET /api/channels/decisions/history`) | `BE-CHN-010` | Renders source thumbnail, source YouTube link, and explicit error message box for failed jobs | **Verified working (Repaired PROV)** |
 | `FE-AUT-026` | Output Short Provenance Card Badge | "🎬 ClipForge Short" & "Origin: 🔗 [parent_title]" | Visual display on card | `getChannelVideos` (`GET /api/channels/{id}/videos`) | `BE-CHN-006` | Displays purple badge, links to originating long-form video, permanently disables checkbox and action buttons to prevent self-ingestion | **Verified working (CF-DEF-022)** |
+| `FE-AUT-027` | Channel Profile Settings Button | "⚙️ Profile Settings" in toolbar | Click -> `setIsProfileSettingsOpen(true)` | None (Opens modal) | N/A | Opens `ChannelProfileSettingsModal` for content category, visual layout, and automation config | **Verified working (New Toolbar)** |
+| `FE-AUT-028` | Immediate Scan Button | "🔄 Scan Now (RSS)" in toolbar | Click -> `handleCheckNow(selectedChannel.id)` | `checkChannelNow` (`POST /api/channels/{id}/check-now`) | `BE-CHN-005` | Immediately polls YouTube RSS feed for new uploads and displays banner notification | **Verified working (New Toolbar)** |
+| `FE-AUT-029` | Gaming Area Setup Button | "🗺️ Area Setup" in toolbar | Click -> `setIsAreaSelectorOpen(true)` | None (Opens modal) | N/A | Opens `LiveGamingRegionSelector` with proportional 800×450px source player and 9:16 Shorts Preview | **Verified working (New Toolbar)** |
+| `FE-AUT-030` | Pause / Resume Monitoring | "⏸️ Pause" / "▶️ Resume" in toolbar | Click -> `handleToggleActive` | `updateChannel` (`PATCH /api/channels/{id}`) | `BE-CHN-003` | Toggles channel `is_active` state without losing configured profile or destinations | **Verified working (New Toolbar)** |
+| `FE-AUT-031` | Auto-Clip Toggle Button | "🎬 Auto-Clip ON" / "⏹️ OFF" | Click -> `handleToggleAutoClip` | `updateChannel` (`PATCH /api/channels/{id}`) | `BE-CHN-003` | Toggles automated clip cutting from discovered long-form videos | **Verified working (New Toolbar)** |
+| `FE-AUT-032` | Auto-Publish Toggle Button | "⚡ Auto-Publish ON" / "💤 OFF" | Click -> `handleToggleAutoPublish` | `updateChannel` (`PATCH /api/channels/{id}`) | `BE-CHN-003` | Toggles automatic Shorts publishing to linked destination channel | **Verified working (New Toolbar)** |
+| `FE-AUT-033` | Remove Channel Button | "🗑️ Remove" in toolbar | Click -> `handleRemoveChannel` | `deleteChannel` (`DELETE /api/channels/{id}`) | `BE-CHN-004` | Prompts confirmation dialog and permanently removes channel from monitoring list | **Verified working (New Toolbar)** |
+| `FE-AUT-034` | Area Setup Auto-Detect AI | "✨ Auto-Detect Facecam (AI)" | Click -> `handleAutoDetect` | `autoDetectLiveStreamFacecam` (`POST /api/livestream/auto-detect-facecam`) | `BE-LIVE-008` | Extracts frame, passes `template_roi`, enforces proportion & centering gates, positions Box 2 snugly | **Verified working (AI Detection)** |
 
 ---
 
@@ -96,6 +104,7 @@
 | `FE-YTC-007` | Set as Default Toggle | "★ Set as Default" / "★ Default Destination" | Click -> `handleSetDefault(channelId)` | `setPrimaryDefaultDestination` (`POST /api/youtube-channels/{id}/set-default`) | `BE-YTC-007` | Atomically updates default destination flag across cards | Verified working |
 | `FE-YTC-008` | Disconnect Button | "Disconnect" button | Click -> `handleDisconnect(channel)` | `disconnectYoutubeChannel` (`POST /api/youtube-channels/{id}/disconnect`) | `BE-YTC-008` | Confirmation dialog -> unsets destination, revokes auth | Verified working |
 | `FE-YTC-009` | Remove Channel Button | "Remove" button (on test or disconnected channels with 0 mappings) | Click -> `handleRemoveChannel(channel)` | `deleteYoutubeChannel` (`DELETE /api/youtube-channels/{id}`) | `BE-YTC-010` | Confirmation dialog -> permanently deletes eligible channel record and associated outro | Verified working |
+| `FE-YTC-010` | Reconnect Button | "⚡ Reconnect" (on disconnected/needs_reauth channels) | Click -> `handleReconnect(channel)` | `refreshYoutubeChannelToken` (`POST /api/youtube-channels/{id}/refresh-token`) | `BE-YTC-011` | Attempts silent token refresh; opens Google OAuth modal on token revocation | Verified working |
 
 ---
 
@@ -193,9 +202,9 @@
 | `disconnectYoutubeChannel(id)` | `POST /api/youtube-channels/{id}/disconnect` | `frontend/app/youtube-channels/page.tsx` | Re-throws, sets error banner | Revokes authorization | Verified working |
 | `previewCleanup(minScore)` | `GET /api/clips/cleanup/preview` | `frontend/app/clips/page.tsx` | Alert on failure, sets state | Sets `cleanupPreview` with signed lease token | **Verified working (Delivered in Phase 1.3)** |
 | `executeCleanup(req)` | `POST /api/clips/cleanup/execute` | `frontend/app/clips/page.tsx` | Re-throws, sets error banner | Sets `cleanupResult`, reloads library | **Verified working (Delivered in Phase 1.3)** |
-| `getSfxPlan(clipId)` | `GET /api/clips/{id}/sfx-plan` | `frontend/app/clips/page.tsx`, `frontend/components/RetentionHeatmap.tsx` | Returns 404 if missing (caught cleanly) | Reads persisted plan without mutations | **Verified working (Delivered in Phase 2.1.1B)** |
-| `generateSfxPlan(clipId)` | `POST /api/clips/{id}/sfx-plan` | `frontend/app/clips/page.tsx`, `frontend/components/RetentionHeatmap.tsx` | Re-throws, sets error banner | Explicitly generates & persists plan | **Verified working (Delivered in Phase 2.1.1B)** |
-| `applySfxPlan(clipId, plan)` | `POST /api/clips/{id}/sfx-apply` | `frontend/app/clips/page.tsx`, `frontend/components/RetentionHeatmap.tsx` | Re-throws, sets error banner | Dispatches Celery apply task | **Verified working (Phase 2.1)** |
+| `getSfxPlan(clipId)` | `GET /api/clips/{id}/sfx-plan` | Legacy API client (`frontend/lib/api.ts`) | Retired from `page.tsx` & `RetentionHeatmap.tsx` | Reads persisted plan without mutations | **UI Retired (Dubbing Preserved)** |
+| `generateSfxPlan(clipId)` | `POST /api/clips/{id}/sfx-plan` | Legacy API client (`frontend/lib/api.ts`) | Retired from `page.tsx` & `RetentionHeatmap.tsx` | Explicitly generates & persists plan | **UI Retired (Dubbing Preserved)** |
+| `applySfxPlan(clipId, plan)` | `POST /api/clips/{id}/sfx-apply` | Legacy API client (`frontend/lib/api.ts`) | Retired from `page.tsx` & `RetentionHeatmap.tsx` | Endpoint neutralized | **Neutralized (Feature Pruned)** |
 | `getSystemSettings()` | `GET /api/settings` | `frontend/app/settings/page.tsx` | Re-throws, falls back to localStorage | Populates global settings and masked secrets | **Verified working (Delivered in Phase 5.1 / C-09)** |
 | `analyzePodcastShots(url, regions, refTs, onProgress)` | `POST /api/videos/podcast/analyze-shots` | `frontend/components/PodcastSelectionModal.tsx` | Re-throws, sets error banner | Synchronous or async polling fallback; populates detected shot schedule and review flags | **Verified working (Delivered in Advanced Podcast)** |
 | `getPodcastAnalysisStatus(taskId)` | `GET /api/videos/podcast/analysis-status/{task_id}` | `frontend/lib/api.ts` -> `PodcastSelectionModal.tsx` | Re-throws, sets error banner | Polls status & progress percentage during async shot analysis | **Verified working (Delivered in Phase 5 Async)** |
@@ -294,14 +303,24 @@
 - **Page Component:** `frontend/app/gaming/page.tsx`
 - **Modal Component:** `frontend/components/gaming/GamingSelectionModal.tsx`
 - **Preview Canvas Component:** `frontend/components/gaming/GamingCompositeCanvas.tsx`
+- **Profile Settings Component:** `frontend/components/gaming/GamingProfileSettingsModal.tsx`
 - **Key Interactive Controls & Endpoints:**
-  - YouTube URL Input & Open Studio -> validates URL and mounts `GamingSelectionModal`.
+  - YouTube URL Input & Open Studio -> validates URL, creates/selects profile in dock, and mounts `GamingSelectionModal`.
+  - Channels Profiles Dock (Sidebar Rail) -> expandable/collapsible left rail showing active profiles, avatars, clip counts, and one-click `−` delete buttons (`#delete-profile-${id}`, `#delete-profile-mini-${id}`).
+  - Inside Profile Dashboard -> in-profile workspace with status banner, pipeline progress, and vertical 9:16 Shorts cards with score badges, durations, hook overlays, and action buttons (Preview, Edit Details, Publish).
+  - Profile Settings Hub Modal (`#open-profile-settings-btn`) -> configures target clips count, duration, generation strategy, caption presets via `CaptionPreviewSelector`, secondary shape selector (`squircle`, `circle`, `chamfer`, `rectangle`), destination channels, and SEO hashtags. Explicitly excludes live check interval timer.
+  - Adjust Framing Modal (`#open-adjust-framing-btn`) -> mounts `LiveGamingRegionSelector` for real-time dual-ROI framing and secondary shape selection with `#save-framing-btn`.
   - Live Video Stream Proxy -> `GET /api/videos/preview-stream?url={url}`: streams progressive MP4 to HTML5 player with Range support.
   - Video Container Backdrop Click -> toggles play/pause on video and live 9:16 composite canvas in lockstep.
   - Direct ROI Drag & Resize (`#gameplay-roi-box`, `#facecam-roi-box`) -> updates normalized coordinates live while background video plays continuously.
   - Live 9:16 Composite Canvas (`#gaming-composite-canvas`) -> renders real-time 60 FPS live video frames cropped to gameplay & facecam selections.
   - Process Video -> `POST /api/videos/url` or `POST /api/videos/upload` with `gaming_layout` payload.
-  - Current Status: **Verified working**.
+  - Channel Video Catalog Grid (`#gaming-video-catalog-grid`) -> `GET /api/channels/{channel_id}/videos`: paginated video cards with thumbnail fallbacks, duration overlays, and dynamic status badges (`Processed` with clip links vs `Unprocessed / Ready to Process`).
+  - One-Click Manual Video Processing (`#process-video-btn-{id}`) -> `POST /api/channels/{channel_id}/process-video`: triggers 9:16 vertical Shorts generation with saved framing presets and zero caption burn-in.
+  - Per-Video Framing Adjustment (`[data-testid="adjust-framing-btn-{id}"]`) -> Opens LiveGamingRegionSelector modal loaded with video's specific YouTube ID, URL, and thumbnail; on completion dispatches `POST /api/channels/{channel_id}/process-video` with custom per-video ROI/caption overrides.
+  - 24/7 Automated Monitoring Switch (`#gaming-monitor-channel-toggle`) -> `PATCH /api/channels/{channel_id}`: registers/transfers channel to `/automation` background monitoring, rendering `🟢 Monitored 24/7` badge and direct link to `/automation`.
+  - Clip Preview Modal Streaming -> `GET /api/clips/{clip_id}/stream`: delivers progressive in-browser video streaming to HTML5 `<video>` tag with range requests and readyState=4.
+  - Current Status: **Verified working with complete Profile-Based Workflow & Catalog Grid parity**.
 
 ---
 
@@ -360,6 +379,37 @@
 - **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`)
 - **Interactive Control:** Persistent left sidebar dock displaying all running and saved stream profiles (`Profile 1`, `Profile 2`, etc.) with channel avatar, channel name, video title tooltip, live pulse status indicator (green monitoring, purple processing, gray stopped, emerald completed), generated clip count, and processed duration. Clicking a profile opens its dedicated monitoring hub, progress bar %, and clips library; clicking "← Back to Main Studio" or clicking the active profile card again closes the profile view and returns to the URL submission & initial framing setup view. The "➕ New Stream" button immediately clears inputs and returns focus to start monitoring a new stream.
 - **Backend Endpoints:** `GET /api/livestream/active`, `GET /api/livestream/{job_id}`, `POST /api/livestream/{job_id}/stop`, `POST /api/livestream/{job_id}/resume`.
+
+#### `FE-PUB-016` — Multi-Platform Publishing Targets (YouTube Shorts & Instagram Reels)
+- **Page / Component:** `/publish` (`app/publish/page.tsx`)
+- **Interactive Control:** Toggle pills allowing publishing to YouTube Shorts, Instagram Reels, or both simultaneously.
+- **Backend Endpoints:** `GET /api/instagram/accounts`, `POST /api/instagram/preview-seo/{clip_id}`.
+
+#### `FE-PUB-017` — Visual Frame-Aware Instagram SEO Card & Destination Selector
+- **Page / Component:** `/publish` (`app/publish/page.tsx`)
+- **Interactive Control:** Destination Instagram account dropdown, dynamic frame-aware SEO preview card with above-the-fold curiosity hook (<125 chars counter), visual mood badge, 3-tier hashtag pills, Sends-Per-Reach micro-CTA, editable caption box, and "Share to Profile Feed" toggle.
+- **Backend Endpoints:** `GET /api/instagram/accounts`, `POST /api/instagram/preview-seo/{clip_id}`.
+
+#### `FE-PUB-018` — Unified Multi-Platform Publishing Dispatch
+- **Page / Component:** `/publish` (`app/publish/page.tsx`)
+- **Interactive Control:** "Publish Now" button triggers simultaneous parallel publication to YouTube Shorts (`POST /api/publish/publish-now`) and Instagram Reels (`POST /api/instagram/publish/{clip_id}`) with consolidated toast telemetry.
+- **Backend Endpoints:** `POST /api/publish/publish-now`, `POST /api/instagram/publish/{clip_id}`.
+
+#### `FE-PUB-019` — Active Instagram Post State Auto-Polling
+- **Page / Component:** `/publish` (`app/publish/page.tsx`)
+- **Interactive Control:** Publishing Queue dynamically polls (`listInstagramPosts(20)`) every 4 seconds whenever active in-flight containers (`queued`, `creating_container`, `polling`) exist, updating live status and permalink without page reloads.
+- **Backend Endpoints:** `GET /api/instagram/posts`.
+
+#### `FE-CH-006` — Instagram Publishing Settings Modal
+- **Page / Component:** `/youtube-channels` (`app/youtube-channels/page.tsx`)
+- **Interactive Control:** Gear icon on Instagram account cards opens publishing configuration modal. Persists `feed_visibility`, `sends_cta_preset`, `brand_hashtags`, and `caption_style` directly to database.
+- **Backend Endpoints:** `PATCH /api/instagram/accounts/{account_id}/settings`.
+
+#### `FE-CH-007` — Connect Meta Professional Instagram Account
+- **Page / Component:** `/youtube-channels` (`app/youtube-channels/page.tsx`)
+- **Interactive Control:** "Connect Instagram Account" button opens modal accepting Username, Display Name, optional numeric Meta Instagram Business Account ID, linked Facebook Page ID, and long-lived access token (encrypted with Fernet at rest).
+- **Backend Endpoints:** `POST /api/instagram/accounts/connect`, `GET /api/instagram/accounts`.
+
 
 #### `FE-LIVE-003` — On-The-Fly Dynamic Region Re-Framing Modal
 - **Page / Component:** `/live-streaming` (`app/live-streaming/page.tsx`, `components/livestream/LiveGamingRegionSelector.tsx`)

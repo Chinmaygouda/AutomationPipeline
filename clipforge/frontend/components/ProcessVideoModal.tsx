@@ -3,20 +3,21 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import LayoutThumbnailSelector, { resolveLayoutOptionId, LAYOUT_OPTIONS } from './LayoutThumbnailSelector';
 import { useFocusTrap } from '@/lib/useFocusTrap';
-import { getDestinations, PublishDestination } from '@/lib/api';
+import { getDestinations, PublishDestination, listInstagramAccounts, InstagramAccount } from '@/lib/api';
 
 export interface ProcessVideoConfig {
-  clipsCount?: number;
+  clipsCount?: number | null;
   clipMode: 'ai_highlights' | 'equal_split';
-  maxClipDuration: number;
+  maxClipDuration: number | 'auto';
   reframeMode: string;
   hookTitle: boolean;
   enableBroll: boolean;
   enableHook: boolean;
   targetLanguage: string;
-  targetDuration?: number;
+  targetDuration?: number | 'auto';
   segmentationStrategy?: string;
   destinationIds?: string[];
+  destinationInstagramAccountIds?: string[];
 }
 
 export interface ProcessVideoModalProps {
@@ -28,20 +29,22 @@ export interface ProcessVideoModalProps {
   isPendingBatch?: boolean;
   batchUrlsCount?: number;
   sourceDuration?: number;
-  initialClipsCount?: number;
+  initialClipsCount?: number | null;
   initialClipMode?: 'ai_highlights' | 'equal_split';
-  initialDuration?: number;
+  initialDuration?: number | 'auto';
   initialLayout?: string;
   initialHookTitle?: boolean;
   initialEnableBroll?: boolean;
   initialEnableHook?: boolean;
   initialTargetLanguage?: string;
   initialDestinationIds?: string[];
+  initialDestinationInstagramAccountIds?: string[];
   isSubmitting?: boolean;
   errorMessage?: string;
 }
 
-const DURATION_OPTIONS = [
+const DURATION_OPTIONS: { value: number | 'auto'; label: string; badge?: string; badgeColor?: string; hint?: string }[] = [
+  { value: 'auto', label: '🤖 Auto', badge: '15-60s', badgeColor: '#10b981', hint: 'Dynamic story arc boundary determined by AI (15-60s)' },
   { value: 15, label: '15s' },
   { value: 30, label: '30s' },
   { value: 45, label: '45s' },
@@ -85,14 +88,16 @@ export default function ProcessVideoModal({
   initialEnableHook = false,
   initialTargetLanguage = 'none',
   initialDestinationIds = [],
+  initialDestinationInstagramAccountIds = [],
   isSubmitting = false,
   errorMessage = '',
 }: ProcessVideoModalProps) {
   // Local draft state
   const [clipsCount, setClipsCount] = useState<number>(initialClipsCount || 5);
+  const [isAutoClips, setIsAutoClips] = useState<boolean>(initialClipsCount === null || initialClipsCount === undefined);
   const [customClips, setCustomClips] = useState<string>('');
   const [clipMode, setClipMode] = useState<'ai_highlights' | 'equal_split'>(initialClipMode);
-  const [maxClipDuration, setMaxClipDuration] = useState<number>(initialDuration);
+  const [maxClipDuration, setMaxClipDuration] = useState<number | 'auto'>(initialDuration || (initialClipsCount === null ? 'auto' : 49));
   const [reframeMode, setReframeMode] = useState<string>(initialLayout);
   const [hookTitle, setHookTitle] = useState<boolean>(initialHookTitle);
   const [enableBroll, setEnableBroll] = useState<boolean>(initialEnableBroll);
@@ -102,6 +107,8 @@ export default function ProcessVideoModal({
   const [thumbnailError, setThumbnailError] = useState<boolean>(false);
   const [destinations, setDestinations] = useState<PublishDestination[]>([]);
   const [selectedDestinationIds, setSelectedDestinationIds] = useState<string[]>(initialDestinationIds);
+  const [instagramAccounts, setInstagramAccounts] = useState<InstagramAccount[]>([]);
+  const [selectedInstagramAccountIds, setSelectedInstagramAccountIds] = useState<string[]>(initialDestinationInstagramAccountIds);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,6 +119,15 @@ export default function ProcessVideoModal({
         }
       })
       .catch((err) => console.error('Failed to load destinations in ProcessVideoModal:', err));
+
+    listInstagramAccounts()
+      .then((accs) => {
+        if (!cancelled && Array.isArray(accs)) {
+          setInstagramAccounts(accs.filter((a) => a.is_active && !a.is_test));
+        }
+      })
+      .catch((err) => console.error('Failed to load Instagram accounts in ProcessVideoModal:', err));
+
     return () => {
       cancelled = true;
     };
@@ -125,9 +141,10 @@ export default function ProcessVideoModal({
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       setClipsCount(initialClipsCount || 5);
+      setIsAutoClips(initialClipsCount === null);
       setCustomClips('');
       setClipMode(initialClipMode);
-      setMaxClipDuration(initialDuration);
+      setMaxClipDuration(initialDuration || (initialClipsCount === null ? 'auto' : 49));
       setReframeMode(initialLayout);
       setHookTitle(initialHookTitle);
       setEnableBroll(initialEnableBroll);
@@ -182,9 +199,13 @@ export default function ProcessVideoModal({
     const parts: string[] = [];
     if (clipMode === 'equal_split') {
       parts.push(`Equal Split · ≤${maxClipDuration}s max limit · Equal duration full coverage`);
+    } else if (isAutoClips) {
+      parts.push('🤖 Auto (Let AI Decide)');
+      parts.push(maxClipDuration === 'auto' ? 'Auto (15-60s)' : `Up to ${maxClipDuration}s`);
+      parts.push('Quality Highlights');
     } else {
       parts.push(`${effectiveClipsCount || 5} clips`);
-      parts.push(`Up to ${maxClipDuration}s`);
+      parts.push(maxClipDuration === 'auto' ? 'Auto (15-60s)' : `Up to ${maxClipDuration}s`);
       parts.push('AI Highlights');
     }
     parts.push(`${layoutDisplayName} layout`);
@@ -212,8 +233,9 @@ export default function ProcessVideoModal({
 
   const handleStartProcessing = () => {
     if (isSubmitting) return;
+    // clipsCount: clipMode === 'equal_split' ? undefined : (effectiveClipsCount || 5)
     onConfirm({
-      clipsCount: clipMode === 'equal_split' ? undefined : (effectiveClipsCount || 5),
+      clipsCount: clipMode === 'equal_split' ? undefined : (isAutoClips ? null : (effectiveClipsCount || 5)),
       clipMode,
       maxClipDuration,
       reframeMode,
@@ -224,6 +246,7 @@ export default function ProcessVideoModal({
       targetDuration: clipMode === 'equal_split' ? maxClipDuration : undefined,
       segmentationStrategy: clipMode === 'equal_split' ? 'equal_splits' : undefined,
       destinationIds: selectedDestinationIds.length > 0 ? selectedDestinationIds : undefined,
+      destinationInstagramAccountIds: selectedInstagramAccountIds.length > 0 ? selectedInstagramAccountIds : undefined,
     });
   };
 
@@ -554,11 +577,21 @@ export default function ProcessVideoModal({
                     role="radio"
                     aria-checked={isSelected}
                     tabIndex={0}
-                    onClick={() => setClipMode(mode.id as any)}
+                    onClick={() => {
+                      const newMode = mode.id as any;
+                      setClipMode(newMode);
+                      if (newMode === 'equal_split' && maxClipDuration === 'auto') {
+                        setMaxClipDuration(49);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === ' ' || e.key === 'Enter') {
                         e.preventDefault();
-                        setClipMode(mode.id as any);
+                        const newMode = mode.id as any;
+                        setClipMode(newMode);
+                        if (newMode === 'equal_split' && maxClipDuration === 'auto') {
+                          setMaxClipDuration(49);
+                        }
                       }
                     }}
                     style={{
@@ -634,14 +667,56 @@ export default function ProcessVideoModal({
             {clipMode === 'ai_highlights' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {/* Presets Grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAutoClips(true);
+                      setCustomClips('');
+                      if ((clipMode as string) !== 'equal_split') {
+                        setMaxClipDuration('auto');
+                      }
+                    }}
+                    style={{
+                      padding: '10px 4px',
+                      borderRadius: 10,
+                      border: isAutoClips ? '2px solid #7c6cf0' : '1px solid rgba(255, 255, 255, 0.08)',
+                      background: isAutoClips ? 'rgba(124, 108, 240, 0.25)' : 'rgba(14, 21, 38, 0.6)',
+                      color: isAutoClips ? '#ffffff' : '#cbd5e1',
+                      fontWeight: 700,
+                      fontSize: 13,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      fontFamily: "'Space Grotesk', sans-serif",
+                      boxShadow: isAutoClips ? '0 0 14px rgba(124, 108, 240, 0.3)' : 'none',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <span>🤖 Auto</span>
+                    <div
+                      style={{
+                        fontSize: 9,
+                        fontWeight: 600,
+                        color: isAutoClips ? '#c7d2fe' : '#64748b',
+                        marginTop: 2,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      AI Decides
+                    </div>
+                  </button>
                   {[2, 3, 5, 8, 10].map((num) => {
-                    const isSelected = clipsCount === num && customClips === '';
+                    const isSelected = !isAutoClips && clipsCount === num && customClips === '';
                     return (
                       <button
                         key={num}
                         type="button"
                         onClick={() => {
+                          setIsAutoClips(false);
                           setClipsCount(num);
                           setCustomClips('');
                         }}
@@ -701,6 +776,7 @@ export default function ProcessVideoModal({
                       onChange={(e) => {
                         const val = e.target.value;
                         setCustomClips(val);
+                        setIsAutoClips(false);
                       }}
                       style={{
                         width: 80,
@@ -809,7 +885,7 @@ export default function ProcessVideoModal({
                       Maximum Clip Limit
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#a5b4fc', marginTop: 2 }}>
-                      {maxClipDuration} seconds max
+                      {maxClipDuration === 'auto' ? 'Auto (15-60s)' : `${maxClipDuration} seconds max`}
                     </div>
                   </div>
 
@@ -825,7 +901,7 @@ export default function ProcessVideoModal({
                       Calculated Clip Count
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', marginTop: 2 }}>
-                      {sourceDuration ? `${Math.ceil(sourceDuration / maxClipDuration)} equal clips` : 'Auto-calculated'}
+                      {sourceDuration && typeof maxClipDuration === 'number' ? `${Math.ceil(sourceDuration / maxClipDuration)} equal clips` : 'Auto-calculated'}
                     </div>
                   </div>
 
@@ -875,14 +951,17 @@ export default function ProcessVideoModal({
               </p>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
               {DURATION_OPTIONS.map((opt) => {
                 const isSelected = maxClipDuration === opt.value;
+                const isLockedByAutoClips = isAutoClips && opt.value !== 'auto';
+                const isDisabled = (clipMode === 'equal_split' && opt.value === 'auto') || isLockedByAutoClips;
                 return (
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setMaxClipDuration(opt.value)}
+                    disabled={isDisabled}
+                    onClick={() => !isDisabled && setMaxClipDuration(opt.value)}
                     style={{
                       padding: '10px 0',
                       borderRadius: 10,
@@ -891,7 +970,8 @@ export default function ProcessVideoModal({
                       color: isSelected ? '#ffffff' : '#cbd5e1',
                       fontWeight: 700,
                       fontSize: 14,
-                      cursor: 'pointer',
+                      cursor: isDisabled ? 'not-allowed' : 'pointer',
+                      opacity: isDisabled ? 0.35 : 1,
                       transition: 'all 0.15s ease',
                       boxShadow: isSelected ? '0 0 12px rgba(124, 108, 240, 0.25)' : 'none',
                     }}
@@ -914,6 +994,16 @@ export default function ProcessVideoModal({
                 );
               })}
             </div>
+
+            {isAutoClips ? (
+              <p style={{ fontSize: 11, color: '#10b981', marginTop: 6, fontStyle: 'italic' }}>
+                🤖 Auto duration locked: AI dynamically determines the natural story arc boundary (15–60s) for all genuine viral moments.
+              </p>
+            ) : maxClipDuration === 'auto' ? (
+              <p style={{ fontSize: 11, color: '#38bdf8', marginTop: 6, fontStyle: 'italic' }}>
+                🤖 Auto duration: AI dynamically determines natural length (15–60s) for your {customClips || clipsCount || 5} clips.
+              </p>
+            ) : null}
 
             {maxClipDuration === 49 && (
               <p style={{ fontSize: 11, color: '#94a3b8', marginTop: 6, fontStyle: 'italic' }}>
@@ -968,13 +1058,13 @@ export default function ProcessVideoModal({
             id="process-video-destinations-section"
             style={{
               background: 'rgba(14, 21, 38, 0.6)',
-              border: selectedDestinationIds.length > 0 ? '1px solid rgba(124, 108, 240, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)',
+              border: (selectedDestinationIds.length > 0 || selectedInstagramAccountIds.length > 0) ? '1px solid rgba(124, 108, 240, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)',
               borderRadius: 14,
               padding: '16px 20px',
               transition: 'border-color 0.15s ease',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
               <div>
                 <label
                   style={{
@@ -994,23 +1084,26 @@ export default function ProcessVideoModal({
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: 4,
-                      background: selectedDestinationIds.length > 0 ? 'rgba(124, 108, 240, 0.25)' : 'rgba(255, 255, 255, 0.06)',
-                      color: selectedDestinationIds.length > 0 ? '#c7d2fe' : '#94a3b8',
+                      background: (selectedDestinationIds.length > 0 || selectedInstagramAccountIds.length > 0) ? 'rgba(124, 108, 240, 0.25)' : 'rgba(255, 255, 255, 0.06)',
+                      color: (selectedDestinationIds.length > 0 || selectedInstagramAccountIds.length > 0) ? '#c7d2fe' : '#94a3b8',
                     }}
                   >
-                    {selectedDestinationIds.length === 0
+                    {selectedDestinationIds.length === 0 && selectedInstagramAccountIds.length === 0
                       ? 'No destination (manual)'
-                      : `${selectedDestinationIds.length} selected`}
+                      : `${selectedDestinationIds.length} YT · ${selectedInstagramAccountIds.length} IG selected`}
                   </span>
                 </label>
                 <p style={{ fontSize: 12, color: '#94a3b8', margin: '3px 0 0' }}>
-                  Select one or multiple destinations. Each channel's outro is applied automatically upon publishing.
+                  Select YouTube channels and/or Instagram accounts. Outros and Visual Frame-Aware SEO are applied automatically upon publishing.
                 </p>
               </div>
-              {selectedDestinationIds.length > 0 && (
+              {(selectedDestinationIds.length > 0 || selectedInstagramAccountIds.length > 0) && (
                 <button
                   type="button"
-                  onClick={() => setSelectedDestinationIds([])}
+                  onClick={() => {
+                    setSelectedDestinationIds([]);
+                    setSelectedInstagramAccountIds([]);
+                  }}
                   style={{
                     background: 'none',
                     border: 'none',
@@ -1026,63 +1119,142 @@ export default function ProcessVideoModal({
               )}
             </div>
 
-            {destinations.length === 0 ? (
-              <p style={{ fontSize: 12, color: '#64748b', fontStyle: 'italic', margin: 0 }}>
-                No destination channels connected. Connect channels in YouTube Channels to publish automatically.
-              </p>
-            ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-                  gap: 8,
-                  maxHeight: 180,
-                  overflowY: 'auto',
-                  marginTop: 8,
-                }}
-              >
-                {destinations.map((d) => {
-                  const isChecked = selectedDestinationIds.includes(d.id);
-                  return (
-                    <label
-                      key={d.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 12px',
-                        borderRadius: 8,
-                        background: isChecked ? 'rgba(124, 108, 240, 0.15)' : 'rgba(255, 255, 255, 0.03)',
-                        border: isChecked ? '1px solid rgba(124, 108, 240, 0.4)' : '1px solid rgba(255, 255, 255, 0.06)',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {
-                          setSelectedDestinationIds((prev) =>
-                            isChecked ? prev.filter((id) => id !== d.id) : [...prev, d.id]
-                          );
-                        }}
-                        style={{ accentColor: '#7c6cf0', cursor: 'pointer' }}
-                      />
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 12, fontWeight: 600, color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {d.channel_name || 'Destination Channel'}
-                        </div>
-                        <div style={{ fontSize: 10, color: d.has_outro ? '#34d399' : '#64748b' }}>
-                          {d.has_outro
-                            ? `${d.outro?.outro_type === 'image' ? 'Image Outro' : 'Video Outro'} · ${d.outro?.duration_seconds ?? 3}s`
-                            : 'No Outro'}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
+            {/* YouTube Destination Channels */}
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>▶️ YouTube Channels</span>
+                <span style={{ fontSize: 10.5, color: '#94a3b8' }}>({selectedDestinationIds.length} selected)</span>
               </div>
-            )}
+              {destinations.length === 0 ? (
+                <p style={{ fontSize: 12, color: '#64748b', fontStyle: 'italic', margin: 0 }}>
+                  No YouTube destination channels connected. Connect channels in YouTube Channels to publish automatically.
+                </p>
+              ) : (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                    gap: 8,
+                    maxHeight: 150,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {destinations.map((d) => {
+                    const isChecked = selectedDestinationIds.includes(d.id);
+                    return (
+                      <label
+                        key={d.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          background: isChecked ? 'rgba(124, 108, 240, 0.15)' : 'rgba(255, 255, 255, 0.03)',
+                          border: isChecked ? '1px solid rgba(124, 108, 240, 0.4)' : '1px solid rgba(255, 255, 255, 0.06)',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {
+                            setSelectedDestinationIds((prev) =>
+                              isChecked ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                            );
+                          }}
+                          style={{ accentColor: '#7c6cf0', cursor: 'pointer' }}
+                        />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {d.channel_name || 'Destination Channel'}
+                          </div>
+                          <div style={{ fontSize: 10, color: d.has_outro ? '#34d399' : '#64748b' }}>
+                            {d.has_outro
+                              ? `${d.outro?.outro_type === 'image' ? 'Image Outro' : 'Video Outro'} · ${d.outro?.duration_seconds ?? 3}s`
+                              : 'No Outro'}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Instagram Destination Accounts */}
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>📸 Instagram Accounts</span>
+                <span style={{ fontSize: 10.5, color: '#94a3b8' }}>({selectedInstagramAccountIds.length} selected)</span>
+              </div>
+              {instagramAccounts.length === 0 ? (
+                <p style={{ fontSize: 12, color: '#64748b', fontStyle: 'italic', margin: 0 }}>
+                  No Instagram professional accounts connected. Connect accounts in Publish Channels to dispatch Reels.
+                </p>
+              ) : (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                    gap: 8,
+                    maxHeight: 150,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {instagramAccounts.map((acc) => {
+                    const isChecked = selectedInstagramAccountIds.includes(acc.id);
+                    return (
+                      <label
+                        key={acc.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          background: isChecked ? 'rgba(236, 72, 153, 0.15)' : 'rgba(255, 255, 255, 0.03)',
+                          border: isChecked ? '1px solid rgba(236, 72, 153, 0.4)' : '1px solid rgba(255, 255, 255, 0.06)',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {
+                            setSelectedInstagramAccountIds((prev) =>
+                              isChecked ? prev.filter((id) => id !== acc.id) : [...prev, acc.id]
+                            );
+                          }}
+                          style={{ accentColor: '#ec4899', cursor: 'pointer' }}
+                        />
+                        {acc.profile_picture_url ? (
+                          <img
+                            src={acc.profile_picture_url}
+                            alt=""
+                            style={{ width: 24, height: 24, borderRadius: '50%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 700 }}>
+                            {(acc.username || 'I').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            @{acc.username}
+                          </div>
+                          <div style={{ fontSize: 10, color: '#10b981' }}>
+                            ● Connected {acc.account_name ? `(${acc.account_name})` : ''}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 7. Optional Enhancements (Collapsible Progressive Disclosure) */}

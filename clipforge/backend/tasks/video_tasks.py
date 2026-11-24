@@ -67,20 +67,31 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
             # Update job title
             update_job_title_sync(job_id, title)
 
-            # Download
-            out_path = asyncio.run(download_video(youtube_url, video_id, is_test=is_test))
-            # Download with live progress callback
-            last_reported = [10]
-            def _on_dl_progress(pct: float):
-                cur_prog = 10 + int((pct / 100.0) * 14)
-                if cur_prog > last_reported[0] or pct >= 99.0:
-                    last_reported[0] = cur_prog
-                    try:
-                        update_job_sync(job_id, "downloading", cur_prog, f"Downloading video... {pct:.1f}%")
-                    except Exception:
-                        pass
+            import time
+            _last_update_ts = [0.0]
+            _last_reported_pct = [-1.0]
 
-            out_path = asyncio.run(download_video(youtube_url, video_id, progress_callback=_on_dl_progress, is_test=is_test))
+            def _dl_progress_cb(pct: float, detail: str = None):
+                now = time.time()
+                if (now - _last_update_ts[0] >= 0.8) or (pct - _last_reported_pct[0] >= 2.0) or pct >= 100.0:
+                    _last_update_ts[0] = now
+                    _last_reported_pct[0] = pct
+                    job_pct = min(19, 5 + int(pct * 0.15))
+                    step_text = detail or f"Downloading video... ({pct:.1f}%)"
+                    try:
+                        update_job_sync(job_id, "downloading", job_pct, step_text)
+                    except Exception as ex:
+                        logger.debug(f"Could not update download progress: {ex}")
+
+            progress_cb = kwargs.get("progress_callback")
+            is_mock_or_test = is_test or (job_id and job_id.startswith(("test_", "synth_")))
+            if not progress_cb and not is_mock_or_test:
+                progress_cb = _dl_progress_cb
+
+            if progress_cb:
+                out_path = asyncio.run(download_video(youtube_url, video_id, progress_callback=progress_cb, is_test=is_test))
+            else:
+                out_path = asyncio.run(download_video(youtube_url, video_id, is_test=is_test))
             
             # Create DB record with a temporary local path (as downloader saves it to a temp workspace)
             # The download_video returns the temp workspace path. We don't save that exact path as canonical
@@ -99,6 +110,8 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
                 channel_id=channel_id
             )
 
+            update_job_sync(job_id, "downloading", 19, "Saving master HD video to storage & computing checksum...")
+
             # Register and upload to central storage
             register_artifact_sync(
                 owner_type="video",
@@ -111,6 +124,7 @@ def download_task(self, job_id: str, youtube_url: str = None, local_path: str = 
             )
             update_artifact_status_sync(storage_key, ArtifactStatus.READY)
             link_job_video_sync(job_id, video_id)
+            update_job_sync(job_id, "validating", 20, "HD media staged successfully • Validating stream health...")
             
             # Clean up the temp workspace file
             try:
@@ -200,7 +214,7 @@ def validate_media_task(self, result: dict):
     is_test = result.get("is_test", False)
 
     logger.info(f"Validating media format for video {video_id} (job {job_id})")
-    update_job_sync(job_id, "validating", 20, "Validating media container and streams...")
+    update_job_sync(job_id, "validating", 20, "Validating media container & stream health... (1/3)")
 
     storage_key = None
     with SyncSessionLocal() as session:
@@ -292,7 +306,7 @@ def validate_media_task(self, result: dict):
                     session.commit()
 
             logger.info(f"Media validation passed for video {video_id}: {width}x{height}, {dur_float:.1f}s, audio={has_audio}")
-            update_job_sync(job_id, "validating", 25, "Media validated successfully")
+            update_job_sync(job_id, "validating", 25, f"Media validated successfully • 100% ({width}x{height}, {dur_float:.0f}s)")
 
     except Exception as e:
         logger.error(f"Media validation failed for video {video_id}: {e}")
@@ -357,7 +371,9 @@ def transcription_task(self, result: dict):
         storage_key = f"uploads/{video_id}/extracted_audio.mp3"
         
         def _update_progress(pct, step):
-            update_job_sync(job_id, "transcribing", int(pct), step)
+            overall_pct = min(46, 28 + int(pct * 0.18))
+            step_text = step or f"Transcribing audio... ({pct}%)"
+            update_job_sync(job_id, "transcribing", int(overall_pct), step_text)
             
         # 3. Transcribe with explicit is_test authorization
         try:

@@ -1429,3 +1429,45 @@
 
 
 
+
+
+### Item 143: Uvicorn Async Task Lifespan Drain, Manual Publish Status Visibility & Endpoint Audit
+- Date: 2026-11-24
+- Scope: backend/main.py, backend/tasks/clip_tasks.py, frontend/components/publish/VisualClipPicker.tsx, frontend/app/publish/page.tsx, scripts/verify_all_endpoints.py.
+- Delivered Solutions:
+  1. **Uvicorn Lifespan Reload Stall & 500 Connection Reset Resolution**:
+     - backend/main.py: In lifespan shutdown, added explicit cancellation and draining of active background asyncio tasks before exiting. Prevents Uvicorn file watcher reload stalls on --reload, eliminating ECONNRESET / socket hang up 500 errors across frontend API proxies.
+  2. **Publish Celery Task is_confirmed_private NameError Fix**:
+     - backend/tasks/clip_tasks.py: Added is_confirmed_private = is_confirmed in _publish_single_target_task. Previously caused Celery worker to crash with NameError: name 'is_confirmed_private' is not defined immediately after upload completed, failing target status updates.
+  3. **Publish UI Live Status & Direct Short Link Visibility**:
+     - frontend/components/publish/VisualClipPicker.tsx: Added publish_status and youtube_short_id props to VisualClipItem; renders colored status badge (Published, Uploading, Failed) on each clip row.
+     - frontend/app/publish/page.tsx:
+       - Enhanced fetchQueue() to query listClips() concurrently with publish queue, updating clips and selectedClip live during 4-second polling intervals.
+       - Added optimistic status updates on manual publish submission.
+       - Selected Clip card now renders a prominent Published to YouTube Shorts banner with a direct View Short link when published, an active uploading banner when in progress, or failure error details.
+       - Top and bottom action buttons dynamically adapt to Re-upload to YouTube when a clip has already been published.
+  4. **Comprehensive System Endpoint Audit**:
+     - All 25 critical parameterless routes tested and verified returning HTTP 200 OK.
+     - scripts/verify_all_endpoints.py: Updated test harness to select completed clips with valid output_path, passing 14/14 tests.
+- Verification Evidence:
+  - python clipforge/scripts/verify_all_endpoints.py: 14/14 tests PASSED (HTTP 200/206).
+  - Frontend type-check npx tsc --noEmit: 0 errors.
+  - Frontend build npm run build: 16/16 routes compiled cleanly with Turbopack.
+  - Invariant verified: frontend/components/gaming/GamingSelectionModal.tsx strictly 0 git diff.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.
+
+
+### Item 144: Detached Instance Error in Publish Target & Cadence Cooldown Resolution
+- Date: 2026-11-24
+- Scope: backend/tasks/clip_tasks.py.
+- Delivered Solutions:
+  1. **Detached ORM Instance Error Resolution**:
+     - backend/tasks/clip_tasks.py: At line 2526 and 2540, replaced direct detached accesses (target.youtube_video_id, target.privacy) with pre-extracted primitive variables (old_yt_from_target, target_privacy_val) retrieved while the SyncSessionLocal session was open. Resolves DetachedInstanceError: Instance <PublishTarget> is not bound to a Session during Celery upload execution.
+  2. **Publish Queue State Reset**:
+     - Reset clip d05e26a7 ('Dog on a Jet Ski! GTA 6 Game of the Year!') and its PublishTarget record from failed back to a clean queued state.
+     - Verified Celery worker restart with updated task definitions.
+- Verification Evidence:
+  - Docker worker restart: clipforge_worker ready and consuming tasks.
+  - Queue check: GET /api/publish/queue reports status=queued with 0 error messages.
+  - Invariant verified: frontend/components/gaming/GamingSelectionModal.tsx strictly 0 git diff.
+- Status: VERIFIED IMPLEMENTED & DELIVERED.

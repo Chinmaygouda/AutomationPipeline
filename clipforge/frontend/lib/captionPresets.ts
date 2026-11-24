@@ -190,6 +190,9 @@ export const REMOTION_CAPTION_PRESETS: CaptionPresetMetadata[] = [
 export function resolveCaptionStyleId(val: string | undefined | null): string {
   if (!val) return 'hormozi';
   const clean = val.toLowerCase().trim();
+  if (clean === 'none' || clean === 'disabled' || clean === 'off' || clean === 'false') {
+    return 'none';
+  }
   for (const preset of CANONICAL_CAPTION_PRESETS) {
     if (preset.id === clean || preset.aliases.includes(clean)) {
       return preset.id;
@@ -207,7 +210,13 @@ export function resolveCaptionStyleId(val: string | undefined | null): string {
  * Formats a caption style ID into a user-friendly label (e.g. for badges).
  */
 export function formatCaptionStyleName(val: string | undefined | null): string {
+  if (val && ['none', 'disabled', 'off', 'false'].includes(val.toLowerCase().trim())) {
+    return 'No Captions (Disabled)';
+  }
   const resolved = resolveCaptionStyleId(val);
+  if (resolved === 'none') {
+    return 'No Captions (Disabled)';
+  }
   const found =
     CANONICAL_CAPTION_PRESETS.find((p) => p.id === resolved) ||
     REMOTION_CAPTION_PRESETS.find((p) => p.id === resolved);

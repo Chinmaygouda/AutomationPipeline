@@ -170,6 +170,14 @@ async def lifespan(app: FastAPI):
     # Shutdown
     scheduler.shutdown(wait=False)
     print("[ClipForge] Scheduler stopped")
+    try:
+        loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
+        for task in asyncio.all_tasks(loop):
+            if task is not current_task and not task.done():
+                task.cancel()
+    except Exception as e:
+        print(f"[ClipForge] Task shutdown note: {e}")
 
 
 # ── App Instance ────────────────────────────────────────────────────────────
@@ -191,6 +199,7 @@ if isinstance(cors_origins, str):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=getattr(settings, "CORS_ORIGIN_REGEX", None),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -225,6 +234,15 @@ try:
     app.include_router(captions_router)
 except ImportError:
     print("[ClipForge] Caption Studio routes not available")
+
+# Instagram Publishing & Media Staging Bridge Routes (Milestone 3 & 4)
+try:
+    from backend.api.routes.instagram import router as instagram_router
+    app.include_router(instagram_router, prefix="/api/instagram")
+    from backend.services.media_bridge import router as media_bridge_router
+    app.include_router(media_bridge_router)
+except ImportError as e:
+    print(f"[ClipForge] Instagram routes not available: {e}")
 
 # ── Quarantine Protection Route (Registered BEFORE static mount) ────────────
 @app.api_route(
@@ -265,25 +283,34 @@ async def health():
     async def _check_redis_and_worker():
         r = None
         r_status = "unknown"
-        w_status = "unknown"
+        w_status = "offline"
         try:
             r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1.5)
             await asyncio.wait_for(r.ping(), timeout=1.5)
             r_status = "ok"
 
-            # Check for active worker queues/keys (e.g. _kombu.binding.celery or celery*)
-            keys = await asyncio.wait_for(r.keys("_kombu*"), timeout=1.0)
-            if not keys:
-                keys = await asyncio.wait_for(r.keys("celery*"), timeout=1.0)
-            w_status = "online" if keys else "offline"
+            # Actively ping Celery workers instead of relying on stale Redis keys
+            def _ping_worker():
+                try:
+                    from backend.tasks.celery_app import celery_app
+                    insp = celery_app.control.inspect(timeout=0.6)
+                    pings = insp.ping()
+                    return "online" if pings else "offline"
+                except Exception:
+                    return "offline"
+
+            try:
+                w_status = await asyncio.wait_for(asyncio.to_thread(_ping_worker), timeout=1.0)
+            except Exception:
+                w_status = "offline"
         except asyncio.TimeoutError:
             if r_status != "ok":
                 r_status = "timeout"
-            w_status = "timeout"
+            w_status = "offline"
         except Exception as e:
             if r_status != "ok":
                 r_status = f"error: {str(e)}"
-            w_status = f"error: {str(e)}"
+            w_status = "offline"
         finally:
             if r is not None:
                 await r.aclose()

@@ -120,7 +120,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             "--dump-json",
             "--no-playlist",
             "--quiet",
-            "--extractor-args", "youtube:player_client=android,web",
+            "--extractor-args", "youtube:player_client=visionos,web",
         ]
         cmd_info.extend(get_yt_dlp_base_args())
         cmd_info.append(youtube_url)
@@ -208,6 +208,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         try:
             url_cmd = [
                 "yt-dlp",
+                "--extractor-args", "youtube:player_client=visionos,web",
+                "-f", "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best",
                 "-g",
                 "--no-playlist",
             ]
@@ -261,6 +263,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     "-ss", str(seek_offset), "-i", audio_m3u8,
                     "-t", str(download_target_dur),
                     "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
                     "-map", "0:v:0",
                     "-map", "1:a:0",
                     "-progress", "pipe:1",
@@ -274,6 +277,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     "-i", primary_m3u8,
                     "-t", str(download_target_dur),
                     "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
                     "-progress", "pipe:1",
                     "-nostats",
                     str(segment_video_path)
@@ -361,6 +365,10 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                             logger.warning(f"[LiveStreamTask] Download stalled for >90s with {part_dur:.1f}s captured. Proceeding with captured media.")
                             proc.terminate()
                             break
+                        if (now - last_advance_time) > 120.0:
+                            logger.warning(f"[LiveStreamTask] Download hard stall timeout (>120s without advance, captured {part_dur:.1f}s). Terminating process.")
+                            proc.terminate()
+                            break
 
                 proc.wait(timeout=10)
             except Exception as loop_err:
@@ -383,6 +391,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 segment_video_path.unlink(missing_ok=True)
             dl_cmd = [
                 "yt-dlp",
+                "--extractor-args", "youtube:player_client=visionos,web",
                 "--no-playlist",
                 "--live-from-start",
                 "-f", "best[height<=1080]/bestvideo[height<=1080]+bestaudio/best",
@@ -464,19 +473,27 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             return
 
         # 5. Extract audio for transcription
-        with SyncSessionLocal() as session:
-            job = session.query(LiveStreamJob).filter_by(id=job_id).first()
-            if job:
-                job.current_step = "Extracting audio and transcribing speech..."
-                job.updated_at = datetime.now(timezone.utc)
-                session.commit()
+        def _update_livestream_progress(step_msg: str):
+            try:
+                with SyncSessionLocal() as session:
+                    j = session.query(LiveStreamJob).filter_by(id=job_id).first()
+                    if j:
+                        j.current_step = step_msg
+                        j.updated_at = datetime.now(timezone.utc)
+                        session.commit()
+            except Exception as up_err:
+                logger.debug(f"[LiveStreamTask] Progress update note: {up_err}")
+
+        _update_livestream_progress("Extracting audio track • 10% (FFmpeg MP3)")
 
         ffmpeg_audio_cmd = [
             "ffmpeg", "-y",
             "-i", str(segment_video_path),
-            "-vn",
+            "-vn", "-sn",
             "-acodec", "libmp3lame",
-            "-q:a", "4",
+            "-ac", "1",
+            "-ar", "16000",
+            "-b:a", getattr(settings, "AUDIO_EXTRACTION_BITRATE", "32k"),
             str(audio_path)
         ]
         subprocess.run(ffmpeg_audio_cmd, capture_output=True, text=True, timeout=120)
@@ -484,7 +501,11 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
         transcript_data = {}
         if audio_path.exists() and audio_path.stat().st_size > 0:
             try:
-                transcript_data = transcribe_video(audio_path)
+                _update_livestream_progress("Transcribing speech with AI • 20% (Initializing...)")
+                transcript_data = transcribe_video(
+                    audio_path,
+                    update_fn=lambda pct, msg: _update_livestream_progress(msg)
+                )
             except Exception as tr_err:
                 logger.warning(f"[LiveStreamTask] Transcription warning: {tr_err}")
                 transcript_data = {"segments": [], "text": ""}
@@ -494,6 +515,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
 
         transcript_segments = transcript_data.get("segments", [])
         transcript_text = transcript_data.get("text", "").strip()
+
+        _update_livestream_progress(f"Speech transcription complete • 100% ({len(transcript_segments)} speech segments)")
 
         # Dead air / silence detection (skip starting wallpapers / muted countdown screens)
         mean_vol = check_audio_level(audio_path)
@@ -515,12 +538,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             return
 
         # 6. Candidate Highlight Selection
-        with SyncSessionLocal() as session:
-            job = session.query(LiveStreamJob).filter_by(id=job_id).first()
-            if job:
-                job.current_step = "AI is analyzing highlights and viral moments..."
-                job.updated_at = datetime.now(timezone.utc)
-                session.commit()
+        _update_livestream_progress("AI viral moment detection • 10% (Scanning transcript...)")
 
         # Count existing clips for this job video
         total_clips_existing = 0
@@ -529,7 +547,11 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 total_clips_existing = session.query(Clip).filter_by(video_id=video_id).count()
 
         # Target clips to generate for this segment batch: generate requested clips count per cycle
-        target_clips_for_batch = max(1, clips_count)
+        is_auto_clips = (job.clips_count is None or str(job.clips_count).lower() in ("auto", "null", "none", "0"))
+        if is_auto_clips:
+            target_clips_for_batch = 10  # Upper bound safety cap for Auto mode
+        else:
+            target_clips_for_batch = max(1, clips_count)
 
         selected_clip_windows = []
         target_clip_len = 40.0  # 40-second shorts
@@ -564,14 +586,86 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         "title": f"{video_title} - Highlight {format_seconds(start_sec + c_start)}"
                     })
         else:
-            # AI Highlights: scan transcript across the entire 20-min footage and rank by engagement
+            # AI Highlights: multimodal acoustic energy + speech pause snapping + action detection
+            from backend.services.energy_detector import (
+                extract_audio_energy_curve,
+                detect_natural_speech_pauses,
+                find_prominent_energy_peaks,
+                snap_to_nearest_pause
+            )
+
+            energy_curve = None
+            speech_pauses = []
+            if audio_path and Path(audio_path).exists():
+                try:
+                    energy_curve = extract_audio_energy_curve(Path(audio_path))
+                    speech_pauses = detect_natural_speech_pauses(Path(audio_path))
+                except Exception as e:
+                    logger.warning(f"[LiveStreamTask] Acoustic analysis note: {e}")
+
             all_candidates = []
+
+            # 1. Loudness Peak Anchored Highlights (screams, laughter, hype, car crashes, clutches)
+            if energy_curve is not None and len(energy_curve) > 10:
+                try:
+                    peaks = find_prominent_energy_peaks(energy_curve, prominence_db=5.0, min_distance_steps=30, max_peaks=12)
+                    for p_idx in peaks:
+                        peak_sec = p_idx * 0.5
+                        # Anchor window around the peak: 10s lead-up, rest reaction
+                        raw_c_start = max(0.0, peak_sec - 10.0)
+                        raw_c_end = min(actual_duration, raw_c_start + target_clip_len)
+                        
+                        # Snap boundaries to natural speech breath pauses
+                        c_start = snap_to_nearest_pause(raw_c_start, speech_pauses, max_drift_sec=3.0, prefer_end=False)
+                        c_end = snap_to_nearest_pause(raw_c_end, speech_pauses, max_drift_sec=3.0, prefer_end=True)
+                        if not (15.0 <= (c_end - c_start) <= 60.0):
+                            c_start = raw_c_start
+                            c_end = raw_c_end
+
+                        matching_speech = [
+                            s for s in transcript_segments
+                            if (s.get("start", 0) >= c_start - 2.0 and s.get("end", 0) <= c_end + 2.0)
+                        ]
+                        snippet = " ".join(s.get("text", "") for s in matching_speech).strip()
+                        if not snippet:
+                            snippet = f"High-energy gaming highlight at {format_seconds(start_sec + c_start)}"
+
+                        virality_boost = 0.8 if any(kw in snippet.lower() for kw in [
+                            "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam", "no way"
+                        ]) else 0.0
+                        exclamation_boost = 0.5 if ("!" in snippet or "?" in snippet) else 0.0
+
+                        # Calculate loudness peak strength
+                        peak_val = float(energy_curve[p_idx])
+                        median_val = float(np.median(energy_curve))
+                        loudness_diff = max(0.0, peak_val - median_val)
+                        energy_score_boost = min(1.5, loudness_diff * 0.15)
+
+                        score = min(9.9, round(8.2 + energy_score_boost + virality_boost + exclamation_boost, 1))
+
+                        all_candidates.append({
+                            "start_local": c_start,
+                            "end_local": c_end,
+                            "duration": c_end - c_start,
+                            "score": score,
+                            "text": snippet,
+                            "title": f"{video_title} - Viral Peak {format_seconds(start_sec + c_start)}"
+                        })
+                except Exception as peak_err:
+                    logger.warning(f"[LiveStreamTask] Peak highlight extraction error: {peak_err}")
+
+            # 2. Transcript-Guided Scanning (with acoustic pause snapping & energy integration)
             if transcript_segments:
                 curr_start = None
                 curr_end = None
                 curr_text = []
+                total_segs = len(transcript_segments)
 
-                for s in transcript_segments:
+                for s_idx, s in enumerate(transcript_segments):
+                    if s_idx % 20 == 0 and total_segs > 0:
+                        scan_pct = min(85, 10 + int((s_idx / total_segs) * 75))
+                        _update_livestream_progress(f"AI viral moment detection • {scan_pct}% (Scanning segment {s_idx + 1}/{total_segs})")
+
                     s_start = s.get("start", 0.0)
                     s_end = s.get("end", 0.0)
                     s_text = s.get("text", "")
@@ -582,51 +676,105 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     curr_text.append(s_text)
 
                     if (curr_end - curr_start) >= target_clip_len:
+                        raw_c_start = curr_start
+                        raw_c_end = curr_end
+                        c_start = snap_to_nearest_pause(raw_c_start, speech_pauses, max_drift_sec=3.0, prefer_end=False)
+                        c_end = snap_to_nearest_pause(raw_c_end, speech_pauses, max_drift_sec=3.0, prefer_end=True)
+                        if not (15.0 <= (c_end - c_start) <= 60.0):
+                            c_start = raw_c_start
+                            c_end = raw_c_end
+
                         snippet = " ".join(curr_text).strip()
-                        word_count = len(snippet.split())
-                        # Virality score based on gaming action keywords and speech density
                         virality_boost = 0.8 if any(kw in snippet.lower() for kw in [
-                            "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam"
+                            "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam", "no way"
                         ]) else 0.0
                         exclamation_boost = 0.5 if ("!" in snippet or "?" in snippet) else 0.0
-                        score = min(9.9, round(7.5 + (word_count / 60.0) + virality_boost + exclamation_boost, 1))
+
+                        # Acoustic energy in window
+                        energy_boost = 0.0
+                        if energy_curve is not None and len(energy_curve) > 0:
+                            s_idx = max(0, int(c_start / 0.5))
+                            e_idx = min(len(energy_curve), int(c_end / 0.5))
+                            if e_idx > s_idx:
+                                sub = energy_curve[s_idx:e_idx]
+                                diff = float(np.max(sub)) - float(np.median(energy_curve))
+                                if diff >= 6.0:
+                                    energy_boost = 1.0
+                                elif diff >= 3.0:
+                                    energy_boost = 0.5
+
+                        score = min(9.9, round(7.6 + energy_boost + virality_boost + exclamation_boost, 1))
 
                         all_candidates.append({
-                            "start_local": curr_start,
-                            "end_local": curr_end,
-                            "duration": curr_end - curr_start,
+                            "start_local": c_start,
+                            "end_local": c_end,
+                            "duration": c_end - c_start,
                             "score": score,
                             "text": snippet,
-                            "title": f"{video_title} - Viral Moment {format_seconds(start_sec + curr_start)}"
+                            "title": f"{video_title} - Viral Moment {format_seconds(start_sec + c_start)}"
                         })
                         curr_start = None
                         curr_text = []
 
-                # After the for-loop ends, capture any remaining partial window that's >= 15s
                 if curr_start is not None and curr_end is not None and (curr_end - curr_start) >= 15.0:
+                    raw_c_start = curr_start
+                    raw_c_end = curr_end
+                    c_start = snap_to_nearest_pause(raw_c_start, speech_pauses, max_drift_sec=3.0, prefer_end=False)
+                    c_end = snap_to_nearest_pause(raw_c_end, speech_pauses, max_drift_sec=3.0, prefer_end=True)
+                    if not (15.0 <= (c_end - c_start) <= 60.0):
+                        c_start = raw_c_start
+                        c_end = raw_c_end
+
                     snippet = " ".join(curr_text).strip()
-                    word_count = len(snippet.split())
                     virality_boost = 0.8 if any(kw in snippet.lower() for kw in [
-                        "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam"
+                        "gta", "car", "crazy", "fast", "look", "oh", "wow", "kill", "police", "money", "win", "bhai", "op", "khatam", "no way"
                     ]) else 0.0
                     exclamation_boost = 0.5 if ("!" in snippet or "?" in snippet) else 0.0
-                    score = min(9.9, round(7.5 + (word_count / 60.0) + virality_boost + exclamation_boost, 1))
+                    score = min(9.9, round(7.5 + virality_boost + exclamation_boost, 1))
                     all_candidates.append({
-                        "start_local": curr_start,
-                        "end_local": curr_end,
-                        "duration": curr_end - curr_start,
+                        "start_local": c_start,
+                        "end_local": c_end,
+                        "duration": c_end - c_start,
                         "score": score,
                         "text": snippet,
-                        "title": f"{video_title} - Viral Moment {format_seconds(start_sec + curr_start)}"
+                        "title": f"{video_title} - Viral Moment {format_seconds(start_sec + c_start)}"
                     })
 
             if all_candidates:
-                # Pick the highest-scored viral moment in this 20-minute chunk
+                # Deduplicate overlapping candidates (max 30% overlap)
                 all_candidates.sort(key=lambda c: c["score"], reverse=True)
-                selected_clip_windows = all_candidates[:target_clips_for_batch]
+                filtered_candidates = []
+                for cand in all_candidates:
+                    c_start = cand["start_local"]
+                    c_end = cand["end_local"]
+                    c_dur = cand["duration"]
+                    overlap = False
+                    for existing in filtered_candidates:
+                        e_start = existing["start_local"]
+                        e_end = existing["end_local"]
+                        o_start = max(c_start, e_start)
+                        o_end = min(c_end, e_end)
+                        if o_start < o_end:
+                            o_dur = o_end - o_start
+                            min_d = min(c_dur, existing["duration"])
+                            if min_d > 0 and (o_dur / min_d) > 0.3:
+                                overlap = True
+                                break
+                    if not overlap:
+                        filtered_candidates.append(cand)
+                        if len(filtered_candidates) >= target_clips_for_batch:
+                            break
+
+                if is_auto_clips:
+                    # Quality gate: in auto mode, only keep genuine high-scoring highlights (score >= 8.0)
+                    quality_candidates = [c for c in filtered_candidates if float(c.get("score", 0)) >= 8.0]
+                    selected_clip_windows = quality_candidates if quality_candidates else filtered_candidates[:2]
+                else:
+                    selected_clip_windows = filtered_candidates
 
         # Supplement candidate selection if speech or split analysis produced fewer candidates than requested
-        if len(selected_clip_windows) < target_clips_for_batch and actual_duration >= 15.0:
+        # (Only in fixed quota mode; never force dead-air padding in Auto mode)
+        if not is_auto_clips and len(selected_clip_windows) < target_clips_for_batch and actual_duration >= 15.0:
             needed = target_clips_for_batch - len(selected_clip_windows)
             # Maximum clips we can non-overlappingly fit in this footage (minimum 15s each)
             min_clip_dur = 15.0
@@ -658,6 +806,12 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         continue
                     c_start = max(slot_start, min(slot_end - clip_dur, slot_start + (slot_end - slot_start - clip_dur) / 2))
                     c_end = min(actual_duration, c_start + clip_dur)
+                    if speech_pauses:
+                        snapped_s = snap_to_nearest_pause(c_start, speech_pauses, max_drift_sec=3.0, prefer_end=False)
+                        snapped_e = snap_to_nearest_pause(c_end, speech_pauses, max_drift_sec=3.0, prefer_end=True)
+                        if min_clip_dur <= (snapped_e - snapped_s) <= target_clip_len:
+                            c_start = snapped_s
+                            c_end = snapped_e
                     if c_end - c_start < min_clip_dur:
                         continue
                     selected_clip_windows.append({
@@ -670,9 +824,14 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     })
                     claimed_windows.append((c_start, c_end))
 
+        # Differentiate scores slightly across rank so consecutive clips reflect authentic hierarchy
+        for rank_idx, c_win in enumerate(selected_clip_windows):
+            c_win["score"] = max(7.5, round(float(c_win["score"]) - (rank_idx * 0.2), 1))
+
         # 7. Render each clip into 9:16 Vertical Shorts (1080x1920)
         clips_created_count = 0
         total_clips_existing = 0
+        session_used_titles: List[str] = []
         with SyncSessionLocal() as session:
             if video_id:
                 total_clips_existing = session.query(Clip).filter_by(video_id=video_id).count()
@@ -694,7 +853,8 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                         reframe_mode = chk_job.reframe_mode
                     gaming_layout_json = chk_job.gaming_layout
                     chk_job.status = "processing"
-                    chk_job.current_step = f"Rendering 9:16 vertical short {idx + 1} of {len(selected_clip_windows)}..."
+                    render_pct = int((idx / max(1, len(selected_clip_windows))) * 100)
+                    chk_job.current_step = f"Rendering 9:16 vertical short {idx + 1} of {len(selected_clip_windows)} • {render_pct}%"
                     chk_job.updated_at = datetime.now(timezone.utc)
                     session.commit()
 
@@ -707,14 +867,17 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             global_start = start_sec + c_start_local
             global_end = start_sec + c_end_local
 
-            # Cut raw subclip from segment
+            # Cut raw subclip from segment with frame-accurate sync and PTS reset
             raw_subclip = temp_dir / f"raw_clip_{idx}.mp4"
             cut_cmd = [
                 "ffmpeg", "-y",
                 "-ss", str(c_start_local),
                 "-i", str(segment_video_path),
                 "-t", str(c_dur),
+                "-vf", "setpts=PTS-STARTPTS",
+                "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS",
                 "-c:v", "libx264", "-c:a", "aac",
+                "-avoid_negative_ts", "make_zero",
                 "-preset", "fast",
                 str(raw_subclip)
             ]
@@ -729,11 +892,24 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             try:
                 if reframe_mode == "gaming" and gaming_layout_json:
                     from backend.services.layout_engine import LayoutEngine
+                    from backend.services.facecam_detector import verify_or_relocate_clip_crop
                     gl_cfg = json.loads(gaming_layout_json) if isinstance(gaming_layout_json, str) else gaming_layout_json
                     raw_w, raw_h = asyncio.run(get_video_dimensions(raw_subclip))
-                    plan = LayoutEngine.create_gaming_plan(gl_cfg, raw_w, raw_h, 1080, 1920)
+                    midpoint = max(0.5, c_dur / 2.0)
+                    updated_layout, fallback_to_gameplay = verify_or_relocate_clip_crop(
+                        str(raw_subclip),
+                        gaming_layout=gl_cfg,
+                        sample_timestamp=midpoint
+                    )
+                    if fallback_to_gameplay:
+                        logger.info(f"[LiveStreamTask] Cutscene/streamer away in clip {idx}; rendering clean blurred background gameplay")
+                        plan = LayoutEngine.create_blur_plan(source_w=raw_w, source_h=raw_h, canvas_w=1080, canvas_h=1920)
+                    else:
+                        if isinstance(updated_layout, dict):
+                            updated_layout.setdefault("ambient_blur", True)
+                        plan = LayoutEngine.create_gaming_plan(updated_layout, raw_w, raw_h, 1080, 1920, ambient_blur=True)
                     asyncio.run(reframe_to_vertical(raw_subclip, vertical_output, plan=plan))
-                    logger.info(f"[LiveStreamTask] Successfully rendered Dual-Region Gaming clip {idx} with facecam overlay")
+                    logger.info(f"[LiveStreamTask] Successfully rendered Dual-Region Gaming clip {idx}")
                 else:
                     asyncio.run(reframe_to_vertical(raw_subclip, vertical_output))
             except Exception as rf_err:
@@ -809,8 +985,9 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             except Exception as cap_err:
                 logger.warning(f"[LiveStreamTask] Caption style resolution note: {cap_err}")
 
-            # Generate High-CTR Curiosity-Gap Hook & SEO Metadata
+            # Generate High-CTR Curiosity-Gap Hook & SEO Metadata (Vision Frame Analysis AI Agent)
             from backend.services.seo_engine import generate_shorts_seo_sync
+            clip_seq_num = total_clips_existing + clips_created_count + 1
             try:
                 seo_meta = generate_shorts_seo_sync(
                     transcript_text=c_win.get("text", ""),
@@ -818,17 +995,42 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     channel_name=channel_name,
                     category="gaming",
                     custom_hashtags=custom_hashtags,
+                    video_clip_path=str(dest_clip_path),
+                    thumbnail_path=thumb_str,
+                    clip_index=clip_seq_num,
+                    start_seconds=global_start,
+                    previously_used_titles=session_used_titles,
                 )
-                generated_hook = seo_meta.get("hook_headline") or f"{video_title[:35]} 😱"
-                final_title = seo_meta.get("title") or f"{video_title[:45]} #Shorts"
-                final_desc = seo_meta.get("description") or f"{c_win['text']}\n\nCaptured live from {youtube_url}"
-                final_tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral"])
+                generated_hook = seo_meta.get("hook_headline") or f"Bro can't believe this happened 💀"
+                final_title = seo_meta.get("title") or f"Insane Moment #{clip_seq_num} In {video_title[:25]} 😱 #Shorts"
+                final_desc = seo_meta.get("description") or f"{c_win['text']}\n\nTags: #Shorts #gaming #viral #trending #highlights\n\nCaptured live from {youtube_url}"
+                final_tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral", "trending", "highlights"])
             except Exception as seo_err:
                 logger.warning(f"[LiveStreamTask] Pre-clip SEO generation note: {seo_err}")
-                generated_hook = f"{video_title[:30]} 😱"
-                final_title = f"{video_title[:45]} #Shorts"[:70]
-                final_desc = f"{c_win['text']}\n\nCaptured live from {youtube_url}"
-                final_tags = json.dumps(["Shorts", "gaming", "viral"])
+                from backend.services.vision_analyzer import generate_visual_heuristic_seo
+                fb_seo = generate_visual_heuristic_seo(
+                    cv_features={"mood": "action_balanced", "complexity": "high"},
+                    source_title=video_title,
+                    channel_name=channel_name,
+                    category="gaming",
+                    custom_hashtags=custom_hashtags,
+                    clip_index=clip_seq_num,
+                    start_seconds=global_start,
+                    transcript_text=c_win.get("text", ""),
+                    previously_used_titles=session_used_titles,
+                )
+                generated_hook = fb_seo["hook_headline"]
+                final_title = fb_seo["title"]
+                final_desc = fb_seo["description"]
+                final_tags = json.dumps(fb_seo["tags"])
+
+            # Ensure final_title is strictly unique across the session
+            if final_title in session_used_titles or any(final_title.lower() == u.lower() for u in session_used_titles):
+                clean_no_shorts = re.sub(r'#Shorts', '', final_title, flags=re.IGNORECASE).strip()
+                mins = int(global_start // 60)
+                secs = int(global_start % 60)
+                final_title = f"{clean_no_shorts[:48]} ({mins}m{secs:02d}s) #Shorts"
+            session_used_titles.append(final_title)
 
             # Map transcript segments overlapping this clip window to local relative timestamps [0, c_dur]
             clip_blocks = []
@@ -862,15 +1064,32 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
             # 2. Render persistent viral hook overlay (White Banner / Top Clean) AND kinetic speech captions onto final.mp4
             try:
                 from backend.api.routes.captions import render_clip_hook_and_captions_sync
+                target_hook_style = "white_banner"
+                target_hook_rect = None
+                if gaming_layout_json:
+                    try:
+                        parsed_gl = json.loads(gaming_layout_json) if isinstance(gaming_layout_json, str) else gaming_layout_json
+                        if parsed_gl.get("hook_heading_enabled") is False or parsed_gl.get("hook_heading_style") == "none":
+                            target_hook_style = "none"
+                        elif parsed_gl.get("hook_heading_style"):
+                            target_hook_style = parsed_gl.get("hook_heading_style")
+                        target_hook_rect = parsed_gl.get("hook_heading_rect")
+                        custom_hook_text = parsed_gl.get("hook_heading_text")
+                        if custom_hook_text and str(custom_hook_text).strip():
+                            generated_hook = str(custom_hook_text).strip()
+                    except Exception:
+                        pass
+
                 burn_res = render_clip_hook_and_captions_sync(
                     clip_id=clip_id,
                     output_path=str(dest_clip_path),
                     duration=c_dur,
                     hook_headline=generated_hook,
-                    hook_style="white_banner",
+                    hook_style=target_hook_style,
                     caption_style=channel_caption_style,
                     blocks=clip_blocks,  # Automatically burns spoken captions + top viral hook!
                     clean_base_path=str(clean_base_path),
+                    hook_rect=target_hook_rect,
                 )
                 if burn_res.get("thumbnail_path"):
                     thumb_str = burn_res["thumbnail_path"]
@@ -897,10 +1116,11 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                     score=float(c_win["score"]),
                     output_path=str(dest_clip_path),
                     thumbnail_path=thumb_str,
-                    transcript_segment=c_win["text"],
+                    transcript_segment=json.dumps(clip_blocks) if clip_blocks else c_win["text"],
                     caption_style=channel_caption_style,
                     hook_headline=generated_hook,
-                    hook_style="white_banner",
+                    hook_style=target_hook_style,
+                    category="20",
                     publish_status="draft",
                     status="completed"
                 )
@@ -908,21 +1128,40 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                 session.commit()
 
 
-            # Auto-publish to YouTube GTA channels with Algorithmic SEO & 10s Grace Period
+            # Auto-publish to YouTube gaming channels with Algorithmic SEO & 10s Grace Period
             try:
                 with SyncSessionLocal() as session:
                     cur_job = session.query(LiveStreamJob).filter_by(id=job_id).first()
                     should_publish = bool(cur_job and getattr(cur_job, "auto_publish", True))
-                    tags_to_use = (getattr(cur_job, "custom_hashtags", None) or "#GTA6 #CarryMinati #GTA #gaming #viral #shorts").strip()
+                    ch_tag = f"#{re.sub(r'[^A-Za-z0-9]', '', cur_job.channel_name)}" if (cur_job and getattr(cur_job, "channel_name", None)) else ""
+                    default_stream_tags = f"{ch_tag} #gaming #viral #trending #highlights #shorts".strip()
+                    tags_to_use = (getattr(cur_job, "custom_hashtags", None) or default_stream_tags).strip()
                     target_privacy = getattr(cur_job, "publish_privacy", "public") or "public"
                     selected_dest_ids = []
+                    selected_ig_ids = []
+                    should_publish_ig = False
                     if cur_job and getattr(cur_job, "destination_channel_ids", None):
                         try:
                             parsed_ids = json.loads(cur_job.destination_channel_ids)
                             if isinstance(parsed_ids, list):
                                 selected_dest_ids = [str(x) for x in parsed_ids if x]
+                            elif isinstance(parsed_ids, dict):
+                                selected_dest_ids = [str(x) for x in parsed_ids.get("youtube", []) if x]
+                                selected_ig_ids = [str(x) for x in parsed_ids.get("instagram", []) if x]
+                                should_publish_ig = bool(parsed_ids.get("auto_publish_instagram", len(selected_ig_ids) > 0))
                         except Exception:
                             selected_dest_ids = []
+
+                    if getattr(cur_job, "auto_publish_instagram", None) is not None:
+                        should_publish_ig = bool(cur_job.auto_publish_instagram)
+                    if getattr(cur_job, "destination_instagram_account_ids", None):
+                        try:
+                            raw_ig = cur_job.destination_instagram_account_ids
+                            parsed_ig = json.loads(raw_ig) if isinstance(raw_ig, str) else raw_ig
+                            if isinstance(parsed_ig, list):
+                                selected_ig_ids = [str(x) for x in parsed_ig if x]
+                        except Exception:
+                            pass
 
                 if should_publish:
                     from backend.models.models import PublishTarget, PublishStatus
@@ -943,30 +1182,39 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
 
                         if db_clip and connected_channels:
                             first_ch_name = getattr(connected_channels[0], "channel_name", "") or ""
-                            # Generate High-CTR Curiosity-Gap Hook & SEO Metadata
-                            try:
-                                seo_meta = generate_shorts_seo_sync(
-                                    transcript_text=c_win.get("text", ""),
-                                    source_title=video_title,
-                                    channel_name=first_ch_name,
-                                    category="gaming",
-                                    custom_hashtags=tags_to_use,
-                                )
-                                db_clip.title = seo_meta.get("title") or f"{video_title[:45]} #Shorts"
-                                db_clip.description = seo_meta.get("description") or f"{c_win['text']}\n\nCaptured live from {youtube_url}"
-                                db_clip.tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral"])
-                            except Exception as seo_err:
-                                logger.warning(f"[LiveStreamTask] SEO generation note: {seo_err}")
-                                tag_words = [t for t in tags_to_use.split() if t.startswith("#") or t]
-                                formatted_tags = " ".join(t if t.startswith("#") else f"#{t}" for t in tag_words)
-                                db_clip.title = f"{video_title[:45]} #Shorts"[:70]
-                                db_clip.description = f"{c_win['text']}\n\n{formatted_tags}\n\nCaptured live from {youtube_url}"
-                                db_clip.tags = json.dumps(["Shorts", "gaming", "viral"])
+                            # Preserve or enhance high-CTR Vision SEO Metadata
+                            if not db_clip.title or db_clip.title.startswith(video_title[:20]):
+                                try:
+                                    seo_meta = generate_shorts_seo_sync(
+                                        transcript_text=c_win.get("text", ""),
+                                        source_title=video_title,
+                                        channel_name=first_ch_name,
+                                        category="gaming",
+                                        custom_hashtags=tags_to_use,
+                                        video_clip_path=db_clip.output_path,
+                                        thumbnail_path=db_clip.thumbnail_path,
+                                        clip_index=clip_seq_num,
+                                        start_seconds=global_start,
+                                        previously_used_titles=session_used_titles,
+                                    )
+                                    db_clip.title = seo_meta.get("title") or db_clip.title
+                                    db_clip.description = seo_meta.get("description") or db_clip.description
+                                    db_clip.tags = json.dumps(seo_meta.get("tags") or ["Shorts", "gaming", "viral", "trending", "highlights"])
+                                except Exception as seo_err:
+                                    logger.warning(f"[LiveStreamTask] Publishing SEO enhancement note: {seo_err}")
 
-                            # 10-Second Auto-Publish Grace Period
+                            # 4-Minute Review Window + 2-Minute Staggered Auto-Publishing
+                            # User has 4 minutes (240s) to edit/delete before first clip publishes.
+                            # Subsequent clips publish spaced 2 minutes (120s) apart in Public mode.
+                            clip_offset = max(0, clip_seq_num - 1)
+                            initial_review_seconds = 240  # 4-minute review window
+                            stagger_interval_seconds = 120  # 2-minute delay between consecutive clips
+                            clip_countdown = initial_review_seconds + (clip_offset * stagger_interval_seconds)
+
                             now_utc = datetime.now(timezone.utc)
-                            grace_expires = now_utc + timedelta(seconds=10)
+                            grace_expires = now_utc + timedelta(seconds=clip_countdown)
 
+                            target_privacy = "public"  # Explicitly enforce Public mode as requested
                             db_clip.privacy = target_privacy
                             db_clip.publish_status = PublishStatus.QUEUED.value
                             db_clip.publish_stage = "grace_period"
@@ -993,7 +1241,7 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                                 session.add(pt)
                                 session.commit()
 
-                                logger.info(f"[LiveStreamTask] Enqueued 10s auto-publish grace period for clip {clip_id} to YouTube channel '{ch.channel_name}' ({ch.id})...")
+                                logger.info(f"[LiveStreamTask] Enqueued 4m review window + staggered auto-publish (delay={clip_countdown}s, privacy={target_privacy}) for clip #{clip_seq_num} ({clip_id}) to YouTube channel '{ch.channel_name}' ({ch.id})...")
                                 async_res = publish_clip_task.apply_async(
                                     args=[clip_id],
                                     kwargs={
@@ -1002,15 +1250,81 @@ def process_livestream_segment_task(self, job_id: str, is_initial: bool = False)
                                         "privacy": target_privacy,
                                         "force": True
                                     },
-                                    countdown=10
+                                    countdown=clip_countdown
                                 )
                                 pt.publish_task_id = async_res.id
                                 session.commit()
             except Exception as auto_pub_err:
                 logger.warning(f"[LiveStreamTask] Auto-publish dispatch note: {auto_pub_err}")
 
+            # Auto-publish to Instagram Reels with Visual Frame-Aware SEO
+            try:
+                if should_publish_ig and selected_ig_ids:
+                    from backend.models.models import InstagramAccount, InstagramPost, InstagramPostStatus
+                    from backend.tasks.clip_tasks import publish_instagram_task, _resolve_local_clip_path
+                    from backend.services.instagram_seo import generate_instagram_seo_sync
+                    from backend.services.media_bridge import generate_staging_url
+
+                    with SyncSessionLocal() as session:
+                        db_clip = session.query(Clip).filter_by(id=clip_id).first()
+                        connected_ig = session.query(InstagramAccount).filter(
+                            InstagramAccount.id.in_(selected_ig_ids),
+                            InstagramAccount.is_active == True,
+                        ).all()
+
+                        if db_clip and connected_ig:
+                            local_clip_path = _resolve_local_clip_path(db_clip.output_path)
+                            local_clip_str = str(local_clip_path) if local_clip_path else (db_clip.output_path or "")
+
+                            try:
+                                ig_seo = generate_instagram_seo_sync(
+                                    video_path=local_clip_str,
+                                    transcript=c_win.get("text", ""),
+                                    game_name=cur_job.channel_name if cur_job else None,
+                                    thumbnail_path=db_clip.thumbnail_path,
+                                    clip_index=clip_seq_num,
+                                    start_seconds=global_start,
+                                    custom_hashtags=tags_to_use,
+                                )
+                                caption_to_use = ig_seo.get("full_caption") or (db_clip.title or "Live Stream Highlight 🔥")
+                            except Exception as seo_err:
+                                logger.warning(f"[LiveStreamTask] Instagram SEO generation note: {seo_err}")
+                                caption_to_use = db_clip.title or "Live Stream Highlight 🔥"
+
+                            staging_url = None
+                            try:
+                                staging_url = generate_staging_url(clip_id=clip_id, expires_in_minutes=60)
+                            except Exception as bridge_err:
+                                logger.warning(f"[LiveStreamTask] Failed to generate staging URL: {bridge_err}")
+                                staging_url = f"{getattr(settings, 'MEDIA_BRIDGE_BASE_URL', 'http://localhost:8000')}/api/media-bridge/clips/{clip_id}/stream"
+
+                            for acc in connected_ig:
+                                post_id = str(uuid.uuid4())
+                                now_ig = datetime.now(timezone.utc)
+                                ig_post = InstagramPost(
+                                    id=post_id,
+                                    clip_id=clip_id,
+                                    account_id=acc.id,
+                                    status=InstagramPostStatus.QUEUED.value,
+                                    caption=caption_to_use,
+                                    share_to_feed=True,
+                                    media_bridge_url=staging_url,
+                                    retry_count=0,
+                                    created_at=now_ig,
+                                    updated_at=now_ig,
+                                )
+                                session.add(ig_post)
+                                session.commit()
+
+                                logger.info(f"[LiveStreamTask] Dispatched Instagram publish task for post {post_id} to @{acc.username} ({acc.id})")
+                                publish_instagram_task.apply_async(args=[post_id])
+            except Exception as ig_pub_err:
+                logger.warning(f"[LiveStreamTask] Instagram auto-publish dispatch note: {ig_pub_err}")
+
             clips_created_count += 1
             logger.info(f"[LiveStreamTask] Successfully created and saved clip {clip_id}: '{clip_title}'")
+
+        _update_livestream_progress(f"All 9:16 vertical shorts rendered • 100% ({clips_created_count} shorts created)")
 
         # 8. Record completed segment and update checkpoint
         segment_end_timestamp = start_sec + actual_duration

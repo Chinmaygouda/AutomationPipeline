@@ -18,8 +18,11 @@ import {
   updateClipDetails,
   burnClipCaptions,
   publishNow,
+  deleteClip,
   updateLiveStreamLayout,
   updateLiveStreamSettings,
+  listInstagramAccounts,
+  type InstagramAccount,
   type GamingLayoutConfig,
   type LiveStreamValidation,
   type LiveStreamJobSummary,
@@ -136,6 +139,16 @@ function formatRelativeTime(isoString?: string | null): string {
   }
 }
 
+function formatCountdownDisplay(totalSec: number): string {
+  if (totalSec <= 0) return '0s';
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0) {
+    return `${mins}m ${secs.toString().padStart(2, '0')}s`;
+  }
+  return `${secs}s`;
+}
+
 function ClipCountdownBadge({
   clip,
   onPauseEdit,
@@ -161,27 +174,34 @@ function ClipCountdownBadge({
     return () => clearInterval(interval);
   }, [clip.publish_stage, clip.grace_period_expires_at]);
 
+  if (clip.publish_status === 'published' || clip.publish_stage === 'published') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', fontWeight: 700, background: 'rgba(52, 211, 153, 0.12)', border: '1px solid rgba(52, 211, 153, 0.3)', borderRadius: 8, padding: '4px 8px' }}>
+        <span>✓ Published to YouTube (Public)</span>
+      </div>
+    );
+  }
+
   if (clip.publish_stage === 'paused_for_edit') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(234, 179, 8, 0.12)', border: '1px solid rgba(234, 179, 8, 0.3)', borderRadius: 8, padding: '4px 8px', fontSize: 11, color: '#fef08a' }}>
-        <span>⏸️ Paused for User Edit</span>
+        <span>⏸️ Paused for User Review</span>
         <button
           type="button"
           onClick={onResume}
           style={{ background: '#eab308', color: '#000', border: 'none', borderRadius: 4, padding: '2px 6px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}
         >
-          Resume (10s)
+          Resume Auto-Publish
         </button>
       </div>
     );
   }
 
   if (clip.publish_stage === 'grace_period' && secondsLeft !== null) {
-    const pct = Math.min(100, Math.max(0, (secondsLeft / 10) * 100));
     return (
       <div style={{ background: 'rgba(99, 102, 241, 0.12)', border: '1px solid rgba(99, 102, 241, 0.3)', borderRadius: 8, padding: '6px 8px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, fontSize: 11, fontWeight: 700, color: '#a5b4fc' }}>
-          <span>⏱️ Auto-publishing in {secondsLeft}s</span>
+          <span>⏱️ Auto-publishing in {formatCountdownDisplay(secondsLeft)} (Public)</span>
           <button
             type="button"
             onClick={onPauseEdit}
@@ -193,21 +213,13 @@ function ClipCountdownBadge({
         <div style={{ width: '100%', height: 4, background: 'rgba(255, 255, 255, 0.1)', borderRadius: 2, overflow: 'hidden' }}>
           <div
             style={{
-              width: `${pct}%`,
+              width: '100%',
               height: '100%',
               background: 'linear-gradient(90deg, #6366f1, #ec4899)',
-              transition: 'width 0.5s linear',
+              animation: 'pulse 2s infinite',
             }}
           />
         </div>
-      </div>
-    );
-  }
-
-  if (clip.publish_status === 'published') {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#34d399', fontWeight: 600 }}>
-        <span>✓ Published to YouTube</span>
       </div>
     );
   }
@@ -345,6 +357,8 @@ export default function LiveStreamingPage() {
   const [autoPublish, setAutoPublish] = useState(true);
   const [availableChannels, setAvailableChannels] = useState<YouTubeChannelDestination[]>([]);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
+  const [availableInstagramAccounts, setAvailableInstagramAccounts] = useState<InstagramAccount[]>([]);
+  const [selectedInstagramAccountIds, setSelectedInstagramAccountIds] = useState<string[]>([]);
   const [customHashtags, setCustomHashtags] = useState('#GTA6 #CarryMinati #GTA #gaming #viral #shorts');
   const [streamCaptionStyle, setStreamCaptionStyle] = useState('hormozi');
 
@@ -376,7 +390,7 @@ export default function LiveStreamingPage() {
     setFacecamOutputRect(getDefaultFacecamOutputRect('top-right'));
   };
 
-  // Load available YouTube destination channels
+  // Load available YouTube destination channels and Instagram accounts
   useEffect(() => {
     getYoutubeChannels()
       .then((channels) => {
@@ -395,6 +409,13 @@ export default function LiveStreamingPage() {
         }
       })
       .catch((err) => console.warn('Could not load destinations:', err));
+
+    listInstagramAccounts()
+      .then((accounts) => {
+        const dests = (accounts || []).filter((a) => a.is_active && !a.is_test);
+        setAvailableInstagramAccounts(dests);
+      })
+      .catch((err) => console.warn('Could not load Instagram accounts:', err));
   }, []);
 
   // Monitoring active job state
@@ -406,7 +427,7 @@ export default function LiveStreamingPage() {
   // Active Profile View toggling & Dynamic layout adjustment
   const [activeProfileViewOpen, setActiveProfileViewOpen] = useState(false);
   const [hoveredProfileKey, setHoveredProfileKey] = useState<string | null>(null);
-  const [isRailExpanded, setIsRailExpanded] = useState(true);
+  const [isRailExpanded, setIsRailExpanded] = useState(false);
   const [isAdjustLayoutModalOpen, setIsAdjustLayoutModalOpen] = useState(false);
   const [adjustGameplayRoi, setAdjustGameplayRoi] = useState<NormalizedRect>(getCenteredPortraitRoi(1920, 1080));
   const [adjustFacecamRoi, setAdjustFacecamRoi] = useState<NormalizedRect>(getDefaultFacecamRoi());
@@ -419,6 +440,9 @@ export default function LiveStreamingPage() {
   const [adjustHookHeadingEnabled, setAdjustHookHeadingEnabled] = useState<boolean>(true);
   const [adjustHookHeadingStyle, setAdjustHookHeadingStyle] = useState<'white_banner' | 'top_clean' | 'none'>('white_banner');
   const [adjustHookHeadingRect, setAdjustHookHeadingRect] = useState<NormalizedRect>({ x: 0.1, y: 0.04, width: 0.8, height: 0.08 });
+  const [adjustHookHeadingText, setAdjustHookHeadingText] = useState<string>('');
+  const [adjustCaptionStyle, setAdjustCaptionStyle] = useState<string>('hormozi');
+  const [adjustCaptionRect, setAdjustCaptionRect] = useState<NormalizedRect>({ x: 0.1, y: 0.70, width: 0.8, height: 0.12 });
 
   // Link-only submission state (R3)
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
@@ -427,16 +451,19 @@ export default function LiveStreamingPage() {
   // Profile Settings Hub Modal State (R4)
   const [isProfileSettingsModalOpen, setIsProfileSettingsModalOpen] = useState(false);
   const [settingsIntervalMinutes, setSettingsIntervalMinutes] = useState(20);
-  const [settingsClipsCount, setSettingsClipsCount] = useState(10);
-  const [settingsClipDuration, setSettingsClipDuration] = useState(60);
+  const [settingsClipsCount, setSettingsClipsCount] = useState<number | null>(null);
+  const [settingsClipDuration, setSettingsClipDuration] = useState<number | 'auto'>('auto');
   const [settingsClipGenMode, setSettingsClipGenMode] = useState<'ai_highlights' | 'equal_split'>('ai_highlights');
   const [settingsCaptionStyle, setSettingsCaptionStyle] = useState('hormozi');
   const [settingsCustomHashtags, setSettingsCustomHashtags] = useState('');
   const [settingsDestinationChannelIds, setSettingsDestinationChannelIds] = useState<string[]>([]);
+  const [settingsInstagramAccountIds, setSettingsInstagramAccountIds] = useState<string[]>([]);
+  const [settingsAutoPublishInstagram, setSettingsAutoPublishInstagram] = useState(false);
   const [settingsFacecamShape, setSettingsFacecamShape] = useState<FacecamShape>('squircle');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
   const [isOnboardingNewProfile, setIsOnboardingNewProfile] = useState(false);
+  const isOnboardingRef = useRef(false);
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
   // Stop confirmation modal
@@ -447,6 +474,11 @@ export default function LiveStreamingPage() {
 
   // Preview video modal
   const [previewClip, setPreviewClip] = useState<LiveStreamClipItem | null>(null);
+
+  // Clip actions state: deletion, one-click public publish, and review window timer
+  const [deletingClipId, setDeletingClipId] = useState<string | null>(null);
+  const [publishingClipId, setPublishingClipId] = useState<string | null>(null);
+  const [reviewSecondsRemaining, setReviewSecondsRemaining] = useState<number | null>(null);
 
   // Edit Clip & Captions modal state
   const [editingClip, setEditingClip] = useState<LiveStreamClipItem | null>(null);
@@ -559,12 +591,38 @@ export default function LiveStreamingPage() {
       }
 
       if (immediatePublish) {
+        let targetDestIds: string[] = [];
+        if (selectedChannelIds && selectedChannelIds.length > 0) {
+          targetDestIds = selectedChannelIds;
+        } else if (settingsDestinationChannelIds && settingsDestinationChannelIds.length > 0) {
+          targetDestIds = settingsDestinationChannelIds;
+        } else if (jobDetails?.destination_channel_ids) {
+          try {
+            const parsed = typeof jobDetails.destination_channel_ids === 'string'
+              ? JSON.parse(jobDetails.destination_channel_ids)
+              : jobDetails.destination_channel_ids;
+            if (Array.isArray(parsed) && parsed.length > 0) targetDestIds = parsed;
+          } catch {
+            // fallback
+          }
+        }
+        if (targetDestIds.length === 0 && availableChannels.length > 0) {
+          targetDestIds = [availableChannels[0].id];
+        }
+
+        const chosenPrivacy =
+          (jobDetails?.publish_privacy as 'public' | 'private' | 'unlisted') ||
+          (editingClip as any)?.privacy ||
+          'public';
+
         await publishNow({
           clip_id: editingClip.id,
           title: editTitle.trim(),
           description: editDescription.trim(),
           tags: editTags.trim(),
-          privacy: 'private',
+          destination_ids: targetDestIds.length > 0 ? targetDestIds : undefined,
+          destination_channel_id: targetDestIds.length > 0 ? targetDestIds[0] : undefined,
+          privacy: chosenPrivacy,
           force: true,
         });
         setEditMessage(
@@ -618,6 +676,108 @@ export default function LiveStreamingPage() {
       }
     } catch (err) {
       console.warn('Failed to resume grace period:', err);
+    }
+  };
+
+  // Review window timer: tracks earliest grace_period_expires_at among generated clips
+  useEffect(() => {
+    if (!jobDetails?.clips || jobDetails.clips.length === 0) {
+      setReviewSecondsRemaining(null);
+      return;
+    }
+    const graceClips = jobDetails.clips.filter(
+      (c) => c.publish_stage === 'grace_period' && c.grace_period_expires_at
+    );
+    if (graceClips.length === 0) {
+      setReviewSecondsRemaining(null);
+      return;
+    }
+
+    const updateReviewTimer = () => {
+      const timestamps = graceClips.map((c) => new Date(c.grace_period_expires_at!).getTime());
+      const earliest = Math.min(...timestamps);
+      const diff = Math.max(0, Math.ceil((earliest - Date.now()) / 1000));
+      setReviewSecondsRemaining(diff);
+    };
+
+    updateReviewTimer();
+    const interval = setInterval(updateReviewTimer, 500);
+    return () => clearInterval(interval);
+  }, [jobDetails?.clips]);
+
+  const handleDeleteClip = async (clipId: string) => {
+    if (!window.confirm('Are you sure you want to delete this clip? This cannot be undone.')) {
+      return;
+    }
+    try {
+      setDeletingClipId(clipId);
+      await deleteClip(clipId);
+      if (jobDetails) {
+        setJobDetails({
+          ...jobDetails,
+          clips: (jobDetails.clips || []).filter((c) => c.id !== clipId),
+          clips_generated: Math.max(0, (jobDetails.clips_generated || 1) - 1),
+        });
+      }
+    } catch (err: any) {
+      console.error('Failed to delete clip:', err);
+      alert(err?.message || 'Failed to delete clip');
+    } finally {
+      setDeletingClipId(null);
+    }
+  };
+
+  const handleDirectPublishClip = async (clip: LiveStreamClipItem) => {
+    try {
+      setPublishingClipId(clip.id);
+      let targetDestIds: string[] = [];
+      if (selectedChannelIds && selectedChannelIds.length > 0) {
+        targetDestIds = selectedChannelIds;
+      } else if (settingsDestinationChannelIds && settingsDestinationChannelIds.length > 0) {
+        targetDestIds = settingsDestinationChannelIds;
+      } else if (jobDetails?.destination_channel_ids) {
+        try {
+          const parsed = typeof jobDetails.destination_channel_ids === 'string'
+            ? JSON.parse(jobDetails.destination_channel_ids)
+            : jobDetails.destination_channel_ids;
+          if (Array.isArray(parsed) && parsed.length > 0) targetDestIds = parsed;
+        } catch {
+          // fallback
+        }
+      }
+      if (targetDestIds.length === 0 && availableChannels.length > 0) {
+        targetDestIds = [availableChannels[0].id];
+      }
+
+      if (targetDestIds.length === 0) {
+        alert('Please connect or select an authorized destination YouTube channel in Profile Settings before publishing.');
+        return;
+      }
+
+      await publishNow({
+        clip_id: clip.id,
+        destination_ids: targetDestIds,
+        privacy: 'public',
+        title: clip.title,
+        description: clip.description || undefined,
+        tags: typeof clip.tags === 'string' ? clip.tags : Array.isArray(clip.tags) ? (clip.tags as string[]).join(',') : undefined,
+      });
+
+      if (jobDetails) {
+        setJobDetails({
+          ...jobDetails,
+          clips: (jobDetails.clips || []).map((c) =>
+            c.id === clip.id
+              ? { ...c, publish_status: 'published', publish_stage: 'published' }
+              : c
+          ),
+        });
+      }
+    } catch (err: any) {
+      console.error('Direct publishing error:', err);
+      alert(err?.message || 'Publishing failed. Please verify your destination channel connection.');
+    } finally {
+      setPublishingClipId(null);
     }
   };
 
@@ -797,6 +957,7 @@ export default function LiveStreamingPage() {
       await refreshJobsList();
       const details = await fetchJobDetails(res.job_id);
       setIsOnboardingNewProfile(true);
+      isOnboardingRef.current = true;
       openProfileSettings(details);
     } catch (e: any) {
       alert(`Could not start live monitoring: ${e.message}`);
@@ -850,6 +1011,11 @@ export default function LiveStreamingPage() {
       if (gl.hook_heading_enabled !== undefined) setAdjustHookHeadingEnabled(Boolean(gl.hook_heading_enabled));
       if (gl.hook_heading_style) setAdjustHookHeadingStyle(gl.hook_heading_style);
       if (gl.hook_heading_rect) setAdjustHookHeadingRect(gl.hook_heading_rect);
+      if (gl.hook_heading_text !== undefined) setAdjustHookHeadingText(gl.hook_heading_text || '');
+      else setAdjustHookHeadingText('');
+      if (gl.caption_style) setAdjustCaptionStyle(gl.caption_style);
+      else if (jobDetails.caption_style) setAdjustCaptionStyle(jobDetails.caption_style);
+      if (gl.caption_rect) setAdjustCaptionRect(gl.caption_rect);
     } else {
       setAdjustGameplayRoi(getCenteredPortraitRoi(1920, 1080));
       setAdjustFacecamRoi(getDefaultFacecamRoi());
@@ -859,6 +1025,9 @@ export default function LiveStreamingPage() {
       setAdjustHookHeadingEnabled(true);
       setAdjustHookHeadingStyle('white_banner');
       setAdjustHookHeadingRect({ x: 0.1, y: 0.04, width: 0.8, height: 0.08 });
+      setAdjustHookHeadingText('');
+      setAdjustCaptionStyle(jobDetails?.caption_style || 'hormozi');
+      setAdjustCaptionRect({ x: 0.1, y: 0.70, width: 0.8, height: 0.12 });
     }
     setIsAdjustLayoutModalOpen(true);
   };
@@ -872,6 +1041,9 @@ export default function LiveStreamingPage() {
     setAdjustHookHeadingEnabled(true);
     setAdjustHookHeadingStyle('white_banner');
     setAdjustHookHeadingRect({ x: 0.1, y: 0.04, width: 0.8, height: 0.08 });
+    setAdjustHookHeadingText('');
+    setAdjustCaptionStyle('hormozi');
+    setAdjustCaptionRect({ x: 0.1, y: 0.70, width: 0.8, height: 0.12 });
   };
 
   const handleSaveAdjustedLayout = async () => {
@@ -891,6 +1063,9 @@ export default function LiveStreamingPage() {
         hook_heading_enabled: adjustHookHeadingEnabled,
         hook_heading_style: adjustHookHeadingStyle,
         hook_heading_rect: adjustHookHeadingRect,
+        hook_heading_text: adjustHookHeadingText || undefined,
+        caption_style: adjustCaptionStyle,
+        caption_rect: adjustCaptionRect,
       };
       const shouldLaunch = isOnboardingNewProfile || jobDetails?.status === 'configuring';
       const res = await updateLiveStreamLayout(activeJobId, layoutConfig, 'gaming', shouldLaunch);
@@ -900,6 +1075,7 @@ export default function LiveStreamingPage() {
           ...jobDetails,
           reframe_mode: 'gaming',
           gaming_layout: res.gaming_layout || layoutConfig,
+          caption_style: adjustCaptionStyle,
           status: shouldLaunch ? 'processing' : jobDetails.status,
         });
       }
@@ -1038,7 +1214,7 @@ export default function LiveStreamingPage() {
     setSettingsSaveSuccess(false);
 
     setSettingsIntervalMinutes(active.monitoring_interval_minutes || 20);
-    setSettingsClipsCount(active.clips_count || 10);
+    setSettingsClipsCount(active.clips_count ?? null);
     setSettingsClipGenMode((active.clip_generation_mode as any) || 'ai_highlights');
     setSettingsCaptionStyle(active.caption_style || 'hormozi');
     setSettingsCustomHashtags(active.custom_hashtags || '');
@@ -1056,6 +1232,20 @@ export default function LiveStreamingPage() {
     } else {
       setSettingsDestinationChannelIds([]);
     }
+
+    if ((active as any).destination_instagram_account_ids) {
+      try {
+        const parsed = typeof (active as any).destination_instagram_account_ids === 'string'
+          ? JSON.parse((active as any).destination_instagram_account_ids)
+          : (active as any).destination_instagram_account_ids;
+        setSettingsInstagramAccountIds(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setSettingsInstagramAccountIds([]);
+      }
+    } else {
+      setSettingsInstagramAccountIds([]);
+    }
+    setSettingsAutoPublishInstagram(Boolean((active as any).auto_publish_instagram));
 
     // Gaming layout / facecam shape & duration
     if (active.gaming_layout) {
@@ -1106,6 +1296,8 @@ export default function LiveStreamingPage() {
         clip_duration: settingsClipDuration,
         clip_generation_mode: settingsClipGenMode,
         destination_channel_ids: settingsDestinationChannelIds,
+        destination_instagram_account_ids: settingsInstagramAccountIds,
+        auto_publish_instagram: settingsAutoPublishInstagram,
         caption_style: settingsCaptionStyle,
         custom_hashtags: settingsCustomHashtags,
         publish_privacy: 'public',
@@ -1129,7 +1321,9 @@ export default function LiveStreamingPage() {
       });
 
       await refreshJobsList();
-      if (isOnboardingNewProfile) {
+      if (isOnboardingRef.current) {
+        isOnboardingRef.current = false;
+        setIsOnboardingNewProfile(false);
         setIsProfileSettingsModalOpen(false);
         setSettingsSaveSuccess(false);
         handleOpenAdjustLayoutModal();
@@ -1365,38 +1559,40 @@ export default function LiveStreamingPage() {
 
       {/* 2-Column Responsive Studio Layout: Left Stream Profiles Rail + Right Main Studio/Dashboard */}
       <div
+        suppressHydrationWarning
         style={{
           display: 'grid',
-          gridTemplateColumns: channelProfiles.length > 0 ? (isRailExpanded ? '260px 1fr' : '88px 1fr') : '1fr',
+          gridTemplateColumns: channelProfiles.length > 0 ? '88px 1fr' : '1fr',
           gap: 24,
           alignItems: 'start',
-          transition: 'grid-template-columns 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
         }}
       >
         {/* LEFT COLUMN: Stream Profiles Sidebar Dock (Circular Channel Dock) */}
         {channelProfiles.length > 0 && (
-          <aside
-            onMouseEnter={() => setIsRailExpanded(true)}
-            onMouseLeave={() => setIsRailExpanded(false)}
-            style={{
-              background: 'rgba(18, 22, 38, 0.88)',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: 20,
-              padding: isRailExpanded ? '16px 14px' : '16px 10px',
-              backdropFilter: 'blur(16px)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
-              position: 'sticky',
-              top: 24,
-              maxHeight: 'calc(100vh - 48px)',
-              overflowY: 'auto',
-              overflowX: 'visible',
-              transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.36)',
-              zIndex: 30,
-            }}
-          >
+          <div style={{ position: 'relative', width: 88, minWidth: 88 }}>
+            <aside
+              onMouseEnter={() => setIsRailExpanded(true)}
+              onMouseLeave={() => setIsRailExpanded(false)}
+              style={{
+                background: 'rgba(18, 22, 38, 0.95)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: 20,
+                padding: isRailExpanded ? '16px 14px' : '16px 10px',
+                backdropFilter: 'blur(20px)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                position: 'sticky',
+                top: 24,
+                width: isRailExpanded ? 260 : 88,
+                maxHeight: 'calc(100vh - 48px)',
+                overflowY: 'auto',
+                overflowX: 'hidden',
+                transition: 'width 0.22s cubic-bezier(0.4, 0, 0.2, 1), padding 0.22s ease, box-shadow 0.22s ease',
+                boxShadow: isRailExpanded ? '0 16px 48px rgba(0, 0, 0, 0.75)' : '0 8px 32px rgba(0, 0, 0, 0.36)',
+                zIndex: 50,
+              }}
+            >
             {/* Profiles Dock Header */}
             <div
               style={{
@@ -1813,7 +2009,8 @@ export default function LiveStreamingPage() {
               </div>
             </div>
           </aside>
-        )}
+        </div>
+      )}
 
         {/* RIGHT COLUMN: Active Profile Dashboard OR Main Live Studio */}
         <main style={{ minWidth: 0, width: '100%' }}>
@@ -2364,7 +2561,7 @@ export default function LiveStreamingPage() {
                       <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 4 }}>TOTAL CLIPS GENERATED</div>
                       <div style={{ fontSize: 22, fontWeight: 700, color: '#a5b4fc', display: 'flex', alignItems: 'baseline', gap: 6 }}>
                         <span>{jobDetails.clips_generated_count} Total</span>
-                        <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>({jobDetails.clips_count} / cycle)</span>
+                        <span style={{ fontSize: 12, color: '#34d399', fontWeight: 600 }}>({jobDetails.clips_count ? `${jobDetails.clips_count} / cycle` : '🤖 Auto / cycle'})</span>
                       </div>
                     </div>
 
@@ -2436,6 +2633,123 @@ export default function LiveStreamingPage() {
                       Manage in Clips Library →
                     </Link>
                   </div>
+
+                  {/* 4-Minute Review Window & Staggered Auto-Publish Banner */}
+                  {reviewSecondsRemaining !== null && reviewSecondsRemaining > 0 ? (
+                    <div
+                      style={{
+                        background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(168, 85, 247, 0.15))',
+                        border: '1px solid rgba(139, 92, 246, 0.4)',
+                        borderRadius: 14,
+                        padding: '16px 20px',
+                        marginBottom: 20,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 16,
+                        boxShadow: '0 8px 24px rgba(99, 102, 241, 0.15)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                        <div
+                          style={{
+                            width: 44,
+                            height: 44,
+                            borderRadius: 12,
+                            background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.3), rgba(236, 72, 153, 0.3))',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 22,
+                            border: '1px solid rgba(255, 255, 255, 0.15)',
+                          }}
+                        >
+                          ⏱️
+                        </div>
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
+                              4-Minute Clip Review Window
+                            </h4>
+                            <span
+                              style={{
+                                background: 'linear-gradient(135deg, #ec4899, #8b5cf6)',
+                                color: '#ffffff',
+                                borderRadius: 6,
+                                padding: '3px 10px',
+                                fontSize: 12,
+                                fontWeight: 800,
+                                letterSpacing: '0.04em',
+                                boxShadow: '0 2px 8px rgba(236, 72, 153, 0.35)',
+                              }}
+                            >
+                              {formatCountdownDisplay(reviewSecondsRemaining)} left
+                            </span>
+                          </div>
+                          <p style={{ margin: '4px 0 0', fontSize: 12, color: '#cbd5e1', lineHeight: 1.4 }}>
+                            You have 4 minutes to review, edit captions/titles, or delete unwanted clips. After this review window, all remaining clips will automatically publish to YouTube in <strong>Public</strong> mode, spaced <strong>2 minutes apart</strong>.
+                          </p>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: '#a5b4fc',
+                            background: 'rgba(255, 255, 255, 0.06)',
+                            padding: '8px 14px',
+                            borderRadius: 8,
+                            border: '1px solid rgba(255, 255, 255, 0.1)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          ⚡ Auto-Delay: 2 min / clip (Public)
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    jobDetails.clips.some((c) => c.publish_stage === 'grace_period') && (
+                      <div
+                        style={{
+                          background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(6, 182, 212, 0.12))',
+                          border: '1px solid rgba(16, 185, 129, 0.3)',
+                          borderRadius: 14,
+                          padding: '14px 20px',
+                          marginBottom: 20,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 16,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                          <span style={{ fontSize: 24 }}>🚀</span>
+                          <div>
+                            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#34d399' }}>
+                              Staggered Public Auto-Publishing in Progress
+                            </h4>
+                            <p style={{ margin: '2px 0 0', fontSize: 12, color: '#cbd5e1' }}>
+                              Review window completed. Remaining clips are publishing automatically to YouTube in Public mode spaced 2 minutes apart.
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: '#6ee7b7',
+                            background: 'rgba(16, 185, 129, 0.2)',
+                            padding: '4px 12px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(16, 185, 129, 0.35)',
+                          }}
+                        >
+                          Public Visibility
+                        </span>
+                      </div>
+                    )
+                  )}
 
                   <div
                     style={{
@@ -2608,7 +2922,7 @@ export default function LiveStreamingPage() {
                                 background: 'rgba(255, 255, 255, 0.05)',
                                 border: '1px solid rgba(255, 255, 255, 0.12)',
                                 borderRadius: 8,
-                                padding: '6px',
+                                padding: '7px 6px',
                                 color: '#fff',
                                 fontSize: 11,
                                 fontWeight: 600,
@@ -2621,11 +2935,11 @@ export default function LiveStreamingPage() {
                               type="button"
                               onClick={() => handleOpenEditClip(clip)}
                               style={{
-                                flex: 1.4,
+                                flex: 1.2,
                                 background: 'rgba(99, 102, 241, 0.2)',
                                 border: '1px solid rgba(99, 102, 241, 0.4)',
                                 borderRadius: 8,
-                                padding: '6px',
+                                padding: '7px 6px',
                                 color: '#c7d2fe',
                                 fontSize: 11,
                                 fontWeight: 600,
@@ -2634,26 +2948,64 @@ export default function LiveStreamingPage() {
                             >
                               ✏️ Edit &amp; Captions
                             </button>
-                            <Link
-                              href={`/publish?clip=${clip.id}`}
+                          </div>
+
+                          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                            <button
+                              type="button"
+                              onClick={() => handleDirectPublishClip(clip)}
+                              disabled={publishingClipId === clip.id || clip.publish_status === 'published' || clip.publish_stage === 'published'}
                               style={{
-                                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                                border: 'none',
+                                flex: 1,
+                                background: (clip.publish_status === 'published' || clip.publish_stage === 'published')
+                                  ? 'rgba(52, 211, 153, 0.15)'
+                                  : 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                                border: (clip.publish_status === 'published' || clip.publish_stage === 'published')
+                                  ? '1px solid rgba(52, 211, 153, 0.35)'
+                                  : 'none',
                                 borderRadius: 8,
-                                padding: '6px 10px',
-                                color: '#fff',
+                                padding: '7px 10px',
+                                color: (clip.publish_status === 'published' || clip.publish_stage === 'published') ? '#34d399' : '#fff',
                                 fontSize: 11,
-                                fontWeight: 600,
-                                textDecoration: 'none',
-                                textAlign: 'center',
+                                fontWeight: 700,
+                                cursor: (publishingClipId === clip.id || clip.publish_status === 'published' || clip.publish_stage === 'published') ? 'default' : 'pointer',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
+                                gap: 5,
+                                opacity: publishingClipId === clip.id ? 0.7 : 1,
                               }}
-                              title="Full Publishing Studio"
+                              title={clip.publish_status === 'published' ? 'Already published to YouTube' : 'Publish to YouTube immediately in Public mode'}
                             >
-                              🚀
-                            </Link>
+                              {publishingClipId === clip.id
+                                ? '⏳ Publishing...'
+                                : (clip.publish_status === 'published' || clip.publish_stage === 'published')
+                                  ? '✓ Published'
+                                  : '🚀 Publish'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteClip(clip.id)}
+                              disabled={deletingClipId === clip.id}
+                              style={{
+                                background: 'rgba(239, 68, 68, 0.12)',
+                                border: '1px solid rgba(239, 68, 68, 0.3)',
+                                borderRadius: 8,
+                                padding: '7px 12px',
+                                color: '#f87171',
+                                fontSize: 12,
+                                fontWeight: 600,
+                                cursor: deletingClipId === clip.id ? 'default' : 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 4,
+                                opacity: deletingClipId === clip.id ? 0.6 : 1,
+                              }}
+                              title="Delete this clip"
+                            >
+                              {deletingClipId === clip.id ? '⏳' : '🗑️ Delete'}
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -3450,12 +3802,18 @@ export default function LiveStreamingPage() {
                 hookHeadingEnabled={adjustHookHeadingEnabled}
                 hookHeadingStyle={adjustHookHeadingStyle}
                 hookHeadingRect={adjustHookHeadingRect}
+                hookHeadingText={adjustHookHeadingText}
+                captionStyle={adjustCaptionStyle}
+                captionRect={adjustCaptionRect}
                 onChangeGameplayRoi={setAdjustGameplayRoi}
                 onChangeFacecamRoi={setAdjustFacecamRoi}
                 onChangeFacecamShape={setAdjustFacecamShape}
                 onChangeHookHeadingEnabled={setAdjustHookHeadingEnabled}
                 onChangeHookHeadingStyle={setAdjustHookHeadingStyle}
                 onChangeHookHeadingRect={setAdjustHookHeadingRect}
+                onChangeHookHeadingText={setAdjustHookHeadingText}
+                onChangeCaptionStyle={setAdjustCaptionStyle}
+                onChangeCaptionRect={setAdjustCaptionRect}
                 onChangePlacement={(preset, rect) => {
                   setAdjustFacecamPlacement(preset);
                   setAdjustFacecamOutputRect(rect);
@@ -3654,75 +4012,153 @@ export default function LiveStreamingPage() {
 
             {/* Modal Body */}
             <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: 22 }}>
-              {/* 1. Connected YouTube Destination Channel(s) */}
+              {/* 1. Connected Destination Platforms (YouTube Shorts & Instagram Reels) */}
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#f8fafc', marginBottom: 8 }}>
-                  1. Connected YouTube Destination Channel(s)
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#f8fafc', marginBottom: 6 }}>
+                  1. Connected Destination Platforms (YouTube Shorts & Instagram Reels)
+                  {/* 1. Connected YouTube Destination Channel(s) */}
                 </label>
-                <p style={{ fontSize: 12, color: '#94a3b8', margin: '0 0 10px 0' }}>
-                  Select which authorized YouTube channel(s) newly generated 9:16 Shorts are queued to.
+                <p style={{ fontSize: 12, color: '#94a3b8', margin: '0 0 14px 0' }}>
+                  Select which authorized YouTube channel(s) and Instagram account(s) newly generated clips will be routed to.
                 </p>
-                {availableChannels.length === 0 ? (
-                  <div style={{ fontSize: 12, color: '#cbd5e1', background: 'rgba(255,255,255,0.04)', padding: '10px 14px', borderRadius: 8 }}>
-                    No authorized YouTube destination channels connected.{' '}
-                    <Link href="/youtube-channels" style={{ color: '#38bdf8', textDecoration: 'underline' }}>
-                      Connect a channel
-                    </Link>
+
+                {/* Sub-section 1: YouTube Channels */}
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>▶️ YouTube Destination Channels</span>
+                    <span style={{ fontSize: 10.5, color: '#94a3b8' }}>({settingsDestinationChannelIds.length} selected)</span>
                   </div>
-                ) : (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
-                    {availableChannels.map((ch) => {
-                      const isSelected = settingsDestinationChannelIds.includes(ch.id);
-                      return (
-                        <div
-                          key={ch.id}
-                          onClick={() => {
-                            setSettingsDestinationChannelIds((prev) =>
-                              isSelected ? prev.filter((id) => id !== ch.id) : [...prev, ch.id]
-                            );
-                          }}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            padding: '8px 12px',
-                            borderRadius: 10,
-                            background: isSelected ? 'rgba(99, 102, 241, 0.2)' : 'rgba(255, 255, 255, 0.04)',
-                            border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
-                            cursor: 'pointer',
-                            transition: 'all 0.15s ease',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => { }}
-                            style={{ cursor: 'pointer', width: 14, height: 14, accentColor: '#6366f1' }}
-                          />
-                          {ch.thumbnail_url ? (
-                            <img
-                              src={getHighResThumbnailUrl(ch.thumbnail_url)}
-                              alt=""
-                              onError={handleThumbnailImgError}
-                              onLoad={handleThumbnailImgLoad}
-                              style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover' }}
+                  {availableChannels.length === 0 ? (
+                    <div style={{ fontSize: 12, color: '#cbd5e1', background: 'rgba(255,255,255,0.04)', padding: '10px 14px', borderRadius: 8 }}>
+                      No authorized YouTube destination channels connected.{' '}
+                      <Link href="/youtube-channels" style={{ color: '#38bdf8', textDecoration: 'underline' }}>
+                        Connect a channel
+                      </Link>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
+                      {availableChannels.map((ch) => {
+                        const isSelected = settingsDestinationChannelIds.includes(ch.id);
+                        return (
+                          <div
+                            key={ch.id}
+                            onClick={() => {
+                              setSettingsDestinationChannelIds((prev) =>
+                                isSelected ? prev.filter((id) => id !== ch.id) : [...prev, ch.id]
+                              );
+                            }}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '8px 12px',
+                              borderRadius: 10,
+                              background: isSelected ? 'rgba(99, 102, 241, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+                              border: isSelected ? '1px solid #6366f1' : '1px solid rgba(255, 255, 255, 0.08)',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => { }}
+                              style={{ cursor: 'pointer', width: 14, height: 14, accentColor: '#6366f1' }}
                             />
-                          ) : (
-                            <span style={{ fontSize: 16 }}>📺</span>
-                          )}
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: 12, fontWeight: 600, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {ch.channel_name}
-                            </div>
-                            {ch.is_default_destination && (
-                              <span style={{ fontSize: 9, color: '#eab308' }}>Default Destination</span>
+                            {ch.thumbnail_url ? (
+                              <img
+                                src={getHighResThumbnailUrl(ch.thumbnail_url)}
+                                alt=""
+                                onError={handleThumbnailImgError}
+                                onLoad={handleThumbnailImgLoad}
+                                style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover' }}
+                              />
+                            ) : (
+                              <span style={{ fontSize: 16 }}>📺</span>
                             )}
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {ch.channel_name}
+                              </div>
+                              {ch.is_default_destination && (
+                                <span style={{ fontSize: 9, color: '#eab308' }}>Default Destination</span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Sub-section 2: Instagram Accounts */}
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#cbd5e1', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>📸 Instagram Destination Accounts</span>
+                    <span style={{ fontSize: 10.5, color: '#94a3b8' }}>({settingsInstagramAccountIds.length} selected)</span>
                   </div>
-                )}
+                  {availableInstagramAccounts.length === 0 ? (
+                    <div style={{ fontSize: 12, color: '#cbd5e1', background: 'rgba(255,255,255,0.04)', padding: '10px 14px', borderRadius: 8 }}>
+                      No connected Instagram professional accounts.{' '}
+                      <Link href="/publish" style={{ color: '#ec4899', textDecoration: 'underline' }}>
+                        Connect Instagram account
+                      </Link>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
+                      {availableInstagramAccounts.map((acc) => {
+                        const isSelected = settingsInstagramAccountIds.includes(acc.id);
+                        return (
+                          <div
+                            key={acc.id}
+                            onClick={() => {
+                              setSettingsInstagramAccountIds((prev) =>
+                                isSelected ? prev.filter((id) => id !== acc.id) : [...prev, acc.id]
+                              );
+                            }}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '8px 12px',
+                              borderRadius: 10,
+                              background: isSelected ? 'rgba(236, 72, 153, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+                              border: isSelected ? '1px solid #ec4899' : '1px solid rgba(255, 255, 255, 0.08)',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => { }}
+                              style={{ cursor: 'pointer', width: 14, height: 14, accentColor: '#ec4899' }}
+                            />
+                            {acc.profile_picture_url ? (
+                              <img
+                                src={acc.profile_picture_url}
+                                alt=""
+                                style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover' }}
+                              />
+                            ) : (
+                              <div style={{ width: 26, height: 26, borderRadius: '50%', background: 'linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700 }}>
+                                {(acc.username || 'I').charAt(0).toUpperCase()}
+                              </div>
+                            )}
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                @{acc.username}
+                              </div>
+                              <span style={{ fontSize: 9.5, color: '#10b981' }}>
+                                ● Connected {acc.account_name ? `(${acc.account_name})` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* 2. Secondary Area Shape Styling & Framing */}
@@ -3827,6 +4263,26 @@ export default function LiveStreamingPage() {
                     <div style={{ flex: 1 }}>
                       <span style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4 }}>Clips / Cycle:</span>
                       <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsClipsCount(null);
+                            setSettingsClipDuration('auto');
+                          }}
+                          style={{
+                            background: settingsClipsCount === null ? 'rgba(167, 139, 250, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                            border: settingsClipsCount === null ? '1px solid #a78bfa' : '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: 6,
+                            padding: '5px 8px',
+                            color: settingsClipsCount === null ? '#c4b5fd' : '#cbd5e1',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            flex: 1.2,
+                          }}
+                        >
+                          🤖 Auto
+                        </button>
                         {[3, 5, 10, 15, 20].map((count) => (
                           <button
                             key={count}
@@ -3850,24 +4306,67 @@ export default function LiveStreamingPage() {
                       </div>
                     </div>
 
-                    <div style={{ width: 90 }}>
+                    <div>
                       <span style={{ fontSize: 11, color: '#94a3b8', display: 'block', marginBottom: 4 }}>Length (sec):</span>
-                      <input
-                        type="number"
-                        min={15}
-                        max={180}
-                        value={settingsClipDuration}
-                        onChange={(e) => setSettingsClipDuration(Math.max(15, Math.min(180, parseInt(e.target.value, 10) || 60)))}
-                        style={{
-                          width: '100%',
-                          background: 'rgba(0, 0, 0, 0.35)',
-                          border: '1px solid rgba(255, 255, 255, 0.15)',
-                          borderRadius: 6,
-                          padding: '5px 8px',
-                          color: '#fff',
-                          fontSize: 12,
-                        }}
-                      />
+                      <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          id="duration-btn-auto"
+                          onClick={() => setSettingsClipDuration('auto')}
+                          style={{
+                            background: settingsClipDuration === 'auto' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                            border: settingsClipDuration === 'auto' ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.08)',
+                            borderRadius: 6,
+                            padding: '5px 8px',
+                            color: settingsClipDuration === 'auto' ? '#7dd3fc' : '#cbd5e1',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          🤖 Auto (15-60s)
+                        </button>
+                        {settingsClipDuration !== 'auto' ? (
+                          <input
+                            type="number"
+                            min={15}
+                            max={180}
+                            disabled={settingsClipsCount === null}
+                            value={settingsClipDuration}
+                            onChange={(e) => setSettingsClipDuration(Math.max(15, Math.min(180, parseInt(e.target.value, 10) || 60)))}
+                            style={{
+                              width: 60,
+                              background: 'rgba(0, 0, 0, 0.35)',
+                              border: '1px solid rgba(255, 255, 255, 0.15)',
+                              borderRadius: 6,
+                              padding: '5px 8px',
+                              color: '#fff',
+                              fontSize: 12,
+                              opacity: settingsClipsCount === null ? 0.35 : 1,
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={settingsClipsCount === null}
+                            onClick={() => settingsClipsCount !== null && setSettingsClipDuration(60)}
+                            style={{
+                              background: 'rgba(255, 255, 255, 0.04)',
+                              border: '1px solid rgba(255, 255, 255, 0.08)',
+                              borderRadius: 6,
+                              padding: '5px 8px',
+                              color: settingsClipsCount === null ? '#475569' : '#94a3b8',
+                              fontSize: 11,
+                              cursor: settingsClipsCount === null ? 'not-allowed' : 'pointer',
+                              opacity: settingsClipsCount === null ? 0.35 : 1,
+                            }}
+                            title={settingsClipsCount === null ? "Locked to Auto when Auto clips count is selected" : "Set custom duration"}
+                          >
+                            Custom
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

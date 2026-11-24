@@ -402,6 +402,7 @@ async def test_channel_id_contract_and_clip_filtering_with_real_fixtures():
             channel_id=other_ch_id
         )
         session.add_all([vid_a, vid_b])
+        session.flush()
 
         # Create Clips
         now = datetime.now(timezone.utc)
@@ -586,6 +587,7 @@ async def test_publish_destination_validation_and_unassigned_preservation():
             publish_destination_id=None
         )
         session.add(vid)
+        session.flush()
         session.add(clip)
         session.commit()
 

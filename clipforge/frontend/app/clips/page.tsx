@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
-  listClips, deleteClip, downloadClipUrl, thumbnailUrl, publishNow, getClipMetadata,
+  listClips, deleteClip, downloadClipUrl, getClipStreamUrl, thumbnailUrl, publishNow, getClipMetadata,
   getDestinations, getClipDestinationPreviewInfo, getClipDestinationPreviewUrl,
   previewCleanup, executeCleanup, CleanupPreviewResponse, CleanupExecuteResponse,
   getBrollPlan, applyBrollPlan, BrollPlan,
@@ -320,7 +320,7 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
   const activeVideoUrl = isDestVariant && targetDestId
     ? getClipDestinationPreviewUrl(clip.id, targetDestId)
     : (selectedVariantId === 'original'
-      ? downloadClipUrl(clip.id)
+      ? getClipStreamUrl(clip.id)
       : downloadVariantUrl(clip.id, selectedVariantId));
 
   let attributionText = '';
@@ -1107,7 +1107,7 @@ function PreviewModal({ clip, onClose, onRestyled }: { clip: any; onClose: () =>
                           </span>
                           {plan.variant_id && (
                             <a
-                              href={downloadClipUrl(clip.id)}
+                              href={downloadVariantUrl(clip.id, plan.variant_id)}
                               download
                               data-testid={`btn-download-dubbed-${plan.id}`}
                               style={{
@@ -1381,7 +1381,11 @@ export default function ClipsPage() {
     const q = search.toLowerCase();
     processed = processed.filter(c =>
       c.title?.toLowerCase().includes(q) ||
-      c.source_title?.toLowerCase().includes(q)
+      c.source_title?.toLowerCase().includes(q) ||
+      (typeof c.category === 'string' && c.category.toLowerCase().includes(q)) ||
+      (Array.isArray(c.tags)
+        ? c.tags.some((t: any) => typeof t === 'string' && t.toLowerCase().includes(q))
+        : typeof c.tags === 'string' && c.tags.toLowerCase().includes(q))
     );
   }
 
@@ -1903,7 +1907,7 @@ export default function ClipsPage() {
                           style={{ flex: 1, justifyContent: 'center', fontSize: 12, padding: '7px 8px' }}
                         >▶ Preview</button>
                         <a
-                          href={`/captions?clipId=${clip.id}&videoUrl=${encodeURIComponent(downloadClipUrl(clip.id))}&title=${encodeURIComponent(clip.title || 'Clip')}`}
+                          href={`/captions?clipId=${clip.id}&videoUrl=${encodeURIComponent(getClipStreamUrl(clip.id))}&title=${encodeURIComponent(clip.title || 'Clip')}`}
                           className="btn-ghost"
                           title="Style with Kinetic Captions"
                           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, padding: '7px 8px', color: '#c084fc', textDecoration: 'none' }}

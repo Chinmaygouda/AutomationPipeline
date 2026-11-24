@@ -29,6 +29,8 @@ export interface CaptionPreviewSelectorProps {
   description?: string;
   badge?: string;
   className?: string;
+  columns?: number | 'auto';
+  compact?: boolean;
 }
 
 export const CAPTION_PRESETS: CaptionPreset[] = [
@@ -529,6 +531,8 @@ export default function CaptionPreviewSelector({
   description = 'Choose a visual typography and animation preset for your clip subtitles.',
   badge = 'Kinetic ASS Engine',
   className = '',
+  columns,
+  compact = false,
 }: CaptionPreviewSelectorProps) {
   const [engineFilter, setEngineFilter] = useState<'all' | 'libass' | 'remotion'>('all');
   const selectedId = resolveCaptionStyleId(value);
@@ -664,6 +668,28 @@ export default function CaptionPreviewSelector({
           border-color: rgba(255, 255, 255, 0.3) !important;
           box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
         }
+
+        .caption-grid-layout {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+          gap: 10px;
+          margin-bottom: 4px;
+        }
+        @media (min-width: 960px) {
+          .caption-grid-5-col {
+            grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+          }
+        }
+        @media (min-width: 760px) and (max-width: 959px) {
+          .caption-grid-5-col {
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+          }
+        }
+        @media (min-width: 800px) {
+          .caption-grid-4-col {
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)) !important;
+          }
+        }
       `}</style>
 
       {/* Header */}
@@ -769,10 +795,20 @@ export default function CaptionPreviewSelector({
       <div
         role="radiogroup"
         aria-labelledby={label ? `${groupId}-label` : undefined}
+        className={`caption-grid-layout ${columns === 5 ? 'caption-grid-5-col' : columns === 4 ? 'caption-grid-4-col' : ''}`}
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
-          gap: 10,
+          gridTemplateColumns:
+            columns === 5
+              ? undefined
+              : columns === 4
+              ? 'repeat(auto-fill, minmax(180px, 1fr))'
+              : columns === 2
+              ? 'repeat(2, minmax(0, 1fr))'
+              : typeof columns === 'number'
+              ? `repeat(${columns}, minmax(0, 1fr))`
+              : 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
+          gap: compact ? 8 : 10,
           marginBottom: 4,
         }}
       >
@@ -837,12 +873,12 @@ export default function CaptionPreviewSelector({
                 style={{
                   position: 'relative',
                   width: '100%',
-                  height: 84,
+                  height: compact ? 68 : 84,
                   background: videoBgGradient,
                   display: 'flex',
                   flexDirection: 'column',
                   justifyContent: 'space-between',
-                  padding: '7px 8px 5px',
+                  padding: compact ? '4px 6px 3px' : '7px 8px 5px',
                   boxSizing: 'border-box',
                   overflow: 'hidden',
                 }}
@@ -976,10 +1012,10 @@ export default function CaptionPreviewSelector({
               {/* Bottom Metadata & Description */}
               <div
                 style={{
-                  padding: '8px 10px 10px',
+                  padding: compact ? '6px 8px 7px' : '8px 10px 10px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 3,
+                  gap: compact ? 2 : 3,
                   borderTop: '1px solid rgba(255, 255, 255, 0.06)',
                 }}
               >
@@ -992,7 +1028,7 @@ export default function CaptionPreviewSelector({
                 >
                   <span
                     style={{
-                      fontSize: '0.84rem',
+                      fontSize: compact ? '0.78rem' : '0.84rem',
                       fontWeight: 700,
                       color: isSelected ? '#f8fafc' : '#e2e8f0',
                       letterSpacing: '-0.01em',
@@ -1002,7 +1038,7 @@ export default function CaptionPreviewSelector({
                   </span>
                   <span
                     style={{
-                      fontSize: 9.5,
+                      fontSize: compact ? 9 : 9.5,
                       fontWeight: 600,
                       color: preset.accentColor,
                       background: preset.badgeBg,
@@ -1017,10 +1053,14 @@ export default function CaptionPreviewSelector({
 
                 <p
                   style={{
-                    fontSize: '0.74rem',
+                    fontSize: compact ? '0.71rem' : '0.74rem',
                     color: '#94a3b8',
-                    lineHeight: 1.3,
+                    lineHeight: 1.25,
                     margin: 0,
+                    display: '-webkit-box',
+                    WebkitLineClamp: compact ? 1 : 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
                   }}
                 >
                   {preset.description}

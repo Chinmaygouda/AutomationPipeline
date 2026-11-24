@@ -9,13 +9,13 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15-4169E1.svg?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/License-Proprietary-red.svg?style=flat)]()
 
-ClipForge is an enterprise-grade, self-hosted autonomous video repurposing and publishing platform. It ingests long-form content from YouTube streams, local storage, podcasts, and gameplay footage, uses AI moment scoring and computer vision to frame engaging 9:16 vertical shorts (1080×1920), attaches channel-specific outro branding, and automates multi-destination scheduling and publishing directly to YouTube Shorts.
+ClipForge is an enterprise-grade, self-hosted autonomous video repurposing and publishing platform. It ingests long-form content from YouTube streams, local storage, podcasts, and gameplay footage, uses AI moment scoring and computer vision to frame engaging 9:16 vertical shorts (1080×1920), attaches channel-specific outro branding, and automates multi-destination scheduling and publishing directly to **YouTube Shorts** and **Instagram Reels**.
 
 ---
 
-## 🌟 The 4 Core Creative Studios
+## 🌟 The Core Creative Studios & Automation Engines
 
-ClipForge provides four specialized video processing entrypoints engineered for specific content formats:
+ClipForge provides specialized video processing entrypoints engineered for specific content formats:
 
 ### 1. ⚡ Normal Clipping Studio (`/`)
 * **Intelligent Moment Scoring:** Combines local Whisper speech-to-text with Cloud LLMs (OpenRouter, Groq, Nvidia NIM) to identify high-retention viral moments.
@@ -28,8 +28,9 @@ ClipForge provides four specialized video processing entrypoints engineered for 
 * **Real-Time Dual-ROI Framing:**
   * **Gameplay Region (Green Box):** Fixed 9:16 aspect ratio framing the core gameplay action.
   * **Facecam Region (Yellow Box):** Freely resizable bounding box isolating streamer reactions.
-* **Live 60fps Composite Preview:** Real-time canvas preview mirrors live YouTube playback with customizable Picture-in-Picture (PiP) placement (top-left, top-right, bottom-left, bottom-right).
-* **Minimalist Ergonomics:** Clean 3-zone layout with direct click-to-play manipulation and synchronized pause states.
+* **Automated Facecam Detection:** Integrated computer vision model to automatically detect streamer face/reaction boxes within gameplay footage.
+* **Cinematic Rendering:** Supports top/bottom stacked layouts, squircle facecam borders with anti-aliasing, and ambient blurred gameplay backdrops.
+* **Channel & Video Profile Persistence:** Save framing coordinates per channel or video for repeatable automated batch rendering.
 
 ### 3. 🎙️ Podcast & Interview Studio (`/podcasts`)
 * **Dual Intake Sources:** Ingest via `[🔗 YouTube URL]` or `[📁 System Storage]` local file dropzone (MP4, MOV, MKV, WEBM).
@@ -40,27 +41,40 @@ ClipForge provides four specialized video processing entrypoints engineered for 
 
 ### 4. 🎞️ Upload Studio (`/studio`)
 * **Resumable Chunk Streaming:** RFC 7233 compliant chunked upload pipeline with single-writer lock fencing and storage reservation accounting.
-* **Automatic 9:16 Shorts Reframing:** Automatically detects horizontal (16:9) uploads and reframes them to 1080×1920 vertical Shorts with a blurred background backdrop, ensuring YouTube categorizes them as Shorts.
+* **Automatic 9:16 Shorts Reframing:** Automatically detects horizontal (16:9) uploads and reframes them to 1080×1920 vertical Shorts with a blurred background backdrop.
 * **Mid-Process Channel Locking:** Select multiple publishing destination channels before batch start. Once processing begins, channels are strictly locked (`🔒 Channels Locked (Processing Active)`) to protect downstream rendering integrity.
 
+### 5. 📡 Live Stream Monitoring & Clipping (`/live-streaming`)
+* **Real-Time Stream Health Telemetry:** Ingest and monitor active YouTube Live / RTMP streams with live FPS, bitrate, and segment counters.
+* **Live Caption Preview & Overlay:** Real-time subtitle overlay preview with draggable positioning and styling.
+* **Automated Highlight Extraction:** Automatically cuts high-energy stream intervals into vertical clips on the fly.
+
 ---
 
-## 🎯 Multi-Destination Routing & Channel Outros (`/youtube-channels`)
+## 🎯 Multi-Platform Publishing Studio (`/publish`)
 
-* **Multi-Channel Management:** Connect and authenticate multiple YouTube destination channels via OAuth 2.0.
+ClipForge features a dual-platform publishing engine engineered for maximum reach across short-form ecosystems:
+
+### YouTube Shorts
+* **Multi-Channel Management:** Connect and authenticate multiple YouTube destination channels via OAuth 2.0 with persistent token refresh.
 * **Custom Channel Outros:** Configure distinct outros per channel (video or image, 1–15 seconds duration, automatic 1080×1920 scaling, audio crossfading).
-* **Simultaneous Batch Routing:** Route clips to multiple channels in a single pass. ClipForge renders destination-specific variants concatenated with each channel's configured outro.
-* **Strict Quality & Safety Invariants:**
-  * **Private Upload Default:** All automated uploads strictly enforce `privacy="private"` to prevent accidental public release.
-  * **Zero-Caption Mandate (`-sn`):** Enforces `-sn` across all FFmpeg rendering commands to eliminate unwanted source subtitle burn-in.
+* **Staggered Publishing Cadence:** Configurable cooldowns between uploads (e.g. 12-hour cadence) with real-time `⏳ Cooldown / Rate Limit` status indicators.
+* **Direct Watch Links:** Instant `🔗 Watch on YouTube Shorts` verification badges upon successful upload with full re-upload capability.
+
+### Instagram Reels (Meta Graph API v21.0)
+* **Secure OAuth & Long-Lived Tokens:** Connect Instagram Professional / Creator accounts with automatic 60-day token lifetime management.
+* **Cryptographic Media Bridge:** Built-in streaming bridge supporting RFC 7233 byte-range queries and HMAC signed storage tokens for Meta's crawler (`facebookexternalhit`).
+* **AI Vision & Instagram SEO:** Autonomous generation of engaging Reels captions, relevant viral hashtags, and feed-sharing toggles (`share_to_feed`).
+* **Container State Polling:** Robust asynchronous polling handling Meta media processing queues with automatic retry backoff.
 
 ---
 
-## ⚙️ Concurrency Gate & Queue Management
+## ⚙️ Concurrency Gate & Task Resilience
 
 * **5-Video Operational Limit:** Protects CPU, GPU, and RAM by enforcing a strict concurrency gate of 5 active manual video pipelines.
 * **FIFO Queue Draining:** The 6th+ video is automatically queued with real-time UI indicators (`"Queued (#X in line - waiting for an active video to finish)"`).
-* **Stale Job Recovery:** Celery Beat periodically sweeps and recovers orphaned or crashed worker tasks, guaranteeing zero stalled pipeline slots.
+* **Stale Job Sweeper:** Celery Beat periodically sweeps and recovers orphaned or crashed worker tasks, guaranteeing zero stalled pipeline slots.
+* **Graceful Lifespan Management:** Server shutdown cleanly cancels background monitoring coroutines without socket hangs or connection resets.
 
 ---
 
@@ -77,6 +91,8 @@ ClipForge provides four specialized video processing entrypoints engineered for 
 │                                FastAPI Backend                                    │
 │  ┌───────────────────────┬───────────────────────┬─────────────────────────────┐  │
 │  │   Studio API Routes   │  Channels & Outros    │   Videos & Jobs API Routes  │  │
+│  ├───────────────────────┼───────────────────────┼─────────────────────────────┤  │
+│  │  Instagram API v21.0  │  Media Staging Bridge │   Livestream Service        │  │
 │  └───────────┬───────────┴───────────┬───────────┴──────────────┬──────────────┘  │
 │              │                       │                          │                 │
 │              ▼                       ▼                          ▼                 │
@@ -92,8 +108,8 @@ ClipForge provides four specialized video processing entrypoints engineered for 
 │  │  yt-dlp Downloader    │  Local Whisper AI     │  FFmpeg Video Processing    │  │
 │  │  (Full Audio/Video)   │  (Base Model / Words) │  (Libx264, AAC, -sn Filter) │  │
 │  ├───────────────────────┼───────────────────────┼─────────────────────────────┤  │
-│  │  MediaPipe Tracking   │  Outro Concatenator   │  YouTube Publisher Service  │  │
-│  │  (Facial/Pose Focus)  │  (Multi-Target Split) │  (OAuth2, Quota Protection) │  │
+│  │  Facecam Tracking     │  Outro Concatenator   │  Multi-Platform Publisher   │  │
+│  │  (OpenCV / MediaPipe) │  (Multi-Target Split) │  (YouTube & Instagram API)  │  │
 │  └───────────────────────┴───────────────────────┴─────────────────────────────┘  │
 └──────────────────────────────────────────┬────────────────────────────────────────┘
                                            │ Broker & Results
@@ -132,24 +148,29 @@ ClipForge provides four specialized video processing entrypoints engineered for 
 3. Update `.env` with your API keys:
    ```env
    # Database & Redis
-   DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5433/clipforge
-   SYNC_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/clipforge
+   DATABASE_URL=postgresql+asyncpg://clipforge_user:clipforge_password@localhost:5432/clipforge
+   SYNC_DATABASE_URL=postgresql+psycopg2://clipforge_user:clipforge_password@localhost:5432/clipforge
    REDIS_URL=redis://localhost:6379/0
 
-   # Cloud AI Keys (At least one required for AI moment scoring)
+   # Cloud AI Keys
    OPENROUTER_API_KEY=your_openrouter_api_key
    GROQ_API_KEY=your_groq_api_key
 
-   # YouTube Data API Credentials (For publishing)
+   # YouTube Data API Credentials
    YOUTUBE_CLIENT_ID=your_oauth_client_id.apps.googleusercontent.com
    YOUTUBE_CLIENT_SECRET=your_oauth_client_secret
+
+   # Meta & Instagram Reels API (v21.0)
+   META_APP_ID=your_meta_app_id
+   META_APP_SECRET=your_meta_app_secret
+   PUBLIC_MEDIA_URL=https://your-public-domain-or-ngrok.ngrok-free.app
    ```
 
 ---
 
 ### Step 2: Start with Docker Compose (Recommended)
 
-Start the entire ClipForge stack (PostgreSQL, Redis, FastAPI Backend, Celery Worker, and Flower monitor) in detached mode:
+Start the entire ClipForge stack in detached mode:
 
 ```bash
 docker compose up -d --build
@@ -164,7 +185,7 @@ Services exposed:
 * **FastAPI Backend:** `http://localhost:8000` (API Docs: `http://localhost:8000/docs`)
 * **Flower Celery Monitor:** `http://localhost:5555`
 * **Redis:** `localhost:6379`
-* **PostgreSQL:** `localhost:5433`
+* **PostgreSQL:** `localhost:5432`
 
 ---
 
@@ -184,12 +205,7 @@ Open **`http://localhost:3000`** in your browser.
 
 ### Step 4: Running Manually (Without Docker)
 
-If running without Docker:
-
-1. **Start Redis & PostgreSQL:**
-   Ensure Redis is running on port 6379 and PostgreSQL is running on port 5433.
-
-2. **Backend Setup:**
+1. **Backend Setup:**
    ```bash
    cd clipforge/backend
    python -m venv venv
@@ -199,17 +215,15 @@ If running without Docker:
    uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
    ```
 
-3. **Celery Worker (In a separate terminal):**
+2. **Celery Worker (Separate terminal):**
    ```bash
    cd clipforge/backend
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
    celery -A backend.tasks.celery_app worker --loglevel=info --concurrency=2 -P solo
    ```
 
-4. **Celery Beat (Scheduler, in a separate terminal):**
+3. **Celery Beat (Scheduler, separate terminal):**
    ```bash
    cd clipforge/backend
-   source venv/bin/activate
    celery -A backend.tasks.celery_app beat --loglevel=info
    ```
 
@@ -221,28 +235,28 @@ ClipForge includes a comprehensive multi-tier test suite covering unit tests, in
 
 ### 1. Backend Pytest Suites
 ```bash
-# Upload Studio direct pipeline and vertical reframing tests (5 tests)
-py -3.12 -m pytest backend/tests/test_upload_studio_direct_pipeline.py -v
+# Upload Studio and direct reframing tests
+pytest backend/tests/test_upload_studio_direct_pipeline.py -v
 
-# Multi-destination routing and outro rendering tests (26 tests)
-py -3.12 -m pytest backend/tests/test_multi_destination_routing_and_outro_e2e.py backend/tests/test_publishing_destination_repair.py -v
+# Multi-destination routing and outro rendering tests
+pytest backend/tests/test_multi_destination_routing_and_outro_e2e.py -v
 
-# Comprehensive E2E test suite
-py -3.12 -m pytest tests/e2e/ -v
+# Dual-platform auto-publish and Instagram tests
+pytest backend/tests/test_dual_platform_auto_publish.py backend/tests/test_instagram_publisher.py -v
+
+# Endpoint health audit suite
+python scripts/verify_all_endpoints.py
 ```
 
-### 2. Frontend Browser & Playwright Cross-Verification
+### 2. Frontend Browser & Playwright Verification
 ```bash
 cd frontend
 
-# Verify Upload Studio destination channel locking
-node test/verify_upload_studio_channel_lock.mjs
+# Verify Publish Studio multiplatform controls
+node test/publish_studio_multiplatform.test.mjs
 
-# Cross-verify all 3 primary studios (Dashboard, Gaming, Podcasts)
+# Cross-verify all primary studios
 node test/cross_verify_all_3_studios.mjs
-
-# Verify Podcast Studio system storage intake
-node test/verify_podcast_system_storage.mjs
 ```
 
 ### 3. Frontend Type-Check & Production Build
@@ -260,24 +274,22 @@ npm run build
 clipforge/
 ├── backend/
 │   ├── alembic/                # Database migrations (Alembic)
-│   ├── api/routes/             # FastAPI route controllers (studio, videos, publish, channels)
-│   ├── core/                   # Configuration, storage reservations, security
-│   ├── models/                 # SQLAlchemy ORM models (video, clip, outro, destination)
-│   ├── services/               # Core engines (downloader, reframe_engine, outro_service, publisher)
+│   ├── api/routes/             # FastAPI route controllers (studio, videos, publish, channels, instagram)
+│   ├── core/                   # Configuration, crypto, storage reservations, security
+│   ├── models/                 # SQLAlchemy ORM models (video, clip, outro, destination, instagram)
+│   ├── services/               # Core engines (downloader, layout_engine, publisher, instagram_publisher)
 │   ├── tasks/                  # Celery worker tasks & scheduler
 │   ├── tests/                  # Backend pytest test suites
 │   ├── Dockerfile              # Production container definition
 │   └── requirements.txt        # Backend dependencies
 ├── frontend/
-│   ├── app/                    # Next.js App Router (dashboard, gaming, podcasts, studio, publish)
-│   ├── components/             # Reusable UI components & modals (Gaming, Podcasts, ProcessVideo)
-│   ├── lib/                    # API clients, coordinates maths, focus traps
+│   ├── app/                    # Next.js App Router (dashboard, gaming, podcasts, studio, publish, live)
+│   ├── components/             # Reusable UI components & modals (Gaming, Podcasts, ProcessVideo, Publish)
+│   ├── lib/                    # API clients, coordinates maths, caption presets
 │   ├── test/                   # Playwright and Node test scripts
 │   └── package.json            # Frontend dependencies & scripts
 ├── docs/
 │   └── engineering/            # Canonical architecture, freeze rules, API audits, status reports
-├── tests/
-│   └── e2e/                    # Multi-tier end-to-end test suites
 ├── docker-compose.yml          # Multi-container service orchestration
 └── .env.example                # Sample environment variables
 ```

@@ -95,46 +95,65 @@ def check_and_claim_execution(
             worker_id=worker_id
         )
         
-        if record.id == task_id:
-            # We are the winner
-            return record
-            
-        # We are NOT the winner. Another execution holds this idempotency key.
+        # Check status of execution record
         if record.status == TaskExecutionStatus.SUCCEEDED.value:
             logger.info(f"[{operation}] idempotency key {idempotency_key} already completed by {record.id}.")
             raise Ignore()
-            
+
+        if record.status in (TaskExecutionStatus.FAILED.value, TaskExecutionStatus.RETRYING.value):
+            logger.info(f"[{operation}] Previous execution {record.id} in state {record.status}. Allowing retry.")
+            record.attempt = (record.attempt or 0) + 1
+            record.retry_count = (record.retry_count or 0) + 1
+            record.status = TaskExecutionStatus.RUNNING.value
+            record.task_id = task_id
+            record.worker_id = worker_id
+            record.last_heartbeat = datetime.now(timezone.utc)
+            session.commit()
+            return record
+
         if record.status == TaskExecutionStatus.RUNNING.value:
+            if record.id == task_id or record.task_id == task_id:
+                return record
+
             # Is it stale? Let's check heartbeat
             now = datetime.now(timezone.utc)
-            # If last_heartbeat is naive, make it aware (or just compare properly, assume it's aware)
-            delta = now - record.last_heartbeat.replace(tzinfo=timezone.utc) if record.last_heartbeat.tzinfo is None else now - record.last_heartbeat
-            if delta.total_seconds() > 300: # 5 minutes
+            if record.last_heartbeat is None:
+                delta_seconds = float("inf")
+            else:
+                lh = record.last_heartbeat.replace(tzinfo=timezone.utc) if record.last_heartbeat.tzinfo is None else record.last_heartbeat
+                delta_seconds = (now - lh).total_seconds()
+
+            if delta_seconds > 300:  # 5 minutes
                 logger.warning(f"[{operation}] Task {record.id} seems stale. Taking over.")
-                # We could take over here, but the stale_recovery_task handles this better.
-                # Just ignore for now and let the recovery task handle transitioning it to FAILED/RETRYING.
-                pass
-                
+                record.task_id = task_id
+                record.worker_id = worker_id
+                record.last_heartbeat = now
+                session.commit()
+                return record
+
             logger.info(f"[{operation}] idempotency key {idempotency_key} is currently running by {record.id}.")
             raise Ignore()
-            
-        if record.status == TaskExecutionStatus.FAILED.value:
-            # We can allow a retry if policy permits. We should bump attempt.
-            logger.info(f"[{operation}] Previous execution {record.id} failed. Assuming this is a Celery retry.")
-            # For simplicity, we just let the task continue.
-            return record
-            
+
         raise Ignore()
 
 def heartbeat_task_execution(task_id: str):
     """
-    Updates the last_heartbeat timestamp for a running task.
+    Updates the last_heartbeat timestamp for a running task,
+    and refreshes the parent Job.updated_at to prevent false stale-reaper timeouts.
     """
     try:
         with SyncSessionLocal() as session:
-            tx = session.query(TaskExecution).filter_by(id=task_id).first()
+            tx = session.query(TaskExecution).filter(
+                (TaskExecution.id == task_id) | (TaskExecution.task_id == task_id)
+            ).first()
             if tx and tx.status == TaskExecutionStatus.RUNNING.value:
-                tx.last_heartbeat = datetime.now(timezone.utc)
+                now = datetime.now(timezone.utc)
+                tx.last_heartbeat = now
+                if tx.job_id:
+                    from backend.models.models import Job
+                    job = session.query(Job).filter_by(id=tx.job_id).first()
+                    if job and job.status not in ("completed", "failed", "cancelled"):
+                        job.updated_at = now
                 session.commit()
     except Exception as e:
         logger.error(f"Failed to heartbeat task execution {task_id}: {e}")
@@ -143,11 +162,15 @@ import threading
 from contextlib import contextmanager
 
 @contextmanager
-def execution_heartbeater(task_id: str, interval: int = 60):
+def execution_heartbeater(task_id: str, interval: int = 30):
     """
     Context manager that spawns a background thread to periodically heartbeat a TaskExecution.
+    Pulses immediately on entry, then every interval seconds, and once more on clean exit.
     """
     stop_event = threading.Event()
+    # Immediate pulse on context entry
+    heartbeat_task_execution(task_id)
+
     def _beat():
         while not stop_event.wait(interval):
             heartbeat_task_execution(task_id)
@@ -159,3 +182,5 @@ def execution_heartbeater(task_id: str, interval: int = 60):
     finally:
         stop_event.set()
         t.join(timeout=2.0)
+        # Final heartbeat pulse on exit
+        heartbeat_task_execution(task_id)

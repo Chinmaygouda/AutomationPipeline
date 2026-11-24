@@ -78,7 +78,9 @@ def update_clip_status_sync(clip_id: str, status: str, error_msg: str = None) ->
             
         clip.status = status
         if error_msg:
-            clip.description = f"Error: {error_msg}\n\n{clip.description or ''}"
+            clip.publish_error = error_msg
+        elif status in (ClipStatus.COMPLETED.value, "ready"):
+            clip.publish_error = None
             
         session.commit()
         return True

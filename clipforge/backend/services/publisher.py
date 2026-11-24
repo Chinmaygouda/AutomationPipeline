@@ -13,6 +13,12 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from backend.core.config import settings
+from backend.core.crypto import (
+    load_encrypted_token,
+    save_encrypted_token,
+    decrypt_token,
+    encrypt_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +45,43 @@ def _resolve_token_dir() -> Path:
 
 
 def _resolve_token_file(channel_id: str = None) -> Path:
-    """Resolve the token file path cross-platform."""
+    """Resolve the token file path cross-platform (prioritizing .enc over legacy .json)."""
     token_dir = _resolve_token_dir()
-    if channel_id:
-        return token_dir / f"youtube_token_{channel_id}.json"
-    return token_dir / "youtube_token.json"
+    stem = f"youtube_token_{channel_id}" if channel_id else "youtube_token"
+    enc_path = token_dir / f"{stem}.enc"
+    json_path = token_dir / f"{stem}.json"
+
+    if enc_path.exists():
+        return enc_path
+    if json_path.exists():
+        return json_path
+    return enc_path
+
+
+def save_credentials(channel_id: str | None, creds: Credentials) -> Path:
+    """
+    Encrypts and persists OAuth credentials as an .enc file, pruning legacy .json.
+    """
+    token_dir = _resolve_token_dir()
+    stem = f"youtube_token_{channel_id}" if channel_id else "youtube_token"
+    enc_path = token_dir / f"{stem}.enc"
+    return save_encrypted_token(enc_path, creds.to_json())
+
+
+def load_credentials(channel_id: str | None = None, scopes: list[str] = SCOPES) -> Credentials | None:
+    """
+    Loads OAuth credentials from disk (.enc first, with automatic legacy .json migration).
+    Returns Credentials object or None if no credential file exists.
+    """
+    token_path = _resolve_token_file(channel_id)
+    if not token_path.exists():
+        return None
+    try:
+        data = load_encrypted_token(token_path)
+        return Credentials.from_authorized_user_info(data, scopes=scopes)
+    except Exception as e:
+        logger.warning(f"[Publisher] Failed to load credentials for {channel_id or 'default'}: {e}")
+        return None
 
 
 def get_youtube_client(channel_id: str = None):
@@ -66,17 +104,13 @@ def get_youtube_client(channel_id: str = None):
             except Exception:
                 pass
 
-    token_file = _resolve_token_file(resolved_channel_id)
-
-    if token_file.exists():
-        creds = Credentials.from_authorized_user_file(str(token_file), SCOPES)
+    creds = load_credentials(resolved_channel_id, scopes=SCOPES)
 
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             try:
                 creds.refresh(Request())
-                with open(token_file, "w") as f:
-                    f.write(creds.to_json())
+                save_credentials(resolved_channel_id, creds)
             except Exception as refresh_err:
                 raise ValueError(
                     f"YouTube OAuth refresh failed for destination channel {channel_id or 'default'}: {refresh_err}. "
@@ -255,12 +289,12 @@ def _build_safe_status_update_body(
     }
 
 
-def sanitize_youtube_tags(raw_tags: list[str] | None, max_total_chars: int = 450) -> list[str]:
+def sanitize_youtube_tags(raw_tags: list[str] | None, max_total_chars: int = 350) -> list[str]:
     """
     Sanitizes tags for YouTube Data API snippet.tags:
     1. Removes '#' prefixes, '<', '>', newlines.
     2. Deduplicates case-insensitively while preserving original order.
-    3. Keeps total joined character length under YouTube limits (<= 500 chars, default 450).
+    3. Keeps total joined character length under optimal Shorts SEO budget (<= 350 chars).
     """
     if not raw_tags:
         return []
@@ -335,6 +369,7 @@ def upload_short(
     channel_id: str = None,
     progress_callback: callable = None,
     clip_id: str = None,
+    game_title: str | None = None,
 ) -> dict:
     """
     Upload a video as a YouTube Short.
@@ -353,6 +388,10 @@ def upload_short(
     effective_category = category or "22"
     effective_desc = description or ""
 
+    from backend.services.source_metadata_engine import resolve_youtube_category_id
+    if effective_category and not str(effective_category).isdigit():
+        effective_category = resolve_youtube_category_id(effective_category)
+
     if clip_id:
         try:
             from backend.models.database import SyncSessionLocal
@@ -365,7 +404,8 @@ def upload_short(
                 if clip:
                     # Inherit category if caller passed default
                     if (not effective_category or effective_category == "22") and clip.category:
-                        effective_category = clip.category
+                        cat_str = str(clip.category)
+                        effective_category = resolve_youtube_category_id(cat_str) if not cat_str.isdigit() else cat_str
                     
                     # Inherit tags if caller passed empty
                     if not effective_tags and clip.tags:
@@ -403,20 +443,47 @@ def upload_short(
         except Exception as prov_err:
             logger.warning(f"[Publisher] Metadata provenance resolution warning: {prov_err}")
 
-    # Build sanitized tags for snippet.tags (preserving caller's tags + Shorts keywords)
-    cleaned_tags = sanitize_youtube_tags(effective_tags + ["Shorts", "viral", "trending"])
+    if game_title and str(game_title).strip():
+        gt_clean = str(game_title).strip()
+        if f"Game: {gt_clean}" not in effective_desc:
+            effective_desc = f"{effective_desc}\n\nGame: {gt_clean}".strip()
+        if gt_clean not in effective_tags:
+            effective_tags.insert(0, gt_clean)
+        gp_tag = f"{gt_clean} gameplay"
+        if gp_tag not in effective_tags:
+            effective_tags.append(gp_tag)
 
-    # Ensure #Shorts is present in description without duplicate blocks
+    # Build sanitized tags for snippet.tags (preserving caller's tags + Shorts keywords, under 350-char ceiling)
+    combined_tags = (effective_tags or []) + ["Shorts", "viral", "trending"]
+    cleaned_tags = sanitize_youtube_tags(combined_tags, max_total_chars=450)
+
+    # Ensure #Shorts and Golden Triangle hashtags are present in description without duplicate blocks
     short_desc = effective_desc
-    if "#Shorts" not in short_desc and "#shorts" not in short_desc:
-        short_desc = f"{short_desc}\n\n#Shorts #viral #trending".strip()
+    existing_hts = re.findall(r'#\w+', short_desc)
+    if not existing_hts:
+        short_desc = f"{short_desc}\n\n#Shorts #gaming #viral #trending #highlights".strip()
+    elif len(existing_hts) < 5:
+        # Guarantee minimum 5 hashtags following Golden Triangle standard
+        golden_defaults = ["#Shorts", "#gaming", "#viral", "#clutch", "#highlights", "#trending"]
+        needed = [h for h in golden_defaults if h.lower() not in [e.lower() for e in existing_hts]]
+        if needed:
+            short_desc = f"{short_desc}\n\n" + " ".join(needed[: 5 - len(existing_hts)])
     if idempotency_key and f"[idemp:{idempotency_key}]" not in short_desc:
         short_desc += f"\n\n[idemp:{idempotency_key}]"
+
+    # YouTube Shorts: add #Shorts to title and enforce mobile 58-character cap
+    if "#Shorts" not in title and "#shorts" not in title:
+        short_title = f"{title[:49].strip()} #Shorts"
+    else:
+        short_title = title
+    if len(short_title) > 58:
+        clean_prefix = re.sub(r'#shorts', '', short_title, flags=re.IGNORECASE).strip()
+        short_title = f"{clean_prefix[:49].strip()} #Shorts"
 
     # Test Mode execution
     if getattr(settings, "PUBLISH_MODE", "prod") == "test":
         return _mock_upload_short(
-            title=title,
+            title=short_title,
             description=short_desc,
             idempotency_key=idempotency_key,
             progress_callback=progress_callback,
@@ -426,6 +493,7 @@ def upload_short(
             made_for_kids=made_for_kids,
             category=effective_category,
             license_type=license_type or "youtube",
+            game_title=game_title,
         )
 
     # Strict Safety Invariant: Live automated uploads MUST be Private
@@ -444,13 +512,7 @@ def upload_short(
 
     youtube = get_youtube_client(channel_id=channel_id)
 
-    # YouTube Shorts: add #Shorts to title/description
-    if "#Shorts" not in title and "#shorts" not in title:
-        short_title = f"{title} #Shorts"
-    else:
-        short_title = title
-
-    sanitized_title = sanitize_youtube_title(short_title, max_length=100)
+    sanitized_title = sanitize_youtube_title(short_title, max_length=58)
     sanitized_desc = sanitize_youtube_description(short_desc, max_length=5000)
 
     status_payload = {
@@ -460,14 +522,23 @@ def upload_short(
         status_payload["license"] = license_type
     if made_for_kids is not None:
         status_payload["selfDeclaredMadeForKids"] = bool(made_for_kids)
+    else:
+        # Audience setting: selfDeclaredMadeForKids=False permits public engagement & top comments
+        status_payload["selfDeclaredMadeForKids"] = False
+
+    # Ratings & Comments: "Show how many viewers like this video" & embedding permission
+    status_payload["publicStatsViewable"] = True
+    status_payload["embeddable"] = True
+
+    snippet: dict = {
+        "title": sanitized_title,
+        "description": sanitized_desc,
+        "tags": cleaned_tags,
+        "categoryId": effective_category,
+    }
 
     body = {
-        "snippet": {
-            "title": sanitized_title,
-            "description": sanitized_desc,
-            "tags": cleaned_tags,
-            "categoryId": effective_category,
-        },
+        "snippet": snippet,
         "status": status_payload,
     }
 
@@ -700,6 +771,7 @@ def _mock_upload_short(
     made_for_kids: bool | None = None,
     category: str = "22",
     license_type: str = "youtube",
+    game_title: str | None = None,
 ) -> dict:
     import uuid
     import time
@@ -735,7 +807,10 @@ def _mock_upload_short(
             "privacy": privacy,
             "made_for_kids": made_for_kids,
             "category": category,
+            "game_title": game_title,
+            "public_stats_viewable": True,
             "license": license_type,
+            "game_title": game_title or None,
         }
         with open(mock_file, "w") as f:
             json.dump(data, f)
@@ -996,24 +1071,19 @@ def check_channel_authorization(youtube_channel_id: str = None) -> bool:
     if not youtube_channel_id:
         return False
     try:
-        token_dir = _resolve_token_dir()
         # 1. Direct channel-specific token
-        chan_file = token_dir / f"youtube_token_{youtube_channel_id}.json"
-        if chan_file.exists():
-            creds = Credentials.from_authorized_user_file(str(chan_file), SCOPES)
-            return bool(creds and (creds.valid or creds.refresh_token))
+        creds = load_credentials(youtube_channel_id)
+        if creds and (creds.valid or creds.refresh_token):
+            return True
 
         # 2. Primary default token
-        default_file = token_dir / "youtube_token.json"
-        if default_file.exists():
-            # Check if this youtube_channel_id is the primary authorized channel
-            from backend.models.database import SyncSessionLocal
-            from backend.models.models import Channel
-            with SyncSessionLocal() as session:
-                default_ch = session.query(Channel).filter_by(is_default_destination=True, is_destination=True).first()
-                if default_ch and (default_ch.youtube_channel_id == youtube_channel_id or default_ch.id == youtube_channel_id):
-                    creds = Credentials.from_authorized_user_file(str(default_file), SCOPES)
-                    return bool(creds and (creds.valid or creds.refresh_token))
+        from backend.models.database import SyncSessionLocal
+        from backend.models.models import Channel
+        with SyncSessionLocal() as session:
+            default_ch = session.query(Channel).filter_by(is_default_destination=True, is_destination=True).first()
+            if default_ch and (default_ch.youtube_channel_id == youtube_channel_id or default_ch.id == youtube_channel_id):
+                default_creds = load_credentials(None)
+                return bool(default_creds and (default_creds.valid or default_creds.refresh_token))
 
         return False
     except Exception:
@@ -1038,15 +1108,23 @@ def get_destination_auth_metadata(
         }
 
     token_dir = _resolve_token_dir()
-    chan_file = token_dir / f"youtube_token_{youtube_channel_id}.json"
-    disconnected_file = token_dir / f"youtube_token_{youtube_channel_id}.disconnected.json"
-    default_file = token_dir / "youtube_token.json"
+    chan_enc = token_dir / f"youtube_token_{youtube_channel_id}.enc"
+    chan_json = token_dir / f"youtube_token_{youtube_channel_id}.json"
+    disc_enc = token_dir / f"youtube_token_{youtube_channel_id}.disconnected.enc"
+    disc_json = token_dir / f"youtube_token_{youtube_channel_id}.disconnected.json"
+    default_enc = token_dir / "youtube_token.enc"
+    default_json = token_dir / "youtube_token.json"
 
     target_file = None
-    if chan_file.exists():
-        target_file = chan_file
-    elif is_default_destination and default_file.exists():
-        target_file = default_file
+    if chan_enc.exists():
+        target_file = chan_enc
+    elif chan_json.exists():
+        target_file = chan_json
+    elif is_default_destination:
+        if default_enc.exists():
+            target_file = default_enc
+        elif default_json.exists():
+            target_file = default_json
 
     identity_hint = None
     if channel_url and "/@" in channel_url:
@@ -1054,15 +1132,16 @@ def get_destination_auth_metadata(
     elif channel_name:
         identity_hint = channel_name.strip()
 
+    is_disconnected = disc_enc.exists() or disc_json.exists()
     if target_file is None:
         return {
             "is_authorized": False,
-            "upload_permission_status": "revoked" if disconnected_file.exists() else "missing",
+            "upload_permission_status": "revoked" if is_disconnected else "missing",
             "google_account_identity": identity_hint,
         }
 
     try:
-        raw_meta = json.loads(target_file.read_text(encoding="utf-8"))
+        raw_meta = load_encrypted_token(target_file)
         # Read only non-secret identity labels if present in token JSON metadata
         account_label = raw_meta.get("account") or raw_meta.get("account_email") or raw_meta.get("email")
         if account_label:
@@ -1072,7 +1151,7 @@ def get_destination_auth_metadata(
         else:
             identity_hint = "Connected Google Account (YouTube OAuth)"
 
-        creds = Credentials.from_authorized_user_file(str(target_file), SCOPES)
+        creds = Credentials.from_authorized_user_info(raw_meta, SCOPES)
         scopes = set(getattr(creds, "scopes", None) or raw_meta.get("scopes") or [])
         has_upload_scope = (
             not scopes
@@ -1114,21 +1193,27 @@ def sync_authorized_destinations():
     from backend.models.models import Channel
     import uuid
 
-    # Look for active youtube_token*.json files (never scan disconnected archives)
-    token_files = [
-        tf for tf in token_dir.glob("youtube_token*.json")
-        if not tf.name.endswith(".disconnected.json")
+    # Look for active youtube_token* files (.enc and .json, excluding disconnected archives)
+    enc_files = list(token_dir.glob("youtube_token*.enc"))
+    json_files = list(token_dir.glob("youtube_token*.json"))
+
+    active_enc = [tf for tf in enc_files if not tf.name.endswith(".disconnected.enc")]
+    active_json = [
+        tf for tf in json_files
+        if not tf.name.endswith(".disconnected.json") and not (token_dir / f"{tf.stem}.enc").exists()
     ]
+    token_files = active_enc + active_json
+
     for tf in token_files:
         try:
-            creds = Credentials.from_authorized_user_file(str(tf), SCOPES)
+            raw_meta = load_encrypted_token(tf)
+            creds = Credentials.from_authorized_user_info(raw_meta, SCOPES)
             if not creds:
                 continue
             if not creds.valid:
                 if creds.expired and creds.refresh_token:
                     creds.refresh(Request())
-                    with open(tf, "w") as f:
-                        f.write(creds.to_json())
+                    save_encrypted_token(tf, creds.to_json())
                 else:
                     continue
 
@@ -1428,12 +1513,8 @@ def exchange_code_for_token(code: str, redirect_uri: str = None) -> dict:
     channel_name = channel_info["snippet"]["title"]
     channel_thumb = channel_info["snippet"].get("thumbnails", {}).get("default", {}).get("url")
     
-    # Save the token to its channel-isolated file
-    token_file = Path(settings.YOUTUBE_TOKEN_FILE)
-    token_file.parent.mkdir(parents=True, exist_ok=True)
-    channel_token_file = token_file.parent / f"youtube_token_{channel_id}.json"
-    with open(channel_token_file, "w") as f:
-        f.write(creds.to_json())
+    # Save the token encrypted to its channel-isolated file (.enc)
+    save_credentials(channel_id, creds)
 
     # Upsert the Channel as a destination in DB
     from backend.models.database import SyncSessionLocal

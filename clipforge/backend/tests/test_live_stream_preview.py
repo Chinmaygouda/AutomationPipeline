@@ -21,7 +21,7 @@ def clear_preview_cache():
 
 @pytest.mark.asyncio
 async def test_resolve_stream_url_format_and_live_hls_ttl():
-    """Verify format string contains 'best[ext=mp4]/best/18/b' and live .m3u8 URLs get 60s TTL."""
+    """Verify format string contains 1080p AVC1 specifier and live .m3u8 URLs get 60s TTL."""
     yt_id = "liveTest123"
     url = f"https://www.youtube.com/watch?v={yt_id}"
     hls_url = "https://manifest.googlevideo.com/api/manifest/hls_live/index.m3u8"
@@ -38,7 +38,7 @@ async def test_resolve_stream_url_format_and_live_hls_ttl():
         call_args = mock_exec.call_args[0]
         assert "-f" in call_args
         f_idx = call_args.index("-f")
-        assert call_args[f_idx + 1] == "best[ext=mp4]/best/18/b"
+        assert call_args[f_idx + 1] == "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]/bestvideo[height<=1080][ext=mp4]/best[height<=1080]/best"
 
         # Check cache TTL: should be ~60.0s for .m3u8 URL
         assert yt_id in _PREVIEW_STREAM_CACHE

@@ -237,6 +237,12 @@
 - **Purpose:** FileResponse streaming the MP4 file with `attachment` disposition.
 - **Current Status:** Verified working.
 
+#### `BE-CLP-005b` — Stream Rendered Clip (In-Browser Video Playback)
+- **Method & Path:** `GET /api/clips/{clip_id}/stream`
+- **Router / Handler:** `backend/api/routes/clips.py` (`stream_clip`)
+- **Purpose:** FileResponse streaming the MP4 file with inline disposition for video element streaming and live modal playback in Gaming Studio.
+- **Current Status:** Verified working.
+
 #### `BE-CLP-006` — Get Clip Thumbnail
 - **Method & Path:** `GET /api/clips/{clip_id}/thumbnail`
 - **Router / Handler:** `backend/api/routes/clips.py:205` (`get_thumbnail`)
@@ -270,16 +276,16 @@
 #### `BE-CLP-012` to `BE-CLP-017` — Hook, B-Roll & SFX Creative Plans
 - **Method & Path:** 
   - `GET /api/clips/{clip_id}/hook` (`get_hook_plan`)
-  - `POST /api/clips/{clip_id}/hook/plan` (`generate_hook_plan_endpoint`)
-  - `POST /api/clips/{clip_id}/hook/apply` (`apply_hook_plan_endpoint`)
+  - `POST /api/clips/{clip_id}/hook/plan` (`generate_hook_plan_endpoint` — Neutralized/deprecated: returns applied=False)
+  - `POST /api/clips/{clip_id}/hook/apply` (`apply_hook_plan_endpoint` — Neutralized/deprecated: returns applied=False)
   - `GET /api/clips/{clip_id}/broll-plan` (`get_clip_broll_plan`)
-  - `POST /api/clips/{clip_id}/broll-apply` (`apply_broll`)
+  - `POST /api/clips/{clip_id}/broll-apply` (`apply_broll` — Neutralized/deprecated: returns applied=False)
   - `GET /api/clips/{clip_id}/sfx-plan` (`get_clip_sfx_plan` — strictly read-only, returns 404 if not found)
   - `POST /api/clips/{clip_id}/sfx-plan` (`generate_clip_sfx_plan` — explicit plan generation & DB persistence with event-loop thread offload)
-  - `POST /api/clips/{clip_id}/sfx-apply` (`apply_sfx`)
-- **Router / Handler:** `backend/api/routes/clips.py:1210-1315`
-- **Purpose:** Endpoints for generative audio/visual enhancements (sound effects insertion, B-roll overlays, visual hooks).
-- **Current Status:** Verified working (Separated read-only GET and explicit POST delivered in Phase 2.1.1B).
+  - `POST /api/clips/{clip_id}/sfx-apply` (`apply_sfx` — Neutralized/deprecated: returns applied=False)
+- **Router / Handler:** `backend/api/routes/clips.py:1788-1924`
+- **Purpose:** Endpoints for generative audio/visual enhancements. Execution endpoints (`sfx-apply`, `broll-apply`, `hook/plan`, `hook/apply`) are neutralized to deprecate legacy overlays while preserving DB schema integrity.
+- **Current Status:** Neutralized/Deprecated (Execution logic retired; Dubbing preserved).
 
 #### `BE-CLP-018` — Clip Dubbing Trigger
 - **Method & Path:** `POST /api/clips/{clip_id}/dub`
@@ -379,6 +385,13 @@
 ---
 
 ### Group 5: Channels & Autonomous Monitoring (`backend/api/routes/channels.py`)
+
+#### `BE-CHN-000` — Resolve Channel Profile (Gaming & Auto-Ingest)
+- **Method & Path:** `POST /api/channels/resolve-profile`
+- **Router / Handler:** `backend/api/routes/channels.py` (`resolve_channel_profile`)
+- **Purpose:** Idempotently resolves a YouTube video or channel URL into a canonical channel record with default or custom gaming profile. Handles concurrent insertion collisions cleanly via database rollback and winner re-querying.
+- **Frontend Usage:** `resolveProfile()` in `frontend/lib/api.ts` -> Gaming Studio URL input.
+- **Current Status:** Verified working.
 
 #### `BE-CHN-001` — List Monitored Channels
 - **Method & Path:** `GET /api/channels/`
@@ -634,6 +647,14 @@
 - **Tests:** `backend/tests/test_youtube_channels_management.py::test_delete_destination_channel_flow`
 - **Current Status:** Verified working.
 
+#### `BE-YTC-011` — Silent Token Refresh
+- **Method & Path:** `POST /api/youtube-channels/{channel_id}/refresh-token`
+- **Router / Handler:** `backend/api/routes/youtube_channels.py` (`refresh_channel_token`)
+- **Purpose:** Silently refreshes YouTube OAuth credentials using stored refresh token without redirecting the user to Google sign-in. Restores active destination status on success, returning HTTP 400 if token is expired or revoked.
+- **Frontend Usage:** `refreshYoutubeChannelToken()` in `frontend/lib/api.ts` -> "⚡ Reconnect" button on `frontend/app/youtube-channels/page.tsx`.
+- **Tests:** `backend/tests/test_youtube_channels_management.py::test_refresh_channel_token_endpoint`
+- **Current Status:** Verified working.
+
 ---
 
 ### Group 8: Upload Studio Phase 1 (`backend/api/routes/studio.py`)
@@ -849,5 +870,115 @@
 - **Purpose:** Dynamically updates gaming ROI regions (gameplay and facecam boxes, placement, and canvas) for an active livestream monitoring job on-the-fly without restarting the stream; future 20m cycle clips immediately render using the updated layout.
 - **Request Body:** `UpdateLiveStreamLayoutRequest` (`gaming_layout: GamingLayoutPayload`, `reframe_mode: str`).
 - **Response:** `200 OK` -> `{"success": true, "job_id": str, "reframe_mode": str, "gaming_layout": dict}`.
+
+#### `BE-LIVE-008` — AI Auto-Detect Streamer Facecam with Template ROI
+- **Method & Path:** `POST /api/livestream/auto-detect-facecam`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`auto_detect_facecam_endpoint`)
+- **Purpose:** Analyzes live video frame to detect streamer webcam with template-locking geometry. When `template_roi` is provided, enforces user-calibrated dimensions, tightens Sobel margin to 1.15×, validates face-to-box proportion (25%–75%), centering gates (22%–78% horizontal, 18%–65% vertical), and caps size at 38% width / 40% height.
+- **Request Input:** JSON `AutoDetectFacecamRequest` (`video_url: str`, `frame_base64: Optional[str]`, `template_roi: Optional[Dict[str, float]]`).
+- **Response:** `200 OK` -> `{"success": true, "facecam_roi": {"x": float, "y": float, "width": float, "height": float}, "confidence": float}`.
+- **Tests:** `backend/tests/test_livestream_facecam_autodetect.py`, `backend/tests/test_dynamic_facecam_tracking.py` (31/31 passed).
+- **Current Status:** Verified working.
+
+#### `BE-LIVE-009` — Update Livestream Job Settings
+- **Method & Path:** `PATCH /api/livestream/{job_id}/settings`, `POST /api/livestream/{job_id}/settings`
+- **Router / Handler:** `backend/api/routes/livestream.py` (`update_livestream_settings_endpoint`)
+- **Purpose:** Updates live stream monitoring settings on-the-fly, including dynamic `clips_count` (supports `null` / `"auto"` for AI-driven highlight counts), `caption_style`, `auto_publish`, and `publish_privacy`.
+- **Request Input:** JSON `UpdateLiveStreamSettingsRequest` (`clips_count: Optional[Union[int, str]]`, `caption_style: Optional[str]`, `auto_publish: Optional[bool]`, `publish_privacy: Optional[str]`).
+- **Response:** `200 OK` -> `{"success": true, "job_id": str, "settings": dict}`.
+- **Tests:** `backend/tests/test_livestream_settings.py` (5/5 passed).
+- **Current Status:** Verified working.
+
+---
+
+### Group 13: Instagram Publishing, SEO & Media Staging (`backend/api/routes/instagram.py` & `backend/services/media_bridge.py`)
+
+#### `BE-IG-001` — List Connected Instagram Accounts
+- **Method & Path:** `GET /api/instagram/accounts`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`list_instagram_accounts`)
+- **Purpose:** Returns list of active connected Instagram Professional/Business accounts.
+- **Response:** `200 OK` -> `List[InstagramAccountResponse]`.
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-002` — Connect Instagram Account
+- **Method & Path:** `POST /api/instagram/accounts/connect`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`connect_instagram_account`)
+- **Purpose:** Connects or updates Instagram account with Fernet AES token encryption.
+- **Request Input:** JSON `ConnectAccountRequest` (`ig_user_id`, `fb_page_id`, `username`, `access_token`, `account_name`, `profile_picture_url`, `is_test`).
+- **Response:** `201 Created` -> `InstagramAccountResponse`.
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-003` — Disconnect Instagram Account
+- **Method & Path:** `DELETE /api/instagram/accounts/{account_id}`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`disconnect_instagram_account`)
+- **Purpose:** Soft-deactivates an Instagram account.
+- **Response:** `200 OK` -> `{"status": "ok", "message": str}`.
+
+#### `BE-IG-004` — Visual Frame-Aware Instagram SEO Preview
+- **Method & Path:** `POST /api/instagram/preview-seo/{clip_id}`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`preview_instagram_seo`)
+- **Purpose:** Analyzes video frames (at 25%, 50%, 75% marks) from the rendered 9:16 vertical MP4 to generate curiosity hook (<125 chars above-the-fold), 3-tier hashtags (#Category #Topic #Action), and Sends-Per-Reach micro-CTA.
+- **Response:** `200 OK` -> `InstagramPreviewSEOResponse` (`caption_hook`, `dominant_action`, `hashtags`, `micro_cta`, `caption_body`, `full_caption`, `visual_mood`, `is_ai_generated`).
+- **Tests:** `backend/tests/test_instagram_seo.py`, `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-005` — Publish Clip to Instagram Reels
+- **Method & Path:** `POST /api/instagram/publish/{clip_id}`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`publish_clip_to_instagram`)
+- **Purpose:** Triggers Meta Graph API 2-step Reels container workflow (`POST /{ig_user_id}/media` -> poll status -> `POST /{ig_user_id}/media_publish`) using HMAC signed media bridge staging URLs.
+- **Request Input:** JSON `InstagramPublishRequest` (`account_id`, `caption`, `share_to_feed`).
+- **Response:** `202 Accepted` -> `InstagramPublishResponse` (`status`, `post_id`, `clip_id`, `ig_media_id`, `permalink`, `message`).
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-006` — Media Staging Bridge Streaming Probe
+- **Method & Path:** `GET /outputs/staging/{clip_id}`
+- **Router / Handler:** `backend/main.py` (`media_bridge_staging_endpoint`)
+- **Purpose:** Serves temporary HMAC-SHA256 signed public URLs with HTTP 206 Partial Content byte-range streaming for Meta's `facebookexternalhit/1.1` crawler faststart MP4 probing.
+- **Tests:** `backend/tests/test_media_bridge.py` (52/52 PASSED).
+
+#### `BE-IG-007` — Update Instagram Account Publishing Settings
+- **Method & Path:** `PATCH /api/instagram/accounts/{account_id}/settings`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`update_instagram_account_settings`)
+- **Purpose:** Updates publishing settings (feed_visibility, sends_cta_preset, brand_hashtags, default_share_to_feed, auto_publish_enabled, etc.) for a connected Instagram account with SQL JSON dirty-tracking flag.
+- **Request Input:** JSON `InstagramPublishingSettingsUpdate` (`publishing_settings: Optional[Dict[str, Any]]` or top-level key-value dictionary).
+- **Response:** `200 OK` -> `InstagramAccountSettingsResponse` (`status: "success"`, `account_id: str`, `publishing_settings: dict`).
+- **Tests:** `backend/tests/test_instagram_models_and_migration.py` (PASSED).
+
+#### `BE-IG-008` — List Instagram Posts
+- **Method & Path:** `GET /api/instagram/posts`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`list_instagram_posts`)
+- **Purpose:** Fetches published and in-flight Instagram Reels posts with status (`queued`, `creating_container`, `polling`, `published`, `failed`), container creation ID, and live permalink.
+- **Query Params:** `limit: int = 20`
+- **Response:** `200 OK` -> `List[InstagramPostRecord]`
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-009` — Get Instagram Post Status
+- **Method & Path:** `GET /api/instagram/posts/{post_id}`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`get_instagram_post_status`)
+- **Purpose:** Retrieves real-time status and error diagnostic logs for a specific Instagram Reel publication.
+- **Response:** `200 OK` -> `InstagramPostRecord`
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-010` — Get Instagram Reel Insights
+- **Method & Path:** `GET /api/instagram/posts/{post_id}/insights`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`get_instagram_reel_insights`)
+- **Purpose:** Queries Meta Graph API for post metrics (views, reach, saved, shares/sends) for an active published Reel.
+- **Response:** `200 OK` -> `metrics: { views, reach, saved, shares }`
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-011` — Meta Webhook Hub Verification
+- **Method & Path:** `GET /api/instagram/webhooks`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`verify_instagram_webhook`)
+- **Purpose:** Responds to Meta Graph API hub verification handshake (`hub.challenge`) with configured verify token.
+- **Response:** `200 OK` -> plain challenge integer.
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+#### `BE-IG-012` — Meta Webhook Event Receiver
+- **Method & Path:** `POST /api/instagram/webhooks`
+- **Router / Handler:** `backend/api/routes/instagram.py` (`handle_instagram_webhook`)
+- **Purpose:** Ingests asynchronous status updates from Meta Graph API with HMAC-SHA256 signature verification (`X-Hub-Signature-256`).
+- **Response:** `200 OK` -> `{"status": "received"}`
+- **Tests:** `backend/tests/test_instagram_publisher.py` (PASSED).
+
+
 
 

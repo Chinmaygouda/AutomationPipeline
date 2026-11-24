@@ -1595,3 +1595,106 @@ class TestTier2GamingPipelineBoundaryAndExtremes:
         with pytest.raises(RuntimeError):
             await reframe_to_vertical(bad_src, out_path, plan=plan)
 
+
+class TestFacecamMaskShapes:
+    """Verifies FFmpeg filtergraph generation for the 4 secondary facecam shapes: circle, chamfer, squircle, rectangle."""
+
+    def test_circle_shape_filtergraph(self):
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.70, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "top-right",
+            "facecam_shape": "circle",
+        }
+        plan = LayoutEngine.create_gaming_plan(config, 1920, 1080)
+        graph = LayoutEngine.build_render_graph(plan, [Path("video.mp4"), Path("video.mp4")])
+        assert "hypot(X-W/2,Y-H/2)" in graph
+        assert "min(W,H)/2" in graph
+
+    def test_chamfer_shape_filtergraph(self):
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.70, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "top-right",
+            "facecam_shape": "chamfer",
+            "facecam_corner_radius": 24,
+        }
+        plan = LayoutEngine.create_gaming_plan(config, 1920, 1080)
+        graph = LayoutEngine.build_render_graph(plan, [Path("video.mp4"), Path("video.mp4")])
+        assert "min(X,W-1-X)+min(Y,H-1-Y)" in graph
+        assert "24" in graph
+
+    def test_squircle_shape_filtergraph(self):
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.70, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "top-right",
+            "facecam_shape": "squircle",
+            "facecam_corner_radius": 32,
+        }
+        plan = LayoutEngine.create_gaming_plan(config, 1920, 1080)
+        graph = LayoutEngine.build_render_graph(plan, [Path("video.mp4"), Path("video.mp4")])
+        assert "hypot(max(0,X-(W-32))+min(0,X-32)" in graph
+
+    def test_squircle_shape_default_calibrated_radius_80(self):
+        """Calibrated squircle corner radius defaults to 80px matching CSS 1rem preview."""
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.70, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "top-right",
+            "facecam_shape": "squircle",
+        }
+        plan = LayoutEngine.create_gaming_plan(config, 1920, 1080)
+        assert plan.regions[1].corner_radius == 80
+        graph = LayoutEngine.build_render_graph(plan, [Path("video.mp4"), Path("video.mp4")])
+        assert "hypot(max(0,X-(W-80))+min(0,X-80)" in graph
+
+    def test_custom_facecam_output_rect_preserved(self):
+        """Custom facecam placement preserves user facecam_output_rect without defaulting to top-right."""
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.7, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "custom",
+            "facecam_output_rect": {"x": 0.36, "y": 0.05, "width": 0.28, "height": 0.22},
+            "canvas_w": 1080,
+            "canvas_h": 1920,
+        }
+        plan = calculate_gaming_coordinates(config)
+        assert plan.facecam_dest.x == int(round(0.36 * 1080 // 2 * 2))
+        assert plan.facecam_dest.y == int(round(0.05 * 1920 // 2 * 2))
+
+    def test_category_config_facecam_output_rect_unpacked(self):
+        """category_config facecam_output_rect is unpacked into calculation."""
+        config = {
+            "category_config": {
+                "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+                "facecam_roi": {"x": 0.7, "y": 0.05, "width": 0.25, "height": 0.25},
+                "facecam_placement": "custom",
+                "facecam_output_rect": {"x": 0.36, "y": 0.05, "width": 0.28, "height": 0.22},
+            },
+            "canvas_w": 1080,
+            "canvas_h": 1920,
+        }
+        plan = calculate_gaming_coordinates(config)
+        assert plan.facecam_dest.x == int(round(0.36 * 1080 // 2 * 2))
+        assert plan.facecam_dest.y == int(round(0.05 * 1920 // 2 * 2))
+
+    def test_facecam_preset_with_underscore(self):
+        """Preset strings with underscore normalize correctly."""
+        from backend.services.gaming_geometry import get_facecam_preset
+        preset = get_facecam_preset("bottom_right")
+        assert preset.x > 0.5
+        assert preset.y > 0.5
+
+    def test_classic_rectangle_shape_filtergraph(self):
+        config = {
+            "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
+            "facecam_roi": {"x": 0.70, "y": 0.05, "width": 0.25, "height": 0.25},
+            "facecam_placement": "top-right",
+            "facecam_shape": "rectangle",
+        }
+        plan = LayoutEngine.create_gaming_plan(config, 1920, 1080)
+        graph = LayoutEngine.build_render_graph(plan, [Path("video.mp4"), Path("video.mp4")])
+        assert "geq=" not in graph
+
+

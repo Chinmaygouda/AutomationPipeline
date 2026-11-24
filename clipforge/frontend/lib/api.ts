@@ -1,5 +1,16 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
+// In the browser, always use the Next.js rewrite proxy (/api/*) so requests
+// are same-origin and avoid CORS.  On the server (SSR/SSG), use the absolute
+// backend URL because there is no proxy to forward through.
+function resolveBase(path: string): string {
+  if (typeof window !== 'undefined' && path.startsWith('/')) {
+    // Browser + relative path → let Next.js proxy handle it (no CORS)
+    return path;
+  }
+  return `${API_BASE}${path}`;
+}
+
 function formatApiErrorDetail(detail: unknown, fallback: string): string {
   if (typeof detail === 'string' && detail.trim()) {
     return detail;
@@ -80,7 +91,7 @@ async function parseFormSubmitResponse(res: Response): Promise<any> {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(resolveBase(path), {
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     ...options,
   });
@@ -123,8 +134,8 @@ export function getVideoFrameUrl(videoId: string, timestamp: number, shotId?: nu
 }
 
 // ── Videos ───────────────────────────────────────────────────────────
-import type { GamingLayoutConfig } from './gamingCoordinates';
-export type { GamingLayoutConfig };
+import type { GamingLayoutConfig, FacecamShape } from './gamingCoordinates';
+export type { GamingLayoutConfig, FacecamShape };
 
 export interface PodcastRegion {
   id: string;
@@ -137,17 +148,17 @@ export interface PodcastRegion {
 }
 
 export interface SubmitYouTubeOptions {
-  numClips?: number;
-  clipsCount?: number;
+  numClips?: number | null;
+  clipsCount?: number | null;
   reframeMode?: string;
   hookTitle?: boolean;
   enableBroll?: boolean;
   enableHook?: boolean;
   targetLanguage?: string;
-  maxClipDuration?: number;
+  maxClipDuration?: number | 'auto' | null;
   publishDestinationId?: string;
   destinationIds?: string[];
-  targetDuration?: number;
+  targetDuration?: number | 'auto' | null;
   segmentationStrategy?: string;
   channelId?: string;
   auto_clip?: boolean;
@@ -159,17 +170,17 @@ export interface SubmitYouTubeOptions {
 }
 
 export interface UploadVideoOptions {
-  numClips?: number;
-  clipsCount?: number;
+  numClips?: number | null;
+  clipsCount?: number | null;
   reframeMode?: string;
   hookTitle?: boolean;
   enableBroll?: boolean;
   enableHook?: boolean;
   targetLanguage?: string;
-  maxClipDuration?: number;
+  maxClipDuration?: number | 'auto' | null;
   publishDestinationId?: string;
   destinationIds?: string[];
-  targetDuration?: number;
+  targetDuration?: number | 'auto' | null;
   segmentationStrategy?: string;
   clipMode?: string;
   regions?: PodcastRegion[];
@@ -180,16 +191,16 @@ export interface UploadVideoOptions {
 
 export function submitYouTubeUrl(
   url: string,
-  numClipsOrOptions?: number | SubmitYouTubeOptions,
+  numClipsOrOptions?: number | null | SubmitYouTubeOptions,
   reframeMode?: string,
   hookTitle?: boolean,
   enableBroll?: boolean,
   enableHook?: boolean,
   targetLanguage?: string,
-  maxClipDuration?: number,
+  maxClipDuration?: number | 'auto' | null,
   publishDestinationId?: string,
   destinationIds?: string[],
-  targetDuration?: number,
+  targetDuration?: number | 'auto' | null,
   segmentationStrategy?: string,
   channelId?: string,
   clipMode?: string
@@ -199,13 +210,13 @@ export function submitYouTubeUrl(
 
   if (typeof numClipsOrOptions === 'object' && numClipsOrOptions !== null) {
     const opts = numClipsOrOptions;
-    if (opts.numClips !== undefined && opts.clipsCount !== undefined) {
+    if (opts.numClips !== undefined && opts.numClips !== null && opts.clipsCount !== undefined && opts.clipsCount !== null) {
       form.append('num_clips', opts.numClips.toString());
       form.append('clips_count', opts.clipsCount.toString());
-    } else if (opts.numClips !== undefined) {
+    } else if (opts.numClips !== undefined && opts.numClips !== null) {
       form.append('num_clips', opts.numClips.toString());
       form.append('clips_count', opts.numClips.toString());
-    } else if (opts.clipsCount !== undefined) {
+    } else if (opts.clipsCount !== undefined && opts.clipsCount !== null) {
       form.append('num_clips', opts.clipsCount.toString());
       form.append('clips_count', opts.clipsCount.toString());
     }
@@ -393,15 +404,15 @@ export async function analyzePodcastShots(
 
 export const uploadVideoFile = (
   file: File,
-  numClipsOrOptions?: number | UploadVideoOptions,
+  numClipsOrOptions?: number | null | UploadVideoOptions,
   reframeMode?: string,
   hookTitle?: boolean,
   enableBroll?: boolean,
   enableHook?: boolean,
   targetLanguage?: string,
-  maxClipDuration?: number,
+  maxClipDuration?: number | 'auto' | null,
   clipMode?: string,
-  targetDuration?: number,
+  targetDuration?: number | 'auto' | null,
   segmentationStrategy?: string,
   destinationIds?: string[],
   publishDestinationId?: string
@@ -411,13 +422,13 @@ export const uploadVideoFile = (
 
   if (typeof numClipsOrOptions === 'object' && numClipsOrOptions !== null) {
     const opts = numClipsOrOptions;
-    if (opts.numClips !== undefined && opts.clipsCount !== undefined) {
+    if (opts.numClips !== undefined && opts.numClips !== null && opts.clipsCount !== undefined && opts.clipsCount !== null) {
       form.append('num_clips', opts.numClips.toString());
       form.append('clips_count', opts.clipsCount.toString());
-    } else if (opts.numClips !== undefined) {
+    } else if (opts.numClips !== undefined && opts.numClips !== null) {
       form.append('num_clips', opts.numClips.toString());
       form.append('clips_count', opts.numClips.toString());
-    } else if (opts.clipsCount !== undefined) {
+    } else if (opts.clipsCount !== undefined && opts.clipsCount !== null) {
       form.append('num_clips', opts.clipsCount.toString());
       form.append('clips_count', opts.clipsCount.toString());
     }
@@ -511,15 +522,15 @@ export const submitGamingUpload = (
   });
 
 export interface BatchYouTubeOptions {
-  numClips?: number;
-  clipsCount?: number;
-  maxClipDuration?: number;
+  numClips?: number | null;
+  clipsCount?: number | null;
+  maxClipDuration?: number | 'auto' | null;
   clipMode?: string;
   reframeMode?: string;
   enableBroll?: boolean;
   enableHook?: boolean;
   targetLanguage?: string;
-  targetDuration?: number;
+  targetDuration?: number | 'auto' | null;
   segmentationStrategy?: string;
   destinationIds?: string[];
   publishDestinationId?: string;
@@ -527,14 +538,14 @@ export interface BatchYouTubeOptions {
 
 export const submitBatchYouTubeUrls = (
   urls: string[],
-  clipsCountOrOptions?: number | BatchYouTubeOptions,
-  maxClipDuration?: number,
+  clipsCountOrOptions?: number | null | BatchYouTubeOptions,
+  maxClipDuration?: number | 'auto' | null,
   clipMode?: string,
   reframeMode?: string,
   enableBroll?: boolean,
   enableHook?: boolean,
   targetLanguage?: string,
-  targetDuration?: number,
+  targetDuration?: number | 'auto' | null,
   segmentationStrategy?: string,
   destinationIds?: string[],
   publishDestinationId?: string
@@ -627,7 +638,7 @@ export interface Clip {
   [key: string]: any;
 }
 
-export const listClips = (params?: { video_id?: string; channel_id?: string; destination_id?: string; from_date?: string; to_date?: string }) => {
+export const listClips = (params?: { video_id?: string; channel_id?: string; youtube_channel_id?: string; destination_id?: string; from_date?: string; to_date?: string }) => {
   const cleanParams = params
     ? (Object.fromEntries(
         Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
@@ -708,8 +719,9 @@ export const executeCleanup = (data: CleanupExecuteRequest) =>
     body: JSON.stringify(data),
   });
 
-export const downloadClipUrl = (id: string) => `${API_BASE}/api/clips/${id}/download`;
-export const downloadVariantUrl = (clipId: string, variantId: string) => `${API_BASE}/api/clips/${clipId}/variants/${variantId}/download`;
+export const downloadClipUrl = (id: string) => resolveBase(`/api/clips/${encodeURIComponent(id)}/download`);
+export const getClipStreamUrl = (id: string) => resolveBase(`/api/clips/${encodeURIComponent(id)}/stream`);
+export const downloadVariantUrl = (clipId: string, variantId: string) => resolveBase(`/api/clips/${encodeURIComponent(clipId)}/variants/${encodeURIComponent(variantId)}/download`);
 export const thumbnailUrl = (id: string) => `${API_BASE}/api/clips/${id}/thumbnail`;
 export const getClipMetadata = (id: string) => request<any>(`/api/clips/${encodeURIComponent(id)}/metadata`);
 
@@ -913,21 +925,51 @@ export const retryJob = (id: string) => request<any>(`/api/jobs/${encodeURICompo
 
 
 // ── Channels & Decisions ──────────────────────────────────────────
+export type ChannelCategory = 'gaming' | 'podcast' | 'others';
+
 export interface ChannelProcessingProfile {
+  category?: ChannelCategory | null;
+  profile_name?: string | null;
+  channel_logo_url?: string | null;
+  // Category-specific sub-configs:
+  // Gaming
+  facecam_detection?: 'dynamic_auto' | 'squircle' | 'circle' | 'rectangle' | 'chamfer' | string | null;
+  gameplay_framing?: 'fill_blur' | 'center_crop' | 'dual_region' | string | null;
+  hook_heading_enabled?: boolean;
+  hook_heading_style?: string | null;
+  hook_heading_text?: string | null;
+  // Podcast
+  multi_speaker_detection?: boolean | null;
+  podcast_composition?: 'stacked' | 'camera_following' | 'visibility_driven' | string | null;
+  // Others
+  clipping_pattern?: 'center_crop' | 'blur_background' | 'creative_transform' | string | null;
+  clip_generation_mode?: 'ai_highlights' | 'equal_split' | string | null;
+  // Metadata & Baseline
+  category_config?: Record<string, any> | null;
+  monitoring_baseline?: Record<string, any> | null;
+
   duration_mode?: 'adaptive' | 'fixed';
-  target_duration?: number;
+  target_duration?: number | null;
   min_clip_duration?: number;
   max_clip_duration?: number;
-  clips_count?: number;
+  clips_count?: number | null; // null = 🤖 Auto (AI decides based on viral hooks detected)
   video_layout?: 
     | 'fill_blur' 
     | 'fit_black' 
     | 'center_crop' 
     | 'blur_background' 
     | 'creative_transform'
+    | 'gaming'
     | string;
-  segmentation_strategy?: 'hook_peak_fall' | 'equal_splits';
-  scoring_mode?: 'ai';
+  segmentation_strategy?: 'hook_peak_fall' | 'equal_splits' | 'scene' | 'transcript' | string;
+  scoring_mode?: 'ai' | string;
+  caption_burn_in?: boolean;
+  auto_publish?: boolean;
+  auto_publish_youtube?: boolean;
+  auto_publish_instagram?: boolean;
+  destination_channel_ids?: string[];
+  destination_instagram_account_ids?: string[];
+  [key: string]: any;
 }
 
 export interface VideoDecision {
@@ -1061,8 +1103,11 @@ export interface MonitoredChannel {
   is_active: boolean;
   auto_clip: boolean;
   auto_publish: boolean;
+  auto_publish_youtube?: boolean;
+  auto_publish_instagram?: boolean;
   publish_destination_id?: string | null;
   destination_channel_ids?: string[];
+  destination_instagram_account_ids?: string[];
   destinations?: ChannelMappedDestination[];
   active_destinations_count?: number;
   disconnected_destinations_count?: number;
@@ -1079,31 +1124,49 @@ export type Channel = MonitoredChannel;
 export interface UpdateChannelRequest {
   auto_clip?: boolean;
   auto_publish?: boolean;
+  auto_publish_youtube?: boolean;
+  auto_publish_instagram?: boolean;
   is_active?: boolean;
   publish_destination_id?: string | null;
   destination_channel_ids?: string[];
+  destination_instagram_account_ids?: string[];
   processing_profile?: ChannelProcessingProfile;
   [key: string]: any;
 }
 
 export const listChannels = () => request<MonitoredChannel[]>('/api/channels/');
 
+export const resolveProfile = (url: string, initialLayout?: any) =>
+  request<{ channel: any; is_new: boolean }>('/api/channels/resolve-profile', {
+    method: 'POST',
+    body: JSON.stringify({
+      url,
+      initial_layout: initialLayout && typeof initialLayout === 'object' ? initialLayout : null,
+    }),
+  });
+
 export const addChannel = (data: {
   channel_url: string;
   auto_clip: boolean;
   auto_publish: boolean;
+  auto_publish_youtube?: boolean;
+  auto_publish_instagram?: boolean;
   publish_destination_id?: string;
   destination_channel_ids?: string[];
+  destination_instagram_account_ids?: string[];
   processing_profile?: ChannelProcessingProfile;
 }) =>
   request<{
     message: string;
     channel_name: string;
     id: string;
+    thumbnail_url?: string | null;
     publish_destination_id: string | null;
     destination_channel_ids: string[];
     destinations: ChannelMappedDestination[];
     processing_profile?: ChannelProcessingProfile | null;
+    auto_publish?: boolean;
+    auto_clip?: boolean;
   }>('/api/channels/', { method: 'POST', body: JSON.stringify(data) });
 
 export const updateChannel = (id: string, data: UpdateChannelRequest) =>
@@ -1719,7 +1782,63 @@ export interface ActiveTrackersResponse {
   active_trackers: ActiveTracker[];
 }
 
-export const getPipelineSummary = () => request<any>('/api/analytics/summary');
+export interface PipelineMetricsSummary {
+  successful_phases: number;
+  failed_phases?: number;
+  avg_phase_duration_ms: number;
+}
+
+export interface SEOSummary {
+  total_seo_snapshots?: number;
+  avg_seo_score: number;
+  avg_ctr_score: number;
+}
+
+export interface OptimizerSummary {
+  total_optimization_attempts: number;
+}
+
+export interface TrackingSummary {
+  active_videos: number;
+  completed_videos?: number;
+}
+
+export interface PipelineSummary {
+  pipeline: PipelineMetricsSummary;
+  seo: SEOSummary;
+  optimizer: OptimizerSummary;
+  tracking: TrackingSummary;
+}
+
+export interface ABTestItem {
+  id: string;
+  clip_id: string;
+  youtube_short_id: string;
+  variant_a_title: string;
+  variant_b_title: string;
+  active_variant: 'A' | 'B' | string;
+  status: 'running' | 'swapped' | 'completed' | 'partial_swap_failed' | 'retained_a' | string;
+  vsi_score_a: number | null;
+  vsi_score_b: number | null;
+  views_a?: number | null;
+  views_b?: number | null;
+  swapped_at?: string | null;
+  winner_variant?: 'A' | 'B' | string | null;
+  created_at?: string | null;
+}
+
+export interface PatternClipInsight {
+  title: string;
+  analytics_view_score: number | null;
+  analytics_views?: number | null;
+}
+
+export interface ChannelInsight {
+  top_performing: PatternClipInsight[];
+  bottom_performing: PatternClipInsight[];
+}
+
+export const getPipelineSummary = () => request<PipelineSummary>('/api/analytics/summary');
 export const getSEOAnalysis = (videoId: string) => request<SEOAnalysisResponse>(`/api/analytics/seo/${encodeURIComponent(videoId)}`);
 export const getVideoAnalytics = (videoId: string) => request<VideoAnalyticsResponse>(`/api/analytics/${encodeURIComponent(videoId)}`);
 export const getOptimizationLog = (videoId: string) => request<OptimizationLogResponse>(`/api/analytics/optimize/${encodeURIComponent(videoId)}/log`);
@@ -1749,8 +1868,8 @@ export const cancelTracker = (taskId: string) =>
   request<{ status: string; task_id: string }>(`/api/analytics/cancel/${encodeURIComponent(taskId)}`, {
     method: 'POST',
   });
-export const getABTests = () => request<any[]>('/api/analytics/ab-tests');
-export const getChannelInsights = () => request<any>('/api/analytics/insights');
+export const getABTests = () => request<ABTestItem[]>('/api/analytics/ab-tests');
+export const getChannelInsights = () => request<ChannelInsight>('/api/analytics/insights');
 
 // ── My YouTube Channels Management & Outros ──────────────────────────
 export interface OutroMetadata {
@@ -1907,6 +2026,12 @@ export const setPrimaryDefaultDestination = (channelId: string) =>
 export const disconnectYoutubeChannel = (channelId: string) =>
   request<{ status: string; channel_id: string; is_active: boolean; message: string }>(
     `/api/youtube-channels/${encodeURIComponent(channelId)}/disconnect`,
+    { method: 'POST' }
+  );
+
+export const refreshYoutubeChannelToken = (channelId: string) =>
+  request<{ status: string; channel_id: string; youtube_channel_id: string; channel_name: string; is_active: boolean; message: string }>(
+    `/api/youtube-channels/${encodeURIComponent(channelId)}/refresh-token`,
     { method: 'POST' }
   );
 
@@ -2179,6 +2304,9 @@ export interface LiveStreamJobSummary {
   reframe_mode?: string;
   gaming_layout?: any;
   caption_style?: string;
+  custom_hashtags?: string | null;
+  destination_channel_ids?: string[] | string | null;
+  publish_privacy?: string | null;
   monitoring_interval_minutes: number;
   next_check_at?: string | null;
   last_processed_at?: string | null;
@@ -2249,6 +2377,7 @@ export const startLiveStreamMonitoring = (data: {
   custom_hashtags?: string;
   publish_privacy?: string;
   caption_style?: string;
+  start_immediately?: boolean;
 }) =>
   request<{ success: boolean; job_id: string; video_id: string; title: string; status: string; message: string }>(
     '/api/livestream/start',
@@ -2258,7 +2387,12 @@ export const startLiveStreamMonitoring = (data: {
     }
   );
 
-export const autoDetectLiveStreamFacecam = (youtube_url: string, timestamp: number = 0) =>
+export const autoDetectLiveStreamFacecam = (
+  youtube_url: string,
+  timestamp: number = 0,
+  frame_data?: string | null,
+  template_roi?: { x: number; y: number; width: number; height: number } | null
+) =>
   request<{
     success: boolean;
     detected: boolean;
@@ -2270,7 +2404,12 @@ export const autoDetectLiveStreamFacecam = (youtube_url: string, timestamp: numb
     facecam_placement: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
   }>('/api/livestream/auto-detect-facecam', {
     method: 'POST',
-    body: JSON.stringify({ youtube_url, timestamp }),
+    body: JSON.stringify({
+      youtube_url,
+      timestamp,
+      ...(frame_data ? { frame_data } : {}),
+      ...(template_roi ? { template_roi } : {}),
+    }),
   });
 
 export const getLiveStreamJobs = () =>
@@ -2318,7 +2457,8 @@ export interface UpdateLiveStreamLayoutResponse {
 export const updateLiveStreamLayout = (
   jobId: string,
   layout: GamingLayoutConfig,
-  reframeMode: string = 'gaming'
+  reframeMode: string = 'gaming',
+  launchMonitoring: boolean = false
 ) =>
   request<UpdateLiveStreamLayoutResponse>(
     `/api/livestream/${encodeURIComponent(jobId)}/layout`,
@@ -2327,7 +2467,54 @@ export const updateLiveStreamLayout = (
       body: JSON.stringify({
         gaming_layout: layout,
         reframe_mode: reframeMode,
+        launch_monitoring: launchMonitoring,
       }),
+    }
+  );
+
+export interface UpdateLiveStreamSettingsPayload {
+  monitoring_interval_minutes?: number;
+  clips_count?: number | null; // null = 🤖 Auto (AI decides based on viral hooks detected)
+  clip_duration?: number | 'auto' | null;
+  clip_generation_mode?: 'ai_highlights' | 'equal_split';
+  destination_channel_ids?: string[];
+  destination_instagram_account_ids?: string[];
+  auto_publish_instagram?: boolean;
+  caption_style?: string;
+  custom_hashtags?: string;
+  publish_privacy?: 'public' | 'private' | 'unlisted';
+  reframe_mode?: 'gaming' | 'blur';
+  facecam_shape?: FacecamShape;
+  gaming_layout?: GamingLayoutConfig;
+}
+
+export interface UpdateLiveStreamSettingsResponse {
+  success: boolean;
+  job_id: string;
+  status: string;
+  monitoring_interval_minutes: number;
+  clips_count: number;
+  clip_generation_mode: string;
+  caption_style: string | null;
+  custom_hashtags: string | null;
+  publish_privacy: string;
+  destination_channel_ids: string[];
+  destination_instagram_account_ids?: string[];
+  auto_publish_instagram?: boolean;
+  reframe_mode: string;
+  gaming_layout: GamingLayoutConfig | null;
+  message: string;
+}
+
+export const updateLiveStreamSettings = (
+  jobId: string,
+  settings: UpdateLiveStreamSettingsPayload
+) =>
+  request<UpdateLiveStreamSettingsResponse>(
+    `/api/livestream/${encodeURIComponent(jobId)}/settings`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
     }
   );
 
@@ -2379,6 +2566,137 @@ export const burnClipCaptions = (
       body: JSON.stringify(data),
     }
   );
+
+// ── Instagram Publishing & SEO ──────────────────────────────────────────────
+export interface InstagramAccount {
+  id: string;
+  ig_user_id: string;
+  fb_page_id: string;
+  username: string;
+  account_name: string | null;
+  profile_picture_url: string | null;
+  is_active: boolean;
+  is_test: boolean;
+  created_at: string;
+}
+
+export interface ConnectInstagramAccountRequest {
+  ig_user_id: string;
+  fb_page_id: string;
+  username: string;
+  access_token: string;
+  account_name?: string;
+  profile_picture_url?: string;
+  is_test?: boolean;
+}
+
+export interface InstagramSEOPreview {
+  caption_hook: string;
+  dominant_action: string;
+  hashtags: string[];
+  micro_cta: string;
+  caption_body: string;
+  full_caption: string;
+  visual_mood: string;
+  is_ai_generated: boolean;
+  fallback_reason?: string | null;
+}
+
+export interface InstagramPublishRequest {
+  account_id: string;
+  caption?: string;
+  share_to_feed?: boolean;
+}
+
+export interface InstagramPublishResponse {
+  status: string;
+  post_id: string;
+  clip_id: string;
+  ig_media_id?: string;
+  permalink?: string;
+  message: string;
+}
+
+export const listInstagramAccounts = () =>
+  request<InstagramAccount[]>('/api/instagram/accounts');
+
+export const connectInstagramAccount = (payload: ConnectInstagramAccountRequest) =>
+  request<InstagramAccount>('/api/instagram/accounts/connect', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const disconnectInstagramAccount = (accountId: string) =>
+  request<{ status: string; message: string }>(`/api/instagram/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+  });
+
+export const syncInstagramAccount = (accountId: string) =>
+  request<InstagramAccount>(`/api/instagram/accounts/${encodeURIComponent(accountId)}/sync`, {
+    method: 'POST',
+  });
+
+export const previewInstagramSEO = (clipId: string) =>
+  request<InstagramSEOPreview>(`/api/instagram/preview-seo/${encodeURIComponent(clipId)}`, {
+    method: 'POST',
+  });
+
+export const publishToInstagram = (clipId: string, payload: InstagramPublishRequest) =>
+  request<InstagramPublishResponse>(`/api/instagram/publish/${encodeURIComponent(clipId)}`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export interface InstagramAccountSettingsResponse {
+  status: string;
+  account_id: string;
+  publishing_settings: Record<string, any>;
+}
+
+export const updateInstagramAccountSettings = (
+  accountId: string,
+  settings: Record<string, any>
+) =>
+  request<InstagramAccountSettingsResponse>(`/api/instagram/accounts/${encodeURIComponent(accountId)}/settings`, {
+    method: 'PATCH',
+    body: JSON.stringify(settings),
+  });
+
+export interface InstagramPostRecord {
+  id: string;
+  clip_id: string;
+  account_id: string;
+  status: string;
+  creation_id?: string | null;
+  instagram_media_id?: string | null;
+  permalink?: string | null;
+  caption: string;
+  share_to_feed: boolean;
+  media_bridge_url?: string | null;
+  error_message?: string | null;
+  retry_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export const listInstagramPosts = (limit: number = 20) =>
+  request<InstagramPostRecord[]>(`/api/instagram/posts?limit=${limit}`);
+
+export const getInstagramPostStatus = (postId: string) =>
+  request<InstagramPostRecord>(`/api/instagram/posts/${encodeURIComponent(postId)}`);
+
+export const clearPublishQueue = () =>
+  request<{ status: string; cleared_clips: number }>('/api/publish/queue/clear', {
+    method: 'POST',
+  });
+
+export const clearInstagramPosts = (clearAll: boolean = false) =>
+  request<{ status: string; deleted_posts: number }>(`/api/instagram/posts/clear?clear_all=${clearAll}`, {
+    method: 'POST',
+  });
+
+
+
 
 
 

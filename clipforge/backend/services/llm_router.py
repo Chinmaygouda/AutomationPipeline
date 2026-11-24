@@ -98,17 +98,20 @@ def rank_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         else:
             score -= (prompt_price + completion_price) * 100000.0
 
-        # 3. Boost reasoning & quality instruction models (user prefers accuracy over speed)
-        if "deepseek-r1" in model_id or "reasoning" in model_id:
-            score += 300.0
-        elif "llama-3.3" in model_id or "llama-3-70b" in model_id:
-            score += 150.0
-        elif "qwen" in model_id and "72b" in model_id:
-            score += 150.0
+        # 3. Heavily deprioritize conversational reasoning models for JSON tasks
+        if "deepseek-r1" in model_id or "reasoning" in model_id or "thinking" in model_id or "r1" in model_id:
+            score -= 400.0
+        # Boost instruction-tuned models for structured JSON output
         elif "gemini-2.5" in model_id or "gemini-flash" in model_id:
-            score += 120.0
-        elif "llama-3" in model_id or "mistral-7b" in model_id or "gemma-2" in model_id:
-            score += 50.0
+            score += 350.0
+        elif "llama-3.3" in model_id or "llama-3-70b" in model_id:
+            score += 320.0
+        elif "qwen" in model_id and ("72b" in model_id or "2.5" in model_id or "instruct" in model_id):
+            score += 300.0
+        elif "llama-3.1" in model_id or "llama-3-8b" in model_id:
+            score += 200.0
+        elif "mistral" in model_id or "gemma-2" in model_id:
+            score += 150.0
 
         # Keep track of key metadata
         ranked_list.append({
@@ -132,15 +135,15 @@ async def get_ranked_openrouter_models() -> List[Dict[str, Any]]:
     if not models:
         # Hardcoded fallback list if OpenRouter models registry API is down
         return [
-            {"id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron 3.5 Lightning (Free)", "is_free": True, "score": 1400},
-            {"id": "inclusionai/ling-3.2-flash:free", "name": "Ling 3.2 Flash (Free)", "is_free": True, "score": 1300},
-            {"id": "particle-ai/particle-1:free", "name": "Particle 1 (Free)", "is_free": True, "score": 1200},
-            {"id": "baidu/ernie-5.5-flash-preview:free", "name": "ERNIE 5.5 Flash (Free)", "is_free": True, "score": 1100},
+            {"id": "meta-llama/llama-3.3-70b-instruct:free", "name": "LLaMA 3.3 70B Instruct (Free)", "is_free": True, "score": 1400},
+            {"id": "qwen/qwen-2.5-72b-instruct:free", "name": "Qwen 2.5 72B Instruct (Free)", "is_free": True, "score": 1350},
+            {"id": "google/gemini-2.0-flash-lite:free", "name": "Gemini 2.0 Flash Lite (Free)", "is_free": True, "score": 1300},
+            {"id": "meta-llama/llama-3.1-8b-instruct:free", "name": "LLaMA 3.1 8B Instruct (Free)", "is_free": True, "score": 1200},
         ]
     return rank_models(models)
 
 
-async def query_openrouter(prompt: str, model_id: str) -> str:
+async def query_openrouter(prompt: str, model_id: str, max_tokens: int = 4000) -> str:
     """Send chat completion to OpenRouter API with detailed progress logging."""
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
@@ -152,14 +155,15 @@ async def query_openrouter(prompt: str, model_id: str) -> str:
     payload = {
         "model": model_id,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
     }
 
     start_time = time.time()
     print(f"[LLM Router] Sending request to OpenRouter ({model_id})...")
-    print(f"[LLM Router] Waiting for response (Reasoning models like DeepSeek-R1 can take up to 90 seconds to think)...")
+    print(f"[LLM Router] Waiting for response...")
 
-    # Increase timeout to 120s to allow full thinking time for reasoning models
+    # 120s timeout for model response
     async with httpx.AsyncClient(timeout=120.0) as client:
         response = await client.post(url, headers=headers, json=payload)
         elapsed = time.time() - start_time
@@ -176,11 +180,61 @@ async def query_openrouter(prompt: str, model_id: str) -> str:
         if not choices:
             raise RuntimeError(f"OpenRouter returned no choices. Response: {res_json}")
             
-        content = choices[0].get("message", {}).get("content")
-        if content is None:
-            raise RuntimeError(f"OpenRouter returned null content (likely refusal or limit). Response: {res_json}")
+        msg = choices[0].get("message", {})
+        content = msg.get("content")
+        if content is None or not str(content).strip():
+            raise RuntimeError(f"OpenRouter returned null content (likely refusal or limit, finish_reason: {choices[0].get('finish_reason')}). Response: {res_json}")
             
         return content
+
+
+async def query_groq(prompt: str, max_tokens: int = 4000) -> str:
+    """Send chat completion to Groq API with automatic fallback across high-performance models."""
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {settings.GROQ_API_KEY}",
+        "Content-Type": "application/json"
+    }
+
+    # Priority order of available models on Groq
+    groq_models = [
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "mixtral-8x7b-32768",
+        "gemma2-9b-it"
+    ]
+
+    last_err = None
+    for model_id in groq_models:
+        payload = {
+            "model": model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.3,
+            "max_tokens": max_tokens,
+        }
+        try:
+            print(f"[LLM Router] -> Trying Groq model: {model_id}...")
+            start_time = time.time()
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                elapsed = time.time() - start_time
+                if resp.status_code == 200:
+                    res_json = resp.json()
+                    choices = res_json.get("choices", [])
+                    if choices:
+                        content = choices[0].get("message", {}).get("content")
+                        if content and str(content).strip():
+                            print(f"[LLM Router] [OK] Groq '{model_id}' succeeded in {elapsed:.2f}s ({len(content)} chars).")
+                            return content
+                else:
+                    last_err = f"HTTP {resp.status_code}: {resp.text[:150]}"
+                    print(f"[LLM Router] Groq '{model_id}' returned status {resp.status_code}: {last_err}")
+        except Exception as e:
+            last_err = str(e)
+            print(f"[LLM Router] Groq '{model_id}' failed: {e}")
+            continue
+
+    raise RuntimeError(f"All Groq fallback models failed. Last error: {last_err}")
 
 
 async def query_nvidia_nim(prompt: str) -> str:
@@ -221,6 +275,15 @@ def set_openrouter_cooldown():
         except Exception as e:
             print(f"[LLM Router] Failed to set OpenRouter cooldown: {e}")
 
+def clear_openrouter_cooldown():
+    """Clear the cooldown for paid OpenRouter models."""
+    if _redis_client:
+        try:
+            _redis_client.delete("openrouter:credits_exhausted")
+            print("[LLM Router] Cleared global OpenRouter cooldown.")
+        except Exception as e:
+            print(f"[LLM Router] Failed to clear OpenRouter cooldown: {e}")
+
 def is_openrouter_cooldown_active() -> bool:
     """Check if the paid OpenRouter models are currently on cooldown."""
     if _redis_client:
@@ -230,13 +293,14 @@ def is_openrouter_cooldown_active() -> bool:
             print(f"[LLM Router] Failed to check OpenRouter cooldown: {e}")
     return False
 
-async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
+async def route_and_generate(prompt: str, max_tokens: int = 4000) -> str:
     """
     Main orchestration entry point:
     1. Try user-configured model first (if not skipped due to global cooldown).
     2. Try remaining ranked OpenRouter models (free first, then paid).
-    3. Try Nvidia NIM (if key set).
-    4. Raise RuntimeError with full per-provider diagnostics if all fail.
+    3. Try Groq high-speed fallback provider (if key set).
+    4. Try Nvidia NIM (if key set).
+    5. Raise RuntimeError with full per-provider diagnostics if all fail.
     """
     errors = []
     
@@ -263,7 +327,10 @@ async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
             else:
                 try:
                     print(f"[LLM Router] Trying user-configured model: {user_model}")
-                    return await query_openrouter(prompt, user_model)
+                    res = await query_openrouter(prompt, user_model, max_tokens=max_tokens)
+                    if not user_model_is_free:
+                        clear_openrouter_cooldown()
+                    return res
                 except httpx.HTTPStatusError as e:
                     errors.append(f"User model ({user_model}): {e}")
                     if e.response.status_code == 402:
@@ -295,10 +362,12 @@ async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
             for attempt in range(max_retries + 1):
                 try:
                     print(f"[LLM Router] -> Trying OpenRouter [{label}]: {model_id} (Attempt {attempt+1})")
-                    result = await query_openrouter(prompt, model_id)
+                    result = await query_openrouter(prompt, model_id, max_tokens=max_tokens)
                     if not result or not result.strip():
                         raise ValueError("Model returned empty or null content.")
                     print(f"[LLM Router] [OK] OpenRouter '{model_id}' OK.")
+                    if not model_info.get("is_free"):
+                        clear_openrouter_cooldown()
                     return result
                 except httpx.HTTPStatusError as e:
                     print(f"[LLM Router] [ERR] OpenRouter '{model_id}' error: {e}")
@@ -325,9 +394,21 @@ async def route_and_generate(prompt: str, max_tokens: int = 1000) -> str:
                     errors.append(f"OpenRouter/{model_id}: {e}")
                     break
             if errors and "401 Unauthorized" in str(errors[-1]):
-                break # Stop iterating remaining OpenRouter models, jump to Nvidia NIM
+                break # Stop iterating remaining OpenRouter models, jump to Groq
 
-    # ── 2. Nvidia NIM ─────────────────────────────────────────────────────────
+    # ── 2. Groq ───────────────────────────────────────────────────────────────
+    if settings.GROQ_API_KEY and settings.GROQ_API_KEY.strip():
+        try:
+            print(f"[LLM Router] -> Trying Groq high-speed fallback provider...")
+            result = await query_groq(prompt, max_tokens=max_tokens)
+            if result and result.strip():
+                print(f"[LLM Router] [OK] Groq provider OK.")
+                return result
+        except Exception as e:
+            print(f"[LLM Router] [ERR] Groq error: {e}")
+            errors.append(f"Groq: {e}")
+
+    # ── 3. Nvidia NIM ─────────────────────────────────────────────────────────
     if settings.NVIDIA_API_KEY and settings.NVIDIA_API_KEY.strip():
         try:
             print(f"[LLM Router] -> Trying Nvidia NIM: {settings.NVIDIA_MODEL}")

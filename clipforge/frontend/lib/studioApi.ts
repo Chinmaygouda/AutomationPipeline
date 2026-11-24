@@ -96,8 +96,9 @@ export interface StudioProcessBatchOptions {
   destination_ids?: string[];
   reframe_mode?: string;
   clip_mode?: string;
-  clips_count?: number;
-  max_clip_duration?: number;
+  clips_count?: number | null;
+  max_clip_duration?: number | 'auto' | null;
+  target_duration?: number | 'auto' | null;
 }
 
 export interface CreateBatchPayload extends StudioCreateBatchOptions {
@@ -393,9 +394,14 @@ export async function processStudioBatch(
     }
     if (typeof options.clips_count === 'number' && Number.isFinite(options.clips_count)) {
       candidate.clips_count = options.clips_count;
+    } else if (options.clips_count === null) {
+      candidate.clips_count = null;
     }
-    if (typeof options.max_clip_duration === 'number' && Number.isFinite(options.max_clip_duration)) {
+    if ((typeof options.max_clip_duration === 'number' && Number.isFinite(options.max_clip_duration)) || options.max_clip_duration === 'auto') {
       candidate.max_clip_duration = options.max_clip_duration;
+    }
+    if ((typeof options.target_duration === 'number' && Number.isFinite(options.target_duration)) || options.target_duration === 'auto') {
+      candidate.target_duration = options.target_duration;
     }
     if (Object.keys(candidate).length > 0) {
       cleanedBody = candidate;

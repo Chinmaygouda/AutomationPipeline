@@ -277,11 +277,12 @@ class LayoutEngine:
         source_w: int,
         source_h: int,
         canvas_w: int = 1080,
-        canvas_h: int = 1920
+        canvas_h: int = 1920,
+        ambient_blur: Optional[bool] = None,
     ) -> LayoutPlan:
         """
         Creates a canonical, validated LayoutPlan for Dual-Region Gaming Layout.
-        Layer 1 (Gameplay): fills 9:16 vertical canvas (1080x1920), z_order=1.
+        Layer 1 (Gameplay): fills 9:16 vertical canvas (1080x1920) or centered with ambient blur backdrop for wide gameplay, z_order=1.
         Layer 2 (Facecam PiP): overlay at facecam destination, z_order=2.
         Delegates directly to backend.services.gaming_geometry.create_gaming_layout_plan.
         """
@@ -302,7 +303,7 @@ class LayoutEngine:
             cfg["canvas_h"] = ch
             cfg["canvas_height"] = ch
         elif config is not None:
-            cfg = config
+            cfg = dict(getattr(config, "__dict__", {})) or config
         else:
             cfg = {
                 "gameplay_roi": {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0},
@@ -314,7 +315,46 @@ class LayoutEngine:
                 "canvas_height": canvas_h,
             }
 
+        if ambient_blur is not None:
+            cfg["ambient_blur"] = ambient_blur
+
         return create_gaming_layout_plan(cfg, source_w, source_h)
+
+    @classmethod
+    def generate_gaming_filtergraph(
+        cls,
+        plan_or_config: Union[LayoutPlan, Dict[str, Any]],
+        inputs_or_src_w: Union[list[Path], int, None] = None,
+        source_h_or_inputs: Union[list[Path], int, None] = None,
+        canvas_w: int = 1080,
+        canvas_h: int = 1920,
+        ambient_blur: Optional[bool] = None,
+        **kwargs: Any
+    ) -> str:
+        """
+        Builds the FFmpeg filtergraph for dual-region gaming layout with preview-to-FFmpeg layout parity.
+        """
+        from backend.services.gaming_geometry import generate_gaming_filtergraph
+
+        if isinstance(plan_or_config, LayoutPlan):
+            inputs = inputs_or_src_w if isinstance(inputs_or_src_w, list) else [Path("video.mp4"), Path("video.mp4"), Path("video.mp4")]
+            return cls.build_render_graph(plan_or_config, inputs)
+
+        cfg = dict(plan_or_config or {})
+        source_w = inputs_or_src_w if isinstance(inputs_or_src_w, int) else 1920
+        source_h = source_h_or_inputs if isinstance(source_h_or_inputs, int) else 1080
+        if ambient_blur is not None:
+            cfg.setdefault("ambient_blur", ambient_blur)
+
+        return generate_gaming_filtergraph(
+            cfg,
+            source_w=source_w,
+            source_h=source_h,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+            ambient_blur=ambient_blur,
+            **kwargs
+        )
 
     @classmethod
     def resolve_plan(cls, mode_str: str, source_w: int, source_h: int, canvas_w: int = 1080, canvas_h: int = 1920) -> LayoutPlan:
@@ -358,7 +398,14 @@ class LayoutEngine:
         from collections import defaultdict
         source_usage = defaultdict(int)
         
-        if plan.background_policy == BackgroundPolicy.BLUR:
+        is_gaming_ambient_blur = (
+            getattr(plan, "mode", None) == LayoutMode.GAMING
+            and plan.regions
+            and getattr(plan.regions[0], "scale_mode", None) == ScaleMode.FIT
+        )
+        needs_blur = plan.background_policy == BackgroundPolicy.BLUR or is_gaming_ambient_blur
+
+        if needs_blur:
             source_usage[0] += 1
             
         for r in plan.regions:
@@ -384,10 +431,14 @@ class LayoutEngine:
 
         # Background generation
         bg_label = "bg"
-        if plan.background_policy == BackgroundPolicy.BLUR:
+        if needs_blur:
             # Assumes source 0 is used for blur
             bg_in = get_source_label(0)
-            filters.append(f"[{bg_in}]scale={plan.canvas_width}:{plan.canvas_height}:force_original_aspect_ratio=increase,crop={plan.canvas_width}:{plan.canvas_height},boxblur=luma_radius=30:luma_power=2[{bg_label}]")
+            if plan.mode == LayoutMode.GAMING and plan.regions and plan.regions[0].crop_coords:
+                cx, cy, cw, ch = plan.regions[0].crop_coords
+                filters.append(f"[{bg_in}]crop={cw}:{ch}:{cx}:{cy},scale={plan.canvas_width}:{plan.canvas_height}:force_original_aspect_ratio=increase,crop={plan.canvas_width}:{plan.canvas_height},boxblur=luma_radius=30:luma_power=2[{bg_label}]")
+            else:
+                filters.append(f"[{bg_in}]scale={plan.canvas_width}:{plan.canvas_height}:force_original_aspect_ratio=increase,crop={plan.canvas_width}:{plan.canvas_height},boxblur=luma_radius=30:luma_power=2[{bg_label}]")
         elif plan.background_policy == BackgroundPolicy.COLOR:
             filters.append(f"color=c=black:s={plan.canvas_width}x{plan.canvas_height}[{bg_label}]")
         elif plan.background_policy == BackgroundPolicy.GRADIENT:
@@ -447,10 +498,21 @@ class LayoutEngine:
                 v_in = f"hflip_{i}"
 
             # 3. Scale
-            # 3. Scale & Optional Shape Mask (e.g. Squircle facecam)
+            # 3. Scale & Optional Shape Mask (Squircle, Circle, Cyber Chamfer, Classic Rectangle)
             mask_filter = ""
-            if getattr(r, 'corner_radius', 0) > 0:
-                rad = r.corner_radius
+            mask_shape = getattr(r, 'mask_shape', None)
+            if mask_shape:
+                mask_shape = str(mask_shape).lower()
+
+            if mask_shape in ("circle", "round"):
+                mask_filter = ",format=yuva420p,geq=lum='p(X,Y)':a='if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),255,0)'"
+            elif mask_shape in ("chamfer", "cyber_chamfer"):
+                chamfer_size = getattr(r, 'corner_radius', 0) or 80
+                mask_filter = f",format=yuva420p,geq=lum='p(X,Y)':a='if(lt(min(X,W-1-X)+min(Y,H-1-Y),{chamfer_size}),0,255)'"
+            elif mask_shape in ("rect", "rectangle", "classic_rectangle"):
+                mask_filter = ""
+            elif mask_shape in ("squircle", "superellipse", "rounded") or getattr(r, 'corner_radius', 0) > 0:
+                rad = getattr(r, 'corner_radius', 0) or 80
                 mask_filter = f",format=yuva420p,geq=lum='p(X,Y)':a='if(gt(hypot(max(0,X-(W-{rad}))+min(0,X-{rad}),max(0,Y-(H-{rad}))+min(0,Y-{rad})),{rad}),0,255)'"
 
             if r.scale_mode == ScaleMode.CONTAIN:

@@ -9,6 +9,7 @@ Uses Groq / OpenRouter cloud AI when configured, with robust deterministic heuri
 import re
 import json
 import logging
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 import httpx
 
@@ -102,10 +103,14 @@ def _build_fallback_seo(
     channel_name: str = "",
     category: str = "gaming",
     custom_hashtags: str = None,
+    clip_index: int = 1,
+    start_seconds: float = 0.0,
+    previously_used_titles: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Deterministic algorithmic fallback when cloud AI providers are offline or unconfigured.
     Extracts key phrases and constructs high-converting Shorts metadata and on-screen hook headline.
+    Guarantees non-colliding rotational selection across multi-clip sequences.
     """
     words = re.findall(r'[A-Za-z0-9]+', transcript_text or '')
     clean_title = re.sub(r'[*_"`|#]', '', source_title or '').strip()
@@ -114,38 +119,74 @@ def _build_fallback_seo(
     else:
         base_entity = channel_name[:25] if channel_name else "Crazy Live Stream"
 
-    # Identify hook words
-    hook_words = ["INSANE", "UNBELIEVABLE", "WAIT FOR IT", "HE DID NOT", "NO WAY", "BIGGEST MISTAKE"]
-    chosen_hook = hook_words[len(words) % len(hook_words)]
+    safe_idx = max(0, int(clip_index) - 1)
 
-    candidate_title = f"{chosen_hook}! {base_entity} 😱 #Shorts"
+    # Rotating viral hook words incorporating sequence index
+    hook_words = [
+        "INSANE", "UNBELIEVABLE", "WAIT FOR IT", "HE DID NOT", "NO WAY",
+        "BIGGEST MISTAKE", "IMPOSSIBLE", "UNHINGED", "PERFECT TIMING", "CLUTCH"
+    ]
+    chosen_hook = hook_words[(safe_idx + len(words)) % len(hook_words)]
+
+    # Diverse curiosity-gap candidate titles rotating without modulo cancellation
+    candidate_titles = [
+        f"{chosen_hook}! {base_entity} 😱 #Shorts",
+        f"He Actually Did THIS In {base_entity}?! 💀 #Shorts",
+        f"The Craziest Moment In {base_entity}! 🔥 #Shorts",
+        f"Nobody Saw THIS Coming In {base_entity}! 🤯 #Shorts",
+        f"Instant Karma In {base_entity}! 🚨 #Shorts",
+        f"The Luckiest Play In {base_entity} Ever! 🏆 #Shorts",
+        f"He Really Thought He Survived THIS! 💀 #Shorts",
+        f"Best Highlight In {base_entity}! ⚡ #Shorts",
+    ]
+    used_lower = [t.lower().strip() for t in (previously_used_titles or []) if t]
+    candidate_title = candidate_titles[safe_idx % len(candidate_titles)]
+    for offset in range(len(candidate_titles)):
+        cand = candidate_titles[(safe_idx + offset) % len(candidate_titles)]
+        cand_sanitized = _sanitize_title(cand, max_chars=70)
+        if cand_sanitized.lower().strip() not in used_lower:
+            candidate_title = cand
+            break
+    else:
+        mins = int(start_seconds // 60)
+        secs = int(start_seconds % 60)
+        time_tag = f"{mins}m{secs:02d}s" if mins > 0 else f"{secs}s"
+        candidate_title = f"{candidate_title.replace('#Shorts', '').strip()[:50]} ({time_tag}) #Shorts"
+
     final_title = _sanitize_title(candidate_title, max_chars=70)
 
-    # Dynamic streamer / action hook headlines matching viral GTA 6 Reels formats
+    # Dynamic streamer / action hook headlines matching viral video formats
     hook_templates = [
-        f"{base_entity} in GTA 6 😭",
+        f"{base_entity} highlights 😭",
         f"The moment {base_entity} realized... 💀",
-        f"{chosen_hook} moment in GTA 6 🤯🔥",
+        f"{chosen_hook} moment in {base_entity} 🤯🔥",
         f"{base_entity} can't believe THIS happened 😱",
-        f"Realistic game 🥀",
-        f"{base_entity} vs Police is UNHINGED 💀🚓",
+        f"Realistic physics 🥀",
+        f"{base_entity} gameplay is UNHINGED 💀🔥",
+        f"Bro lost his mind here 😭🔥",
+        f"Wait until the very end 😱",
     ]
-    fallback_hook = hook_templates[len(words) % len(hook_templates)]
+    fallback_hook = hook_templates[safe_idx % len(hook_templates)]
     final_hook = _sanitize_hook_headline(fallback_hook, max_chars=80)
 
     # Custom hashtags - prioritize user tags after #Shorts
     user_tags = [h.strip() for h in (custom_hashtags or "").split() if h.startswith("#")]
-    default_tags = ["#Shorts"]
+    default_tags = ["#Shorts", "#gaming", "#viral", "#trending", "#highlights"]
     if category.lower() in ("gaming", "20"):
-        default_tags.extend(["#gaming", "#viral", "#trending", "#highlights"])
+        default_tags.extend(["#clutch", "#streamer"])
     elif category.lower() in ("podcast", "people"):
-        default_tags.extend(["#podcast", "#mindset", "#viral", "#trending"])
+        default_tags = ["#Shorts", "#podcast", "#mindset", "#viral", "#trending", "#interview"]
     else:
-        default_tags.extend(["#viral", "#trending"])
+        default_tags.extend(["#mustwatch", "#trending"])
 
-    merged_hashtags = ["#Shorts"] + [t for t in user_tags if t.lower() != "#shorts"] + [t for t in default_tags if t.lower() != "#shorts"]
-    merged_hashtags = list(dict.fromkeys(merged_hashtags))[:5]
-    hashtags_str = " ".join(merged_hashtags)
+    merged_hashtags = ["#Shorts"]
+    for ht in user_tags + default_tags:
+        if ht.lower() not in [m.lower() for m in merged_hashtags]:
+            merged_hashtags.append(ht)
+    # Guarantee at least 5 hashtags
+    if len(merged_hashtags) < 5:
+        merged_hashtags.extend(["#viral", "#gaming", "#trending", "#highlights"][:5 - len(merged_hashtags)])
+    hashtags_str = " ".join(merged_hashtags[:7])
 
     summary_text = (transcript_text[:200] + "...") if len(transcript_text) > 200 else transcript_text
     description_lines = [
@@ -180,17 +221,48 @@ async def generate_shorts_seo(
     channel_name: str = "",
     category: str = "gaming",
     custom_hashtags: str = None,
+    video_clip_path: Optional[str] = None,
+    thumbnail_path: Optional[str] = None,
+    clip_index: int = 1,
+    start_seconds: float = 0.0,
+    previously_used_titles: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Generate optimized YouTube Shorts Title, Description, and Tags.
-    Tries Groq -> OpenRouter -> Heuristic Fallback.
+    Tries Vision Frame Analysis -> Groq -> OpenRouter -> Heuristic Fallback.
     """
-    user_prompt = f"""Generate YouTube Shorts SEO metadata for this clip:
+    # 0. If video clip or thumbnail is available, attempt Multimodal Vision AI Analysis
+    if (video_clip_path and Path(video_clip_path).exists()) or (thumbnail_path and Path(thumbnail_path).exists()):
+        try:
+            from backend.services.vision_analyzer import analyze_clip_vision
+            vision_seo = await analyze_clip_vision(
+                video_path=video_clip_path or thumbnail_path or "",
+                thumbnail_path=thumbnail_path,
+                source_title=source_title,
+                channel_name=channel_name,
+                category=category,
+                custom_hashtags=custom_hashtags,
+                clip_index=clip_index,
+                start_seconds=start_seconds,
+                transcript_text=transcript_text,
+                previously_used_titles=previously_used_titles,
+            )
+            if vision_seo and vision_seo.get("title") and vision_seo.get("hook_headline"):
+                return vision_seo
+        except Exception as v_err:
+            logger.warning(f"[SEO Engine] Vision analysis note: {v_err}. Continuing with text pipeline...")
+
+    mins = int(start_seconds // 60)
+    secs = int(start_seconds % 60)
+    time_str = f"{mins:02d}:{secs:02d}"
+    avoid_block = f"\nDo NOT duplicate any of these existing titles: {json.dumps(previously_used_titles[:5])}\n" if previously_used_titles else ""
+
+    user_prompt = f"""Generate YouTube Shorts SEO metadata for this clip (Clip #{clip_index} at {time_str}):
 Source Video Title: {source_title or 'Live Stream Broadcast'}
 Channel/Creator: {channel_name or 'Streamer'}
 Category: {category}
 Custom Hashtags requested: {custom_hashtags or 'None'}
-
+{avoid_block}
 Clip Transcript Soundbite:
 \"\"\"{transcript_text.strip() if transcript_text else 'Exciting gaming livestream action highlight.'}\"\"\"
 
@@ -260,6 +332,8 @@ Provide high-CTR curiosity-gap hook title (<70 chars with #Shorts), keyword-rich
         channel_name=channel_name,
         category=category,
         custom_hashtags=custom_hashtags,
+        clip_index=clip_index,
+        start_seconds=start_seconds,
     )
 
 
@@ -269,6 +343,11 @@ def generate_shorts_seo_sync(
     channel_name: str = "",
     category: str = "gaming",
     custom_hashtags: str = None,
+    video_clip_path: Optional[str] = None,
+    thumbnail_path: Optional[str] = None,
+    clip_index: int = 1,
+    start_seconds: float = 0.0,
+    previously_used_titles: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Synchronous wrapper for Celery worker tasks."""
     import asyncio
@@ -276,12 +355,72 @@ def generate_shorts_seo_sync(
         loop = asyncio.get_event_loop()
         if loop.is_running():
             # In a running loop (unlikely inside Celery sync worker)
-            return _build_fallback_seo(transcript_text, source_title, channel_name, category, custom_hashtags)
+            if (video_clip_path and Path(video_clip_path).exists()) or (thumbnail_path and Path(thumbnail_path).exists()):
+                from backend.services.vision_analyzer import analyze_clip_vision_sync
+                return analyze_clip_vision_sync(
+                    video_path=video_clip_path or thumbnail_path or "",
+                    thumbnail_path=thumbnail_path,
+                    source_title=source_title,
+                    channel_name=channel_name,
+                    category=category,
+                    custom_hashtags=custom_hashtags,
+                    clip_index=clip_index,
+                    start_seconds=start_seconds,
+                    transcript_text=transcript_text,
+                    previously_used_titles=previously_used_titles,
+                )
+            return _build_fallback_seo(
+                transcript_text=transcript_text,
+                source_title=source_title,
+                channel_name=channel_name,
+                category=category,
+                custom_hashtags=custom_hashtags,
+                clip_index=clip_index,
+                start_seconds=start_seconds,
+                previously_used_titles=previously_used_titles,
+            )
         return loop.run_until_complete(
-            generate_shorts_seo(transcript_text, source_title, channel_name, category, custom_hashtags)
+            generate_shorts_seo(
+                transcript_text=transcript_text,
+                source_title=source_title,
+                channel_name=channel_name,
+                category=category,
+                custom_hashtags=custom_hashtags,
+                video_clip_path=video_clip_path,
+                thumbnail_path=thumbnail_path,
+                clip_index=clip_index,
+                start_seconds=start_seconds,
+                previously_used_titles=previously_used_titles,
+            )
         )
     except Exception:
-        return _build_fallback_seo(transcript_text, source_title, channel_name, category, custom_hashtags)
+        if (video_clip_path and Path(video_clip_path).exists()) or (thumbnail_path and Path(thumbnail_path).exists()):
+            try:
+                from backend.services.vision_analyzer import analyze_clip_vision_sync
+                return analyze_clip_vision_sync(
+                    video_path=video_clip_path or thumbnail_path or "",
+                    thumbnail_path=thumbnail_path,
+                    source_title=source_title,
+                    channel_name=channel_name,
+                    category=category,
+                    custom_hashtags=custom_hashtags,
+                    clip_index=clip_index,
+                    start_seconds=start_seconds,
+                    transcript_text=transcript_text,
+                    previously_used_titles=previously_used_titles,
+                )
+            except Exception:
+                pass
+        return _build_fallback_seo(
+            transcript_text=transcript_text,
+            source_title=source_title,
+            channel_name=channel_name,
+            category=category,
+            custom_hashtags=custom_hashtags,
+            clip_index=clip_index,
+            start_seconds=start_seconds,
+            previously_used_titles=previously_used_titles,
+        )
 
 
 def generate_hook_headline_sync(

@@ -3,20 +3,57 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-const nav = [
-  { href: '/',                icon: '⚡', label: 'Dashboard' },
-  { href: '/gaming',          icon: '🎮', label: 'Gaming Studio' },
-  { href: '/podcasts',        icon: '🎙️', label: 'Podcasts / Interviews' },
-  { href: '/studio',          icon: '🎞️', label: 'Upload Studio' },
-  { href: '/live-streaming',  icon: '📡', label: 'Live Streaming' },
-  { href: '/clips',           icon: '🎬', label: 'Clips Library' },
-  { href: '/analytics',       icon: '📊', label: 'Analytics' },
-  { href: '/automation',      icon: '🤖', label: 'Automation' },
-  { href: '/youtube-channels', icon: '📺', label: 'My YouTube Channels' },
-  { href: '/publish',         icon: '🚀', label: 'Publish' },
-  { href: '/captions',        icon: '💬', label: 'Caption Studio' },
-  { href: '/settings',        icon: '⚙️', label: 'Settings' },
+interface NavItem {
+  href: string;
+  icon: string;
+  label: string;
+}
+
+interface NavSection {
+  title?: string;
+  items: NavItem[];
+}
+
+const navSections: NavSection[] = [
+  {
+    items: [
+      { href: '/',                icon: '⚡', label: 'Dashboard' },
+    ],
+  },
+  {
+    title: 'STUDIOS',
+    items: [
+      { href: '/gaming',          icon: '🎮', label: 'Gaming Studio' },
+      { href: '/podcasts',        icon: '🎙️', label: 'Podcasts / Interviews' },
+      { href: '/studio',          icon: '🎞️', label: 'Upload Studio' },
+      { href: '/live-streaming',  icon: '📡', label: 'Live Streaming' },
+    ],
+  },
+  {
+    title: 'ASSETS & STYLING',
+    items: [
+      { href: '/clips',           icon: '🎬', label: 'Clips Library' },
+      { href: '/captions',        icon: '💬', label: 'Caption Studio' },
+    ],
+  },
+  {
+    title: 'DISTRIBUTION & GROWTH',
+    items: [
+      { href: '/automation',      icon: '🤖', label: 'Automation' },
+      { href: '/youtube-channels', icon: '📺', label: 'Destination Channels' },
+      { href: '/publish',         icon: '🚀', label: 'Publish Studio' },
+      { href: '/analytics',       icon: '📊', label: 'Analytics' },
+    ],
+  },
+  {
+    title: 'SYSTEM',
+    items: [
+      { href: '/settings',        icon: '⚙️', label: 'Settings' },
+    ],
+  },
 ];
+
+const nav = navSections.flatMap(s => s.items);
 
 const StatusDot = ({ status }: { status?: string }) => {
   const isOk = status === 'ok' || status === 'online';
@@ -62,30 +99,44 @@ export default function Sidebar() {
     let timerId: NodeJS.Timeout;
     let consecutiveFailures = 0;
 
+    const fetchWithShortTimeout = async (path: string, timeoutMs: number = 2500): Promise<Response | null> => {
+      // 1. Try primary apiBase first
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+        const res = await fetch(`${apiBase}${path}`, { signal: ctrl.signal });
+        clearTimeout(tid);
+        if (res.ok) return res;
+      } catch {
+        // fallback to relative path
+      }
+      // 2. If apiBase failed and is non-empty, try relative path
+      if (apiBase) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+          const res = await fetch(path, { signal: ctrl.signal });
+          clearTimeout(tid);
+          if (res.ok) return res;
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    };
+
     const check = async () => {
       if (!isMounted) return;
 
       try {
-        // 1. Check health: try apiBase with 8s timeout, then fallback to relative '/api/health'
-        let res: Response | null = null;
-        try {
-          const controller1 = new AbortController();
-          const t1 = setTimeout(() => controller1.abort(), 8000);
-          res = await fetch(`${apiBase}/api/health`, { signal: controller1.signal });
-          clearTimeout(t1);
-        } catch {
-          try {
-            const controller2 = new AbortController();
-            const t2 = setTimeout(() => controller2.abort(), 8000);
-            res = await fetch('/api/health', { signal: controller2.signal });
-            clearTimeout(t2);
-          } catch {
-            res = null;
-          }
-        }
-        
-        if (res && res.ok) {
-          const data = await res.json();
+        // Fetch health and stats concurrently in parallel to eliminate cascading delays
+        const [healthResult, statsResult] = await Promise.allSettled([
+          fetchWithShortTimeout('/api/health', 2500),
+          fetchWithShortTimeout('/api/jobs/stats', 2500),
+        ]);
+
+        if (healthResult.status === 'fulfilled' && healthResult.value && healthResult.value.ok) {
+          const data = await healthResult.value.json();
           consecutiveFailures = 0;
           if (isMounted) setHealth(data.components || { api: 'ok', db: 'ok', redis: 'ok', worker: 'online' });
         } else {
@@ -95,25 +146,8 @@ export default function Sidebar() {
           }
         }
 
-        // 2. Check stats: try apiBase, then fallback to relative '/api/jobs/stats'
-        let statsRes: Response | null = null;
-        try {
-          const statsCtrl = new AbortController();
-          const tStats = setTimeout(() => statsCtrl.abort(), 6000);
-          statsRes = await fetch(`${apiBase}/api/jobs/stats`, { signal: statsCtrl.signal });
-          clearTimeout(tStats);
-        } catch {
-          try {
-            const statsCtrl2 = new AbortController();
-            const tStats2 = setTimeout(() => statsCtrl2.abort(), 6000);
-            statsRes = await fetch('/api/jobs/stats', { signal: statsCtrl2.signal });
-            clearTimeout(tStats2);
-          } catch {
-            statsRes = null;
-          }
-        }
-        if (statsRes && statsRes.ok) {
-          const statsData = await statsRes.json();
+        if (statsResult.status === 'fulfilled' && statsResult.value && statsResult.value.ok) {
+          const statsData = await statsResult.value.json();
           if (isMounted && statsData?.queue) {
             setWorkerStats({
               active: statsData.queue.active ?? 0,
@@ -253,17 +287,45 @@ export default function Sidebar() {
       </div>
 
       {/* Nav */}
-      <nav style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {nav.map(item => (
-          <Link
-            key={item.href}
-            href={item.href}
-            prefetch={false}
-            className={`sidebar-link${pathname === item.href ? ' active' : ''}`}
-          >
-            <span style={{ fontSize: 16 }}>{item.icon}</span>
-            {item.label}
-          </Link>
+      <nav style={{
+        flex: 1,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        overflowY: 'auto',
+        paddingRight: 4,
+        marginRight: -4,
+      }}>
+        {navSections.map((section, sIdx) => (
+          <div key={section.title || `sec-${sIdx}`} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {section.title && (
+              <div style={{
+                fontSize: 10,
+                fontWeight: 700,
+                letterSpacing: '0.08em',
+                color: '#64748b',
+                padding: '6px 12px 2px 12px',
+                textTransform: 'uppercase',
+                userSelect: 'none',
+              }}>
+                {section.title}
+              </div>
+            )}
+            {section.items.map(item => {
+              const isActive = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  prefetch={false}
+                  className={`sidebar-link${isActive ? ' active' : ''}`}
+                >
+                  <span style={{ fontSize: 16 }}>{item.icon}</span>
+                  {item.label}
+                </Link>
+              );
+            })}
+          </div>
         ))}
       </nav>
 

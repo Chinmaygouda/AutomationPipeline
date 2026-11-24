@@ -615,6 +615,25 @@ async def upload_chunk(upload_id: str, request: Request, db: AsyncSession = Depe
             chunk_file.flush()
             os.fsync(chunk_file.fileno())
 
+            # TASK-SEC-04: Magic-byte inspection on chunk 0 to reject spoofed/non-media uploads
+            if range_start == 0:
+                with open(private_chunk_path, "rb") as probe_f:
+                    header = probe_f.read(12)
+                is_valid_media = (
+                    (len(header) >= 8 and header[4:8] in (b"ftyp", b"moov"))  # MP4 / MOV
+                    or (len(header) >= 4 and header[:4] == b"\x1a\x45\xdf\xa3")  # EBML (MKV / WebM)
+                    or (len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI ")  # AVI
+                )
+                if not is_valid_media:
+                    try:
+                        private_chunk_path.unlink()
+                    except OSError:
+                        pass
+                    raise HTTPException(
+                        status_code=415,
+                        detail="Unsupported Media Type: Uploaded file signature does not match a valid media container (MP4, WebM, MKV, AVI, MOV)"
+                    )
+
     except Exception:
         # Clean up private chunk on any streaming error
         if private_chunk_path.exists():

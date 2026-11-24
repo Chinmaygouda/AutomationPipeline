@@ -1,5 +1,6 @@
 import os
 import logging
+from typing import Optional, Dict, Any, List
 from backend.tasks.celery_app import celery_app
 import backend.models.database as _db_mod
 
@@ -121,7 +122,7 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                 os.close(fd)
                 
                 try:
-                    async def run_reframe(reframe_mode: str = None, regions: list = None, podcast_comp: str = "stacked", shot_schedule: list = None, gaming_layout: dict = None):
+                    async def run_reframe(reframe_mode: str = None, regions: list = None, podcast_comp: str = "stacked", shot_schedule: list = None, gaming_layout: dict = None, channel_category: str = None):
                         if podcast_comp == "fixed_two_person" and regions and len(regions) > 0:
                             from backend.services.advanced_podcast_engine import (
                                 build_fixed_boundary_schedule,
@@ -199,31 +200,61 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                         if layout_plan_dict:
                             from backend.models.layout import LayoutPlan
                             plan = LayoutPlan(**layout_plan_dict)
-                        elif gaming_layout or reframe_mode == "gaming":
+                        elif gaming_layout or reframe_mode == "gaming" or channel_category == "gaming":
                             from backend.services.clip_cutter import get_video_dimensions
                             from backend.services.layout_engine import LayoutEngine
+                            from backend.services.facecam_detector import verify_or_relocate_clip_crop
                             src_w, src_h = await get_video_dimensions(cut_path)
-                            plan = LayoutEngine().create_gaming_plan(config=gaming_layout or {}, source_w=src_w, source_h=src_h)
-                            reframe_mode = "gaming"
-                            logger.info(f"Built gaming layout plan for clip {clip_id}")
-                        elif regions and len(regions) > 0:
-                            from backend.services.clip_cutter import get_video_dimensions
-                            from backend.services.layout_engine import LayoutEngine
-                            src_w, src_h = await get_video_dimensions(cut_path)
-                            plan = LayoutEngine.create_podcast_plan(
-                                regions_normalized=regions,
-                                source_w=src_w,
-                                source_h=src_h,
-                                composition=podcast_comp,
-                                canvas_w=1080,
-                                canvas_h=1920
+                            midpoint = max(0.5, (end - start) / 2.0) if (end is not None and start is not None and end > start) else 1.0
+                            updated_gaming_layout, fallback_to_gameplay = verify_or_relocate_clip_crop(
+                                cut_path,
+                                gaming_layout=gaming_layout,
+                                sample_timestamp=midpoint
                             )
-                            logger.info(f"Built podcast layout plan with {len(regions)} regions (comp={podcast_comp}) for clip {clip_id}")
+                            if fallback_to_gameplay:
+                                logger.info(f"Cutscene/away detected for clip {clip_id}; falling back to 9:16 blurred background gameplay")
+                                plan = LayoutEngine.create_blur_plan(source_w=src_w, source_h=src_h, canvas_w=1080, canvas_h=1920)
+                                reframe_mode = "blur_background"
+                            else:
+                                if updated_gaming_layout is None:
+                                    updated_gaming_layout = {}
+                                plan = LayoutEngine().create_gaming_plan(config=updated_gaming_layout, source_w=src_w, source_h=src_h)
+                                reframe_mode = "gaming"
+                                logger.info(f"Built gaming layout plan with relocated facecam ROI for clip {clip_id}: {updated_gaming_layout.get('facecam_roi')}")
+                        elif channel_category == "podcast" or (regions and len(regions) > 0) or podcast_comp in ("stacked", "advanced_podcast", "camera_following", "single"):
+                            from backend.services.clip_cutter import get_video_dimensions
+                            from backend.services.layout_engine import LayoutEngine
+                            src_w, src_h = await get_video_dimensions(cut_path)
+                            if not regions:
+                                from backend.services.facecam_detector import extract_single_frame, detect_podcast_speakers
+                                midpoint = max(0.5, (end - start) / 2.0) if (end is not None and start is not None and end > start) else 1.0
+                                frame = extract_single_frame(cut_path, timestamp_sec=midpoint)
+                                if frame is None:
+                                    frame = extract_single_frame(cut_path, timestamp_sec=0.0)
+                                if frame is not None:
+                                    speakers = detect_podcast_speakers(frame)
+                                    if speakers:
+                                        regions = [s["crop_roi"] for s in speakers]
+                                        logger.info(f"Auto-detected {len(speakers)} podcast speakers for clip {clip_id}")
+                            if regions and len(regions) > 0:
+                                plan = LayoutEngine.create_podcast_plan(
+                                    regions_normalized=regions,
+                                    source_w=src_w,
+                                    source_h=src_h,
+                                    composition=podcast_comp,
+                                    canvas_w=1080,
+                                    canvas_h=1920
+                                )
+                                logger.info(f"Built podcast layout plan with {len(regions)} regions (comp={podcast_comp}) for clip {clip_id}")
+                            else:
+                                logger.info(f"No podcast speakers detected for clip {clip_id}; falling back to 9:16 blurred background")
+                                plan = LayoutEngine.create_blur_plan(source_w=src_w, source_h=src_h, canvas_w=1080, canvas_h=1920)
+                                reframe_mode = "blur_background"
                             
                         await reframe_to_vertical(cut_path, reframed_path, mode=reframe_mode, plan=plan)
                     
                     from backend.core.task_execution import execution_heartbeater
-                    with execution_heartbeater(self.request.id, interval=60):
+                    with execution_heartbeater(self.request.id):
                         import asyncio
                         
                         reframe_mode = None
@@ -231,8 +262,9 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                         podcast_comp = "stacked"
                         podcast_shot_schedule = None
                         gaming_layout = None
+                        channel_category = None
                         if job_id != "unknown_job":
-                            from backend.models.models import Job
+                            from backend.models.models import Job, Channel
                             import json
                             with SyncSessionLocal() as session:
                                 job = session.query(Job).filter_by(id=job_id).first()
@@ -242,7 +274,30 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                         podcast_regions = config_dict.get("regions")
                                         podcast_comp = config_dict.get("podcast_composition") or "stacked"
                                         podcast_shot_schedule = config_dict.get("shot_schedule")
-                                        gaming_layout = config_dict.get("gaming_layout")
+                                        gaming_layout = config_dict.get("gaming_layout") or config_dict.get("category_config")
+                                        if gaming_layout and isinstance(gaming_layout, dict) and "gaming_layout" in gaming_layout and "gameplay_roi" not in gaming_layout:
+                                            gaming_layout = gaming_layout["gaming_layout"]
+                                        if not isinstance(gaming_layout, dict):
+                                            gaming_layout = {}
+                                        else:
+                                            gaming_layout = dict(gaming_layout)
+                                        for k in (
+                                            "facecam_output_rect",
+                                            "facecam_placement",
+                                            "gameplay_roi",
+                                            "facecam_roi",
+                                            "facecam_shape",
+                                            "hook_heading_rect",
+                                            "hook_heading_enabled",
+                                            "hook_heading_style",
+                                            "hook_heading_text",
+                                            "caption_rect",
+                                            "caption_style",
+                                            "caption_burn_in",
+                                        ):
+                                            if k in config_dict and k not in gaming_layout:
+                                                gaming_layout[k] = config_dict[k]
+                                        channel_category = config_dict.get("channel_category") or config_dict.get("category")
                                         raw_layout = config_dict.get("video_layout") or config_dict.get("reframe_mode")
                                         layout_mapping = {
                                             "fill_blur": "blur_background",
@@ -260,10 +315,45 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                             "gaming": "gaming",
                                         }
                                         reframe_mode = layout_mapping.get(raw_layout, raw_layout)
-                                        if gaming_layout and not reframe_mode:
+                                        if (gaming_layout or channel_category == "gaming") and (not reframe_mode or raw_layout in ("fill_blur", "blur_background", "gaming", None)):
+                                            reframe_mode = "gaming"
+                                        elif gaming_layout and not reframe_mode:
                                             reframe_mode = "gaming"
                                     except Exception as config_err:
                                         logger.warning(f"Failed to parse Job.config for job {job_id}: {config_err}")
+                                
+                                if not channel_category and video and video.channel_id:
+                                    channel = session.query(Channel).filter(
+                                        (Channel.id == video.channel_id) | (Channel.youtube_channel_id == video.channel_id)
+                                    ).first()
+                                    if channel and channel.processing_profile:
+                                        channel_category = channel.processing_profile.get("category")
+                                        if not gaming_layout and channel_category == "gaming":
+                                            gaming_layout = channel.processing_profile.get("category_config") or channel.processing_profile.get("gaming_layout")
+                                            if gaming_layout and isinstance(gaming_layout, dict) and "gaming_layout" in gaming_layout and "gameplay_roi" not in gaming_layout:
+                                                gaming_layout = gaming_layout["gaming_layout"]
+                                            if not isinstance(gaming_layout, dict):
+                                                gaming_layout = {}
+                                            else:
+                                                gaming_layout = dict(gaming_layout)
+                                            for k in (
+                                                "facecam_output_rect",
+                                                "facecam_placement",
+                                                "gameplay_roi",
+                                                "facecam_roi",
+                                                "facecam_shape",
+                                                "hook_heading_rect",
+                                                "hook_heading_enabled",
+                                                "hook_heading_style",
+                                                "hook_heading_text",
+                                                "caption_rect",
+                                                "caption_style",
+                                                "caption_burn_in",
+                                            ):
+                                                if k in channel.processing_profile and k not in gaming_layout:
+                                                    gaming_layout[k] = channel.processing_profile[k]
+                                        if (gaming_layout or channel_category == "gaming") and (not reframe_mode or reframe_mode == "blur_background"):
+                                            reframe_mode = "gaming"
                         
                         try:
                             running_loop = asyncio.get_running_loop()
@@ -278,7 +368,8 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                     regions=podcast_regions,
                                     podcast_comp=podcast_comp,
                                     shot_schedule=podcast_shot_schedule,
-                                    gaming_layout=gaming_layout
+                                    gaming_layout=gaming_layout,
+                                    channel_category=channel_category
                                 )).result()
                         else:
                             asyncio.run(run_reframe(
@@ -286,7 +377,8 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
                                 regions=podcast_regions,
                                 podcast_comp=podcast_comp,
                                 shot_schedule=podcast_shot_schedule,
-                                gaming_layout=gaming_layout
+                                gaming_layout=gaming_layout,
+                                channel_category=channel_category
                             ))
                 finally:
                     if os.path.exists(cut_path):
@@ -322,6 +414,192 @@ def reframe_task(self, clip_id: str, layout_plan_dict: dict = None, job_id: str 
             session.commit()
             
     return {"clip_id": clip_id, "reframed_storage_key": reframed_storage_key, "job_id": job_id, "video_id": video.id, "force_render": bool(layout_plan_dict)}
+
+
+def apply_automatic_caption_burn_sync(
+    clip_id: str,
+    video_id: str,
+    final_path: Path,
+    job_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Renders kinetic captions and viral hook overlay directly into final_path
+    when a caption style is selected across Gaming Studio, Live Streaming, and Channel Monitoring.
+    Guarantees non-destructive clean_base.mp4 preservation.
+    """
+    from backend.models.database import SyncSessionLocal
+    from backend.models.models import Clip, Video, Channel, Job
+    from backend.api.routes.captions import render_clip_hook_and_captions_sync
+    import json
+    import shutil
+
+    with SyncSessionLocal() as session:
+        clip = session.query(Clip).filter_by(id=clip_id).first()
+        if not clip:
+            return None
+
+        caption_style = getattr(clip, "caption_style", None)
+        caption_rect = None
+        hook_rect = None
+        burn_in_disabled = False
+
+        if job_id:
+            job_rec = session.query(Job).filter_by(id=job_id).first()
+            if job_rec and getattr(job_rec, "caption_style", None):
+                caption_style = job_rec.caption_style
+            if job_rec and getattr(job_rec, "config", None):
+                try:
+                    cfg = json.loads(job_rec.config) if isinstance(job_rec.config, str) else job_rec.config
+                    if isinstance(cfg, dict):
+                        cat_cfg = cfg.get("category_config") if isinstance(cfg.get("category_config"), dict) else {}
+                        g_lay = cfg.get("gaming_layout") if isinstance(cfg.get("gaming_layout"), dict) else {}
+
+                        if (
+                            cfg.get("captions") is False
+                            or cat_cfg.get("captions") is False
+                            or cfg.get("captions_enabled") is False
+                            or cat_cfg.get("captions_enabled") is False
+                            or (cfg.get("caption_style") is not None and str(cfg.get("caption_style")).lower() in ("none", "disabled", "false", "off", "no"))
+                            or (cfg.get("style_preset") is not None and str(cfg.get("style_preset")).lower() in ("none", "disabled", "false", "off", "no"))
+                            or (cat_cfg.get("caption_style") is not None and str(cat_cfg.get("caption_style")).lower() in ("none", "disabled", "false", "off", "no"))
+                            or (cat_cfg.get("style_preset") is not None and str(cat_cfg.get("style_preset")).lower() in ("none", "disabled", "false", "off", "no"))
+                            or (g_lay.get("caption_style") is not None and str(g_lay.get("caption_style")).lower() in ("none", "disabled", "false", "off", "no"))
+                        ):
+                            burn_in_disabled = True
+
+                        if cfg.get("caption_style"):
+                            caption_style = cfg.get("caption_style")
+                        elif cat_cfg.get("caption_style"):
+                            caption_style = cat_cfg.get("caption_style")
+                        elif cfg.get("style_preset"):
+                            caption_style = cfg.get("style_preset")
+                        elif cat_cfg.get("style_preset"):
+                            caption_style = cat_cfg["style_preset"]
+
+                        caption_rect = (
+                            cfg.get("caption_rect")
+                            or cat_cfg.get("caption_rect")
+                            or g_lay.get("caption_rect")
+                        )
+                        hook_rect = (
+                            cfg.get("hook_heading_rect")
+                            or cat_cfg.get("hook_heading_rect")
+                            or g_lay.get("hook_heading_rect")
+                            or cfg.get("hook_rect")
+                        )
+                except Exception:
+                    pass
+
+        # Channel default caption style fallback
+        if not caption_style and getattr(clip, "publish_destination_id", None):
+            ch = session.query(Channel).filter(
+                (Channel.id == str(clip.publish_destination_id)) | (Channel.youtube_channel_id == str(clip.publish_destination_id))
+            ).first()
+            if ch and getattr(ch, "default_caption_style", None):
+                caption_style = ch.default_caption_style
+
+        # If captions are explicitly disabled
+        if burn_in_disabled or not caption_style or str(caption_style).lower() in ("none", "disabled", "false", "off", "no"):
+            logger.info(f"[render_task] Caption burn-in disabled or style is '{caption_style}', skipping burn-in for clip {clip_id}.")
+            return None
+
+        if not caption_style:
+            caption_style = "hormozi"
+
+        hook_headline = getattr(clip, "hook_headline", None)
+        hook_style = getattr(clip, "hook_style", "white_banner") or "white_banner"
+        c_dur = float(clip.duration or 30.0)
+        c_start = float(clip.start_time or 0.0)
+        c_end = float(clip.end_time or (c_start + c_dur))
+
+        # Resolve blocks
+        clip_blocks = []
+        raw_seg = getattr(clip, "transcript_segment", None)
+        if raw_seg:
+            raw_seg_str = str(raw_seg).strip()
+            if raw_seg_str.startswith("[") or raw_seg_str.startswith("{"):
+                try:
+                    parsed = json.loads(raw_seg_str)
+                    if isinstance(parsed, list):
+                        clip_blocks = parsed
+                    elif isinstance(parsed, dict) and "blocks" in parsed:
+                        clip_blocks = parsed["blocks"]
+                except Exception:
+                    pass
+            if not clip_blocks and raw_seg_str:
+                clip_blocks = [{"start": 0.0, "end": c_dur, "text": raw_seg_str}]
+
+        if not clip_blocks:
+            parent_video = session.query(Video).filter_by(id=video_id).first()
+            if parent_video and getattr(parent_video, "transcript", None):
+                raw_vt = str(parent_video.transcript).strip()
+                if raw_vt.startswith("[") or raw_vt.startswith("{"):
+                    try:
+                        parsed_v = json.loads(raw_vt)
+                        seg_list = parsed_v if isinstance(parsed_v, list) else parsed_v.get("segments", [])
+                        for s in seg_list:
+                            s_st = float(s.get("start", 0.0))
+                            s_en = float(s.get("end", 0.0))
+                            if s_en > c_start and s_st < c_end:
+                                local_st = max(0.0, s_st - c_start)
+                                local_en = min(c_dur, s_en - c_start)
+                                if local_en > local_st and s.get("text", "").strip():
+                                    b_dict = {
+                                        "start": local_st,
+                                        "end": local_en,
+                                        "text": s.get("text", "").strip(),
+                                    }
+                                    if "words" in s and isinstance(s["words"], list):
+                                        local_words = []
+                                        for w in s["words"]:
+                                            w_st = float(w.get("start", s_st))
+                                            w_en = float(w.get("end", s_en))
+                                            if w_en > c_start and w_st < c_end:
+                                                local_words.append({
+                                                    "word": w.get("word", ""),
+                                                    "start": max(0.0, w_st - c_start),
+                                                    "end": min(c_dur, w_en - c_start),
+                                                })
+                                        if local_words:
+                                            b_dict["words"] = local_words
+                                    clip_blocks.append(b_dict)
+                    except Exception:
+                        pass
+                if not clip_blocks and raw_vt:
+                    clip_blocks = [{"start": 0.0, "end": c_dur, "text": raw_vt}]
+
+        # Ensure timestamps are relative [0, c_dur]
+        if clip_blocks:
+            for b in clip_blocks:
+                b_st = float(b.get("start", 0.0))
+                b_en = float(b.get("end", c_dur))
+                if b_st >= c_start and c_start > 0:
+                    b["start"] = max(0.0, b_st - c_start)
+                    b["end"] = min(c_dur, b_en - c_start)
+
+        clean_base = final_path.parent / f"clean_base_{clip_id}.mp4"
+        if not clean_base.exists() and final_path.exists():
+            shutil.copyfile(str(final_path), str(clean_base))
+
+        burn_res = render_clip_hook_and_captions_sync(
+            clip_id=clip_id,
+            output_path=str(final_path),
+            duration=c_dur,
+            hook_headline=hook_headline,
+            hook_style=hook_style,
+            caption_style=caption_style,
+            blocks=clip_blocks,
+            clean_base_path=str(clean_base) if clean_base.exists() else None,
+            hook_rect=hook_rect,
+            caption_rect=caption_rect,
+        )
+        logger.info(f"[render_task] Burned captions ({caption_style}) for clip {clip_id}: {burn_res.get('status')}")
+
+        clip.caption_style = caption_style
+        if clip_blocks and not getattr(clip, "transcript_segment", None):
+            clip.transcript_segment = json.dumps(clip_blocks)
+        session.commit()
+        return burn_res
 
 
 @celery_app.task(
@@ -420,11 +698,42 @@ def render_task(self, result: dict):
             ) as final_path:
                 
                 async def run_render():
-                    shutil.copy2(temp_reframed_path, final_path)
-                
+                    # Version 4: Dead-Air Jump-Cutting & Dynamic Hype Zoom Punch-In
+                    from backend.services.dead_air_cutter import process_version4_enhancements
+                    try:
+                        v4_meta = process_version4_enhancements(
+                            input_video=Path(temp_reframed_path),
+                            output_video=Path(final_path),
+                            clip_duration=float(clip.duration) if (clip and clip.duration) else None,
+                            enable_dead_air=True,
+                            enable_zoom=True
+                        )
+                        logger.info(f"[Version 4] Rendered clip {clip_id} with enhancements: {v4_meta}")
+                        if v4_meta.get("jumpcut_applied") and v4_meta.get("effective_duration"):
+                            new_dur = float(v4_meta["effective_duration"])
+                            with SyncSessionLocal() as session:
+                                c_db = session.query(Clip).filter_by(id=clip_id).first()
+                                if c_db:
+                                    c_db.duration = new_dur
+                                    session.commit()
+                    except Exception as v4_err:
+                        logger.warning(f"[Version 4] Enhancement fallback: {v4_err}. Using base reframed clip.")
+                        shutil.copy2(temp_reframed_path, final_path)
+
                 from backend.core.task_execution import execution_heartbeater
-                with execution_heartbeater(self.request.id, interval=60):
+                with execution_heartbeater(self.request.id):
                     asyncio.run(run_render())
+
+                    # Burn captions and viral hook if caption_style is selected
+                    try:
+                        apply_automatic_caption_burn_sync(
+                            clip_id=clip_id,
+                            video_id=video_id,
+                            final_path=Path(final_path),
+                            job_id=job_id,
+                        )
+                    except Exception as cap_burn_err:
+                        logger.warning(f"[render_task] Caption burn-in fallback note for {clip_id}: {cap_burn_err}")
                 
         # Now extract Dual Thumbnails (Phase 14)
         thumb_a_storage_key = f"outputs/{video_id}/clips/{clip_id}/thumb_a.jpg"
@@ -552,6 +861,31 @@ def output_validation_task(self, result: dict):
         update_clip_status_sync(clip_id, "failed", str(e))
         raise self.retry(exc=e, countdown=30)
         
+    # Update parent job with live clipping progress telemetry
+    job_id = result.get("job_id")
+    if job_id:
+        try:
+            from backend.models.database import SyncSessionLocal
+            from backend.models.models import Job, Clip
+            from backend.models.db_sync import update_job_sync
+            with SyncSessionLocal() as session:
+                job_obj = session.query(Job).filter_by(id=job_id).first()
+                if job_obj and job_obj.video_id and job_obj.status not in ("completed", "completed_with_failures", "failed", "cancelled"):
+                    clips = session.query(Clip).filter_by(video_id=job_obj.video_id).all()
+                    if clips:
+                        total = len(clips)
+                        done_count = sum(1 for c in clips if c.status in ("ready", "published", "completed", "validating_output"))
+                        pct = int((done_count / total) * 100)
+                        overall_pct = min(98, 82 + int((done_count / total) * 16))
+                        update_job_sync(
+                            job_id,
+                            "clipping_in_progress",
+                            overall_pct,
+                            f"Processing clips... ({done_count}/{total} rendered • {pct}%)"
+                        )
+        except Exception as prog_err:
+            logger.debug(f"Could not update clipping progress: {prog_err}")
+
     return result
 
 
@@ -766,6 +1100,7 @@ def publish_task(self, *args, **kwargs):
             clip_output_path = clip.output_path
             clip_thumb_path = clip.thumbnail_path
             clip_video_id = clip.video_id
+            clip_start_time = float(getattr(clip, "start_time", 0.0) or 0.0)
             try:
                 tags = json.loads(clip.tags or "[]") if (clip.tags and clip.tags.startswith("[")) else ([t.strip() for t in clip.tags.split(",") if t.strip()] if clip.tags else [])
             except Exception:
@@ -797,6 +1132,7 @@ def publish_task(self, *args, **kwargs):
             explicit_empty_dest = isinstance(job_cfg, dict) and "destination_ids" in job_cfg and job_cfg.get("destination_ids") == []
 
             targets = session.query(PublishTarget).filter_by(clip_id=clip_id).all()
+            real_targets = []
             if isinstance(targets, list):
                 real_targets = [t for t in targets if _is_real_publish_target(t)]
                 has_real_targets = True
@@ -821,34 +1157,75 @@ def publish_task(self, *args, **kwargs):
                         session.commit()
                         real_targets = [new_target]
 
-                if not real_targets:
-                    logger.info(f"[Publish] No destination targets configured for clip {clip_id}. Skipping upload.")
-                    update_clip_publish_sync(clip_id, "draft", None)
-                    update_clip_status_sync(clip_id, "completed")
-                    if isinstance(result, dict):
-                        result["status"] = "skipped_no_destinations"
-                    return result
+            # 1. Evaluate YouTube Auto-Publish & Targets
+            src_ch = None
+            if job_id:
+                job_rec = session.query(Job).filter_by(id=job_id).first()
+                if job_rec and job_rec.channel_id:
+                    src_ch = session.query(Channel).filter_by(id=job_rec.channel_id).first()
 
-                is_auto_publish = False
-                if isinstance(job_cfg, dict) and job_cfg.get("auto_publish"):
-                    is_auto_publish = True
-                if not is_auto_publish and job_id:
-                    job_rec = session.query(Job).filter_by(id=job_id).first()
-                    if job_rec and job_rec.channel_id:
-                        src_ch = session.query(Channel).filter_by(id=job_rec.channel_id).first()
-                        if src_ch and src_ch.auto_publish:
-                            is_auto_publish = True
+            src_profile = (src_ch.processing_profile or {}) if (src_ch and isinstance(src_ch.processing_profile, dict)) else {}
 
-                if not is_auto_publish:
-                    logger.info(f"[Publish] auto_publish is OFF for job {job_id} / clip {clip_id}. Leaving clip in draft for manual publishing.")
-                    update_clip_publish_sync(clip_id, "draft", None)
-                    update_clip_status_sync(clip_id, "completed")
-                    if isinstance(result, dict):
-                        result["status"] = "draft"
-                        result["reason"] = "auto_publish_disabled"
-                    return result
+            is_yt_auto = False
+            if isinstance(job_cfg, dict):
+                if "auto_publish_youtube" in job_cfg:
+                    is_yt_auto = bool(job_cfg.get("auto_publish_youtube"))
+                elif "auto_publish" in job_cfg:
+                    is_yt_auto = bool(job_cfg.get("auto_publish"))
 
-                target_ids = [t.id for t in real_targets]
+            if not is_yt_auto and src_ch:
+                if "auto_publish_youtube" in src_profile:
+                    is_yt_auto = bool(src_profile.get("auto_publish_youtube"))
+                else:
+                    is_yt_auto = bool(src_ch.auto_publish)
+
+            has_yt_targets = bool(real_targets) if isinstance(targets, list) else True
+            should_publish_yt = bool(is_yt_auto and has_yt_targets) if isinstance(targets, list) else True
+
+            # 2. Evaluate Instagram Auto-Publish & Targets
+            from backend.models.models import InstagramAccount, InstagramPost, InstagramPostStatus
+            is_ig_auto = False
+            ig_account_ids = []
+
+            if isinstance(job_cfg, dict):
+                if "auto_publish_instagram" in job_cfg:
+                    is_ig_auto = bool(job_cfg.get("auto_publish_instagram"))
+                if "destination_instagram_account_ids" in job_cfg:
+                    ig_account_ids = list(job_cfg.get("destination_instagram_account_ids") or [])
+
+            if src_profile:
+                if not is_ig_auto and "auto_publish_instagram" in src_profile:
+                    is_ig_auto = bool(src_profile.get("auto_publish_instagram"))
+                if not ig_account_ids and "destination_instagram_account_ids" in src_profile:
+                    ig_account_ids = list(src_profile.get("destination_instagram_account_ids") or [])
+
+            ig_accounts = []
+            if ig_account_ids:
+                ig_accounts = session.query(InstagramAccount).filter(
+                    InstagramAccount.id.in_(ig_account_ids),
+                    InstagramAccount.is_active == True,
+                ).all()
+
+            has_ig_targets = bool(ig_accounts)
+            should_publish_ig = bool(is_ig_auto and has_ig_targets)
+
+            # 3. Decoupled Draft Check: If neither platform qualifies, mark draft and exit
+            if isinstance(targets, list) and not should_publish_yt and not should_publish_ig:
+                reason = "auto_publish_disabled" if (not is_yt_auto and not is_ig_auto) else "no_destinations"
+                logger.info(
+                    f"[Publish] Neither YouTube nor Instagram auto-publish is active for job {job_id} / clip {clip_id}. "
+                    f"(YT: auto={is_yt_auto}, targets={has_yt_targets} | IG: auto={is_ig_auto}, targets={has_ig_targets}). "
+                    f"Leaving clip in draft for manual publishing."
+                )
+                update_clip_publish_sync(clip_id, "draft", None)
+                update_clip_status_sync(clip_id, "completed")
+                if isinstance(result, dict):
+                    result["status"] = "draft"
+                    result["reason"] = reason
+                return result
+
+            if isinstance(targets, list):
+                target_ids = [t.id for t in real_targets] if should_publish_yt else []
             else:
                 # Preserve MagicMock compatibility in unit dispatch tests
                 target_ids = [t.id for t in targets if isinstance(getattr(t, "id", None), str)]
@@ -1170,12 +1547,95 @@ def publish_task(self, *args, **kwargs):
                     pass
                 continue
 
+        ig_post_records = []
+        if should_publish_ig and ig_accounts:
+            from backend.services.instagram_seo import generate_instagram_seo_sync
+            from backend.services.media_bridge import generate_staging_url, generate_staging_token
+
+            logger.info(f"[Publish] Starting Instagram auto-publish for clip {clip_id} across {len(ig_accounts)} account(s)...")
+
+            transcript_text = None
+            game_name = None
+            if clip_video_id:
+                try:
+                    from backend.services.source_metadata_engine import load_persisted_source_metadata
+                    source_meta = load_persisted_source_metadata(clip_video_id)
+                    if source_meta:
+                        game_name = getattr(source_meta, "game_name", None)
+                except Exception:
+                    pass
+
+            local_clip_path = _resolve_local_clip_path(clip_output_path)
+            local_clip_str = str(local_clip_path) if local_clip_path else (clip_output_path or "")
+
+            try:
+                ig_seo = generate_instagram_seo_sync(
+                    video_path=local_clip_str,
+                    transcript=transcript_text,
+                    game_name=game_name,
+                    thumbnail_path=str(clip_thumb_path) if clip_thumb_path else None,
+                    clip_index=1,
+                    start_seconds=clip_start_time,
+                )
+                caption_to_use = ig_seo.get("full_caption") or (title or "ClipForge Highlight 🔥")
+            except Exception as seo_err:
+                logger.warning(f"[Publish] Instagram SEO generation fallback for clip {clip_id}: {seo_err}")
+                caption_to_use = title or "ClipForge Highlight 🔥"
+
+            staging_url = None
+            try:
+                base_bridge_url = getattr(settings, 'MEDIA_BRIDGE_BASE_URL', None) or getattr(settings, 'PUBLIC_MEDIA_URL', None) or 'http://localhost:8000'
+                staging_url = generate_staging_url(clip_id=clip_id, expires_in_minutes=60, base_url=base_bridge_url)
+            except Exception as bridge_err:
+                logger.warning(f"[Publish] Failed to generate staging URL for clip {clip_id}: {bridge_err}")
+                expires_fallback = int(time.time()) + 3600
+                token_fallback = generate_staging_token(clip_id, expires_fallback)
+                base_fallback = (getattr(settings, 'MEDIA_BRIDGE_BASE_URL', None) or getattr(settings, 'PUBLIC_MEDIA_URL', None) or 'http://localhost:8000').rstrip('/')
+                staging_url = f"{base_fallback}/api/media/staging/{clip_id}?token={token_fallback}&expires={expires_fallback}"
+
+            for acc in ig_accounts:
+                try:
+                    import uuid
+                    now_ig = datetime.now(timezone.utc)
+                    post_id = str(uuid.uuid4())
+                    with SyncSessionLocal() as session:
+                        ig_post = InstagramPost(
+                            id=post_id,
+                            clip_id=clip_id,
+                            account_id=acc.id,
+                            status=InstagramPostStatus.QUEUED.value,
+                            caption=caption_to_use,
+                            share_to_feed=True,
+                            media_bridge_url=staging_url,
+                            retry_count=0,
+                            created_at=now_ig,
+                            updated_at=now_ig,
+                        )
+                        session.add(ig_post)
+                        session.commit()
+
+                    logger.info(f"[Publish] Enqueued InstagramPost {post_id} for account {acc.username} ({acc.id}). Dispatching publish_instagram_task...")
+                    publish_instagram_task.apply_async(args=[post_id])
+                    ig_post_records.append({"post_id": post_id, "account_id": acc.id, "username": acc.username})
+                except Exception as post_err:
+                    logger.error(f"[Publish] Failed to create or dispatch InstagramPost for account {acc.id}: {post_err}")
+
+        if should_publish_ig and not should_publish_yt:
+            update_clip_publish_sync(clip_id, "published", None)
+            update_clip_status_sync(clip_id, "completed")
+            if isinstance(result, dict):
+                result["status"] = "published"
+                result["instagram_posts"] = ig_post_records
+            return result
+
         if not has_real_targets:
             update_clip_publish_sync(clip_id, "published", last_yt_id)
             update_clip_status_sync(clip_id, "completed")
             if isinstance(result, dict):
                 result["status"] = "published"
                 result["youtube_id"] = last_yt_id
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
             return result
 
         with SyncSessionLocal() as session:
@@ -1206,27 +1666,37 @@ def publish_task(self, *args, **kwargs):
                 result["status"] = "published"
                 result["youtube_id"] = agg_yt
                 result["targets"] = target_summary
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
         elif any_manual_review:
             update_clip_status_sync(clip_id, "completed")
             if isinstance(result, dict):
                 result["status"] = "manual_review"
                 result["youtube_id"] = agg_yt
                 result["targets"] = target_summary
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
         elif any_completed and any_failed:
             update_clip_status_sync(clip_id, "completed")
             if isinstance(result, dict):
                 result["status"] = "partial_failure"
                 result["youtube_id"] = agg_yt
                 result["targets"] = target_summary
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
         elif any_failed:
             update_clip_status_sync(clip_id, "failed", "All publish targets failed")
             if isinstance(result, dict):
                 result["status"] = "failed"
                 result["targets"] = target_summary
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
         else:
             if isinstance(result, dict):
                 result["status"] = "in_progress"
                 result["targets"] = target_summary
+                if ig_post_records:
+                    result["instagram_posts"] = ig_post_records
 
     except (Retry, Ignore):
         raise
@@ -1236,6 +1706,78 @@ def publish_task(self, *args, **kwargs):
         raise self.retry(exc=e, countdown=30)
 
     return result
+
+
+@celery_app.task(
+    bind=True,
+    name="publish_instagram_task",
+    **DEFAULT_RETRY_KWARGS,
+)
+def publish_instagram_task(self, *args, **kwargs):
+    """
+    Background worker task to publish an InstagramPost record via Meta Graph API v21.0.
+    Executes container creation, polling, and media publishing via execute_instagram_publish_flow.
+    """
+    import asyncio
+    from backend.models.database import AsyncSessionLocal
+    from backend.services.instagram_publisher import execute_instagram_publish_flow
+
+    pos_args = list(args)
+    if pos_args and hasattr(pos_args[0], "request"):
+        self = pos_args.pop(0)
+
+    post_id = kwargs.get("post_id") or (pos_args[0] if pos_args else None)
+    if not post_id or not isinstance(post_id, str):
+        logger.error(f"[publish_instagram_task] Invalid post_id received: {post_id}")
+        return {"status": "failed", "error": f"Invalid post_id: {post_id}"}
+
+    logger.info(f"[publish_instagram_task] Starting publish flow for InstagramPost {post_id}")
+
+    async def _run_publish():
+        from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+        from backend.core.config import settings
+        local_engine = create_async_engine(settings.DATABASE_URL)
+        local_session_maker = async_sessionmaker(local_engine, expire_on_commit=False)
+        try:
+            async with local_session_maker() as db:
+                return await execute_instagram_publish_flow(db, post_id)
+        finally:
+            await local_engine.dispose()
+
+    try:
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor() as executor:
+                    post = executor.submit(asyncio.run, _run_publish()).result()
+            else:
+                post = loop.run_until_complete(_run_publish())
+        except RuntimeError:
+            post = asyncio.run(_run_publish())
+
+        logger.info(f"[publish_instagram_task] Successfully published post {post_id} (media_id={getattr(post, 'instagram_media_id', None)})")
+        return {
+            "post_id": post_id,
+            "status": getattr(post, "status", "published"),
+            "instagram_media_id": getattr(post, "instagram_media_id", None),
+            "permalink": getattr(post, "permalink", None),
+        }
+    except Exception as exc:
+        logger.error(f"[publish_instagram_task] Publishing failed for post {post_id}: {exc}")
+        try:
+            from backend.models.models import InstagramPost, InstagramPostStatus
+            with SyncSessionLocal() as session:
+                p = session.query(InstagramPost).filter_by(id=post_id).first()
+                if p:
+                    p.status = InstagramPostStatus.FAILED.value
+                    p.error_message = str(exc)
+                    p.retry_count = (p.retry_count or 0) + 1
+                    session.commit()
+        except Exception as db_err:
+            logger.warning(f"[publish_instagram_task] Failed to record error status in DB: {db_err}")
+
+        raise self.retry(exc=exc, countdown=30)
 
 
 @celery_app.task(
@@ -1666,6 +2208,10 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             session.commit()
             return {"clip_id": clip_id, "target_id": target_id, "status": "failed", "error": "Clip not found"}
 
+        target_privacy_val = str(target.privacy or "private")
+        old_yt_from_target = str(target.youtube_video_id) if target.youtube_video_id else None
+        old_yt_from_clip = str(clip.youtube_short_id) if clip.youtube_short_id else None
+
         if not force and not old_youtube_id and target.status in ("completed", "published") and target.youtube_video_id:
             logger.info(f"[PublishTask] Target {target_id} already published as {target.youtube_video_id}.")
             _sync_clip_aggregate_from_real_targets(session, clip, preferred_yt_id=target.youtube_video_id)
@@ -1981,7 +2527,7 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             session.commit()
 
         # Delete previously published YouTube video if replacing/republishing an updated clip
-        target_to_delete = old_youtube_id or (target.youtube_video_id if target and target.youtube_video_id else None) or (clip.youtube_short_id if clip else None)
+        target_to_delete = old_youtube_id or old_yt_from_target or old_yt_from_clip
         if target_to_delete:
             logger.info(f"[PublishTask] Deleting previously published YouTube video {target_to_delete} before uploading updated clip {clip_id}")
             try:
@@ -1995,13 +2541,14 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
             except Exception:
                 pass
 
+        target_privacy = target_privacy_val or kwargs.get("privacy") or "public"
         upload_res = upload_short(
             video_path=video_path,
             title=title,
             description=desc,
             tags=tags,
             thumbnail_path=thumb_path,
-            privacy="private",
+            privacy=target_privacy,
             made_for_kids=kids,
             category=cat,
             license_type=lic,
@@ -2012,10 +2559,11 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
         )
 
         remote_video_id = upload_res["id"]
-        confirmed_privacy = upload_res.get("privacy", "unconfirmed")
+        confirmed_privacy = upload_res.get("privacy", target_privacy)
         remediation = upload_res.get("remediation") if isinstance(upload_res, dict) else None
-        is_confirmed_private = upload_res.get("privacy_confirmed") if (isinstance(upload_res, dict) and "privacy_confirmed" in upload_res) else (confirmed_privacy == "private" and not remediation)
-        err_detail = None if is_confirmed_private else "Target publish failed zero-breach verification: video privacy is not private."
+        is_confirmed = upload_res.get("privacy_confirmed") if (isinstance(upload_res, dict) and "privacy_confirmed" in upload_res) else (confirmed_privacy in ("public", "private", "unlisted") and not remediation)
+        is_confirmed_private = is_confirmed
+        err_detail = None if is_confirmed else f"Target publish failed verification: video privacy is not {target_privacy}."
 
         try:
             record_destination_published(dest_yt_channel_id)
@@ -2030,8 +2578,8 @@ def _publish_single_target_task(self, task_context, clip_id: str, target_id: str
                 tg.privacy = confirmed_privacy
                 tg.published_at = now_done
                 tg.publish_completed_at = now_done
-                tg.status = "completed" if is_confirmed_private else "manual_review"
-                tg.publish_stage = "published" if is_confirmed_private else "manual_review"
+                tg.status = "completed" if is_confirmed else "manual_review"
+                tg.publish_stage = "published" if is_confirmed else "manual_review"
                 tg.publish_progress = 100.0
                 tg.error_message = None if is_confirmed_private else err_detail
                 if rendered_path_str:
@@ -2225,7 +2773,7 @@ def publish_clip_task(self, *args, **kwargs):
             logger.info(f"[PublishTask] Clip {clip_id} is paused for user edit. Halting auto-publish.")
             return {"clip_id": clip_id, "status": "paused_for_edit"}
 
-        if clip.grace_period_expires_at:
+        if getattr(clip, "grace_period_expires_at", None) and isinstance(clip.grace_period_expires_at, datetime):
             now_utc = datetime.now(timezone.utc)
             if now_utc < clip.grace_period_expires_at:
                 remaining_sec = (clip.grace_period_expires_at - now_utc).total_seconds()
@@ -2361,7 +2909,7 @@ def publish_clip_task(self, *args, **kwargs):
             if c:
                 c.youtube_short_id = remote_status
                 c.privacy = remote_privacy if remote_privacy else "unconfirmed"
-                if remote_privacy == "private":
+                if remote_privacy in ("public", "private", "unlisted"):
                     c.publish_status = PublishStatus.PUBLISHED.value
                     c.publish_stage = "published"
                     c.publish_progress = 100

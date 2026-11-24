@@ -128,12 +128,14 @@ def _seed_test_clip(
                 local_path=output_path or "dummy_c10.mp4"
             )
             session.add(vid)
+            session.flush()
 
         if job_id:
             job = session.query(Job).filter(Job.id == job_id).first()
             if not job:
                 job = Job(id=job_id, video_id=video_id, status="completed")
                 session.add(job)
+                session.flush()
 
         if not output_path:
             from backend.core.config import settings

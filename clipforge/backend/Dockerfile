@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y \
     libglib2.0-0 \
     libgomp1 \
     wget \
+    nodejs \
     fonts-noto-color-emoji \
     fontconfig \
     && fc-cache -fv \

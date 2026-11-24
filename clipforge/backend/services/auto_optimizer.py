@@ -22,8 +22,9 @@ def update_youtube_metadata(
     tags: list[str],
     thumbnail_path: str | None = None
 ) -> tuple[bool, bool]:
-    """Update an existing YouTube video's title, description and tags via API v3."""
-    from backend.services.publisher import get_youtube_client
+    """Update an existing YouTube video's title, description and tags via API v3 with standardized SEO."""
+    import re
+    from backend.services.publisher import get_youtube_client, sanitize_youtube_tags, sanitize_youtube_title, sanitize_youtube_description
 
     youtube = get_youtube_client()
     # Fetch current snippet first (categoryId required for update)
@@ -33,9 +34,32 @@ def update_youtube_metadata(
         raise ValueError(f"Video {youtube_short_id} not found on YouTube")
 
     snippet = items[0]["snippet"]
-    snippet["title"] = title[:100]
-    snippet["description"] = description[:5000]
-    snippet["tags"] = tags[:500]
+
+    # Enforce 58-char cap & #Shorts in title
+    clean_title = title
+    if "#Shorts" not in clean_title and "#shorts" not in clean_title:
+        clean_title = f"{clean_title[:49].strip()} #Shorts"
+    if len(clean_title) > 58:
+        clean_prefix = re.sub(r'#shorts', '', clean_title, flags=re.IGNORECASE).strip()
+        clean_title = f"{clean_prefix[:49].strip()} #Shorts"
+
+    # Enforce Golden Triangle hashtags in description
+    clean_desc = description or ""
+    existing_hts = re.findall(r'#\w+', clean_desc)
+    if not existing_hts:
+        clean_desc = f"{clean_desc}\n\n#Shorts #gaming #viral #trending #highlights".strip()
+    elif len(existing_hts) < 5:
+        golden_defaults = ["#Shorts", "#gaming", "#viral", "#clutch", "#highlights", "#trending"]
+        needed = [h for h in golden_defaults if h.lower() not in [e.lower() for e in existing_hts]]
+        if needed:
+            clean_desc = f"{clean_desc}\n\n" + " ".join(needed[: 5 - len(existing_hts)])
+
+    # Enforce 350-char tag budget
+    clean_tags = sanitize_youtube_tags(tags, max_total_chars=350)
+
+    snippet["title"] = sanitize_youtube_title(clean_title, max_length=58)
+    snippet["description"] = sanitize_youtube_description(clean_desc, max_length=5000)
+    snippet["tags"] = clean_tags
 
     title_success = False
     thumb_success = False
@@ -153,10 +177,10 @@ Respond with ONLY raw JSON:
 }}
 
 RULES:
-- title (Variant A): Under 60 chars. High curiosity hook. Include 1 emoji.
-- variant_b_title (Variant B): Under 60 chars. Direct, bold, high-energy hook. Include 1 emoji.
-- description: 200-300 words. Strong hook. Relevant to content. End with 5 hashtags.
-- tags: 15-20 tags. Mix broad + niche. No # prefix.
+- title (Variant A): Under 58 chars. High curiosity hook. Include 1 emoji and #Shorts.
+- variant_b_title (Variant B): Under 58 chars. Direct, bold, high-energy hook. Include 1 emoji and #Shorts.
+- description: 150-250 words. Hook above the fold (first 150 chars). End with at least 5 hashtags (#Shorts, #gaming or niche, #viral).
+- tags: 6-10 long-tail search tags (mix broad + niche, under 350 chars total). No # prefix.
 - pinned_comment: Under 100 chars. Stronger CTA than before."""
 
 
@@ -171,17 +195,25 @@ def save_optimization_result(
     new_pinned_comment: str,
     attempt_number: int,
 ) -> None:
-    """Save the new optimized metadata back to the clip record."""
+    """Save the new optimized metadata back to the clip record with standardized SEO."""
     import json
+    import re
     from backend.models.database import SyncSessionLocal
     from backend.models.models import Clip
     from datetime import timezone
+
+    clean_title = new_title
+    if "#Shorts" not in clean_title and "#shorts" not in clean_title:
+        clean_title = f"{clean_title[:49].strip()} #Shorts"
+    if len(clean_title) > 58:
+        clean_prefix = re.sub(r'#shorts', '', clean_title, flags=re.IGNORECASE).strip()
+        clean_title = f"{clean_prefix[:49].strip()} #Shorts"
 
     try:
         with SyncSessionLocal() as session:
             clip = session.query(Clip).filter_by(id=clip_id).first()
             if clip:
-                clip.title = new_title
+                clip.title = clean_title
                 clip.description = new_description
                 clip.tags = json.dumps(new_tags)
                 clip.pinned_comment = new_pinned_comment

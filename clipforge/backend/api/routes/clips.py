@@ -9,12 +9,14 @@ import hashlib
 import base64
 import shutil
 import logging
+import re
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, outerjoin, delete, or_, update
 from pydantic import BaseModel
@@ -111,6 +113,7 @@ class CleanupExecuteResponse(BaseModel):
     recovery_pending: List[str]
 
 
+@router.get("")
 @router.get("/")
 async def list_clips(
     video_id: str | None = None,
@@ -130,10 +133,21 @@ async def list_clips(
             .order_by(desc(Clip.created_at))
         )
         if video_id:
-            query = query.where(Clip.video_id == video_id)
+            query = query.where(
+                or_(
+                    Clip.video_id == video_id,
+                    Video.youtube_id == video_id,
+                )
+            )
 
         if channel_id:
-            query = query.where(Video.channel_id == channel_id)
+            query = query.outerjoin(Channel, Video.channel_id == Channel.id).where(
+                or_(
+                    Video.channel_id == channel_id,
+                    Channel.youtube_channel_id == channel_id,
+                    Channel.channel_name == channel_id,
+                )
+            )
 
         if destination_id:
             query = query.where(
@@ -285,7 +299,9 @@ async def list_clips(
                     # ── source video info ──────────────────────────────────────
                     "source_title": video.title if video else None,
                     "source_url": video.youtube_url if video else None,
+                    "youtube_id": video.youtube_id if video else None,
                     "channel_id": video.channel_id if video else None,
+                    "youtube_channel_id": source_ch.youtube_channel_id if source_ch else None,
                     "source_channel_name": channel_name,
                 }
                 response.append(item)
@@ -1069,9 +1085,38 @@ async def update_clip(clip_id: str, body: UpdateClipRequest, db: AsyncSession = 
     if body.hook_style is not None:
         clip.hook_style = body.hook_style
 
-    if (body.re_render_hook or body.hook_headline is not None) and clip.output_path:
+    if (body.re_render_hook or body.hook_headline is not None or body.caption_style is not None) and clip.output_path:
         try:
             from backend.api.routes.captions import render_clip_hook_and_captions_sync
+            import json
+
+            # Restore authentic subtitle blocks so spoken captions are NEVER wiped out on re-render
+            effective_blocks = []
+            if clip.transcript_segment:
+                try:
+                    parsed = json.loads(clip.transcript_segment)
+                    if isinstance(parsed, list):
+                        effective_blocks = parsed
+                    elif isinstance(parsed, dict) and "blocks" in parsed:
+                        effective_blocks = parsed["blocks"]
+                    elif isinstance(parsed, str) and parsed.strip():
+                        effective_blocks = [{"start": 0.0, "end": float(clip.duration or 30.0), "text": parsed.strip()}]
+                except Exception:
+                    if clip.transcript_segment.strip():
+                        effective_blocks = [{"start": 0.0, "end": float(clip.duration or 30.0), "text": clip.transcript_segment.strip()}]
+
+            # Retrieve user-defined hook heading placement rect if configured
+            target_hook_rect = None
+            try:
+                from backend.models.models import LiveStreamJob
+                job_res = await db.execute(select(LiveStreamJob).where(LiveStreamJob.video_id == clip.video_id))
+                job_obj = job_res.scalars().first()
+                if job_obj and job_obj.gaming_layout:
+                    gl = json.loads(job_obj.gaming_layout)
+                    target_hook_rect = gl.get("hook_heading_rect")
+            except Exception:
+                pass
+
             burn_res = render_clip_hook_and_captions_sync(
                 clip_id=clip.id,
                 output_path=clip.output_path,
@@ -1079,7 +1124,8 @@ async def update_clip(clip_id: str, body: UpdateClipRequest, db: AsyncSession = 
                 hook_headline=clip.hook_headline,
                 hook_style=clip.hook_style or "white_banner",
                 caption_style=clip.caption_style or "hormozi",
-                blocks=[],
+                blocks=effective_blocks,
+                hook_rect=target_hook_rect,
             )
             if burn_res.get("thumbnail_path"):
                 clip.thumbnail_path = burn_res["thumbnail_path"]
@@ -1138,6 +1184,24 @@ async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
     await db.execute(delete(ClipVisualPlan).where(ClipVisualPlan.clip_id == clip_id))
     await db.execute(delete(ClipHookPlan).where(ClipHookPlan.clip_id == clip_id))
     await db.execute(delete(DubbingPlan).where(DubbingPlan.clip_id == clip_id))
+
+    # Revoke active Celery publish tasks before deleting PublishTarget rows
+    if getattr(clip, "publish_task_id", None):
+        try:
+            from backend.tasks.celery_app import celery_app
+            celery_app.control.revoke(clip.publish_task_id, terminate=True)
+        except Exception as e:
+            logger.warning(f"Failed to revoke clip publish task {clip.publish_task_id}: {e}")
+
+    pt_rows = await db.execute(select(PublishTarget).where(PublishTarget.clip_id == clip_id))
+    for pt in pt_rows.scalars().all():
+        if pt.publish_task_id:
+            try:
+                from backend.tasks.celery_app import celery_app
+                celery_app.control.revoke(pt.publish_task_id, terminate=True)
+            except Exception as e:
+                logger.warning(f"Failed to revoke publish target task {pt.publish_task_id}: {e}")
+
     await db.execute(delete(PublishTarget).where(PublishTarget.clip_id == clip_id))
     await db.execute(delete(VideoTrackingQueue).where(VideoTrackingQueue.clip_id == clip_id))
     await db.execute(delete(PublishRecord).where(PublishRecord.clip_id == clip_id))
@@ -1169,8 +1233,13 @@ async def delete_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
     return {"message": "Clip deleted"}
 
 
-@router.get("/{clip_id}/download")
-async def download_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+@router.api_route("/{clip_id}/stream", methods=["GET", "HEAD"])
+@router.api_route("/{clip_id}/preview", methods=["GET", "HEAD"])
+async def stream_clip(clip_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """
+    Streams a clip MP4 with full HTTP Range request support (206 Partial Content)
+    and inline Content-Disposition for native browser video playback.
+    """
     result = await db.execute(select(Clip).where(Clip.id == clip_id))
     clip = result.scalar_one_or_none()
     if not clip or not clip.output_path:
@@ -1178,7 +1247,110 @@ async def download_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
     path = Path(clip.output_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Clip file not found on disk")
-    return FileResponse(str(path), media_type="video/mp4", filename=f"{clip.title}.mp4")
+
+    file_size = path.stat().st_size
+    range_header = request.headers.get("range") or request.headers.get("Range")
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": "video/mp4",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Range, Content-Type",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
+        "Content-Disposition": "inline",
+    }
+
+    if request.method == "HEAD":
+        from fastapi.responses import Response
+        headers["Content-Length"] = str(file_size)
+        return Response(status_code=200, headers=headers, media_type="video/mp4")
+
+    if not range_header:
+        headers["Content-Length"] = str(file_size)
+        def iter_full():
+            with open(path, mode="rb") as f:
+                while chunk := f.read(65536):
+                    yield chunk
+        return StreamingResponse(iter_full(), status_code=200, headers=headers, media_type="video/mp4")
+
+    range_match = re.match(r"^bytes=(\d*)-(\d*)$", range_header.strip())
+    if not range_match:
+        raise HTTPException(status_code=416, detail="Requested range not satisfiable")
+
+    start_str, end_str = range_match.groups()
+    if start_str and end_str:
+        start = int(start_str)
+        end = int(end_str)
+    elif start_str:
+        start = int(start_str)
+        end = file_size - 1
+    elif end_str:
+        start = max(0, file_size - int(end_str))
+        end = file_size - 1
+    else:
+        start = 0
+        end = file_size - 1
+
+    if start > end or start >= file_size:
+        raise HTTPException(status_code=416, detail="Requested range not satisfiable")
+
+    end = min(end, file_size - 1)
+    content_length = end - start + 1
+
+    headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+    headers["Content-Length"] = str(content_length)
+
+    def iter_range(s: int, length: int):
+        with open(path, mode="rb") as f:
+            f.seek(s)
+            remaining = length
+            chunk_size = 65536
+            while remaining > 0:
+                to_read = min(chunk_size, remaining)
+                data = f.read(to_read)
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+
+    return StreamingResponse(
+        iter_range(start, content_length),
+        status_code=206,
+        headers=headers,
+        media_type="video/mp4",
+    )
+
+
+def _build_content_disposition_header(title: str | None, fallback: str) -> dict[str, str]:
+    """
+    Creates RFC 5987 / RFC 6266 compliant Content-Disposition header.
+    Includes an ASCII-safe fallback filename and UTF-8 URL-encoded filename*
+    to prevent Starlette latin-1 encoding errors when title contains emojis,
+    quotes, newlines, semicolons, or non-ASCII characters.
+    """
+    raw_title = (title or "").strip()
+    ascii_clean = re.sub(r"[^\w\s\.-]", "", raw_title, flags=re.ASCII)
+    ascii_clean = re.sub(r"[\r\n\t]+|\s+", " ", ascii_clean).strip()
+    ascii_filename = f"{ascii_clean}.mp4" if ascii_clean else f"{fallback}.mp4"
+    utf8_name = f"{raw_title}.mp4" if raw_title else f"{fallback}.mp4"
+    encoded_filename = urllib.parse.quote(utf8_name, safe=".-_")
+    return {
+        "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}'
+    }
+
+
+@router.get("/{clip_id}/download")
+async def download_clip(clip_id: str, db: AsyncSession = Depends(get_db)):
+    """Downloads a clip MP4 as an attachment file."""
+    result = await db.execute(select(Clip).where(Clip.id == clip_id))
+    clip = result.scalar_one_or_none()
+    if not clip or not clip.output_path:
+        raise HTTPException(status_code=404, detail="Clip file not found")
+    path = Path(clip.output_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Clip file not found on disk")
+    headers = _build_content_disposition_header(clip.title, f"clip_{clip.id[:8]}")
+    return FileResponse(str(path), media_type="video/mp4", headers=headers)
 
 
 @router.get("/{clip_id}/thumbnail")
@@ -1286,10 +1458,13 @@ async def download_clip_variant(clip_id: str, variant_id: str, db: AsyncSession 
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Variant file not found on disk")
 
+    vtype = variant.variant_type or "variant"
+    raw_variant_title = f"{clip.title}_{vtype}" if clip.title else f"clip_{clip.id[:8]}_{vtype}"
+    headers = _build_content_disposition_header(raw_variant_title, f"clip_{clip.id[:8]}_{vtype}")
     return FileResponse(
         str(file_path),
         media_type="video/mp4",
-        filename=f"{clip.title}_{variant.variant_type}.mp4"
+        headers=headers,
     )
 
 
@@ -1756,34 +1931,13 @@ async def generate_clip_sfx_plan(clip_id: str, db: AsyncSession = Depends(get_db
 
 
 @router.post("/{clip_id}/sfx-apply")
-async def apply_sfx(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
-    """Phase 11: Applies an SFX Plan to a clip via Celery task."""
-    from backend.tasks.clip_tasks import apply_sfx_task
-    from backend.models.sfx import SFXPlan
-    
+async def apply_sfx(clip_id: str, body: dict = None, db: AsyncSession = Depends(get_db)):
+    """Phase 11: Applies an SFX Plan - Neutralized/deprecated."""
     clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
     clip = clip_result.scalar_one_or_none()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-        
-    # Validate payload
-    try:
-        plan = SFXPlan(**body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid SFX plan: {e}")
-        
-    if not plan.placements:
-        return {
-            "applied": False,
-            "message": "No suitable sound-effect placements were found. The clip was not modified.",
-            "task_id": None,
-            "clip_id": clip_id
-        }
-
-    # Trigger SFX task
-    task = apply_sfx_task.delay(clip_id=clip_id, sfx_plan_dict=plan.model_dump())
-    
-    return {"applied": True, "message": "SFX apply task started", "task_id": task.id, "clip_id": clip_id}
+    return {"applied": False, "message": "Feature removed/deprecated"}
 
 
 @router.get("/{clip_id}/broll-plan")
@@ -1815,34 +1969,13 @@ async def get_clip_broll_plan(clip_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/{clip_id}/broll-apply")
-async def apply_broll(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
-    """Phase 12: Applies a B-roll Plan to a clip via Celery task."""
-    from backend.tasks.clip_tasks import apply_broll_task
-    from backend.models.broll import BrollPlan
-    
+async def apply_broll(clip_id: str, body: dict = None, db: AsyncSession = Depends(get_db)):
+    """Phase 12: Applies a B-roll Plan - Neutralized/deprecated."""
     clip_result = await db.execute(select(Clip).where(Clip.id == clip_id))
     clip = clip_result.scalar_one_or_none()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-        
-    # Validate payload
-    try:
-        plan = BrollPlan(**body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid B-roll plan: {e}")
-        
-    if not plan.placements:
-        return {
-            "applied": False,
-            "message": "No B-roll placements found in plan. Clip was not modified.",
-            "task_id": None,
-            "clip_id": clip_id
-        }
-
-    # Trigger B-roll task
-    task = apply_broll_task.delay(clip_id=clip_id, broll_plan_dict=plan.model_dump())
-    
-    return {"applied": True, "message": "B-roll apply task started", "task_id": task.id, "clip_id": clip_id}
+    return {"applied": False, "message": "Feature removed/deprecated"}
 
 
 # ──── Phase 13: Hook & Voiceover Endpoints ────
@@ -1862,33 +1995,19 @@ async def get_hook_plan(clip_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.post("/{clip_id}/hook/plan")
 async def generate_hook_plan_endpoint(clip_id: str, db: AsyncSession = Depends(get_db)):
-    """Trigger hook opportunity analysis for a clip."""
-    from backend.tasks.hook_tasks import analyze_hook_opportunities_task
-
+    """Trigger hook opportunity analysis - Neutralized/deprecated."""
     result = await db.execute(select(Clip).where(Clip.id == clip_id))
     clip = result.scalar_one_or_none()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-
-    task = analyze_hook_opportunities_task.delay(clip_id=clip_id)
-    return {"message": "Hook opportunity analysis started", "task_id": task.id, "clip_id": clip_id}
+    return {"applied": False, "message": "Feature removed/deprecated"}
 
 
 @router.post("/{clip_id}/hook/apply")
-async def apply_hook_plan_endpoint(clip_id: str, body: dict, db: AsyncSession = Depends(get_db)):
-    """Apply a validated HookPlan to a clip (voiceover + kinetic zoom + audio mix)."""
-    from backend.tasks.hook_tasks import apply_hook_task
-    from backend.models.hook import HookPlan
-
+async def apply_hook_plan_endpoint(clip_id: str, body: dict = None, db: AsyncSession = Depends(get_db)):
+    """Apply a validated HookPlan - Neutralized/deprecated."""
     result = await db.execute(select(Clip).where(Clip.id == clip_id))
     clip = result.scalar_one_or_none()
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-
-    try:
-        plan = HookPlan(**body)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid Hook plan: {e}")
-
-    task = apply_hook_task.delay(clip_id=clip_id, hook_plan_dict=plan.model_dump())
-    return {"message": "Hook apply task started", "task_id": task.id, "clip_id": clip_id}
+    return {"applied": False, "message": "Feature removed/deprecated"}

@@ -37,13 +37,20 @@ out/
 *.tsbuildinfo
 .npm
 .eslintcache
+test-results/
+**/test-results/
 
 # Databases
 *.db
 *.sqlite3
 
 # ClipForge Specific Media & Config
+.env
+.env.*
+!.env.example
 clipforge/.env
+clipforge/.env.*
+!clipforge/.env.example
 clipforge/youtube_token.json
 clipforge/tokens/
 clipforge/youtube_token*.json
@@ -62,6 +69,11 @@ Thumbs.db
 desktop.ini
 clipforge/tmp/
 clipforge/scratch/
+tmp_verification_frames/
+**/tmp_verification_frames/
+backups/
+**/backups/
+clipforge/backups/
 *.mp4
 *.wav
 *.mp3
@@ -109,5 +121,3 @@ cache/
 *.bak_*
 .remotion/
 **/test_remotion_*
-
-

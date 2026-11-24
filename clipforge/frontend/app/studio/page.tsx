@@ -305,6 +305,14 @@ export default function UploadStudioPage() {
       return;
     }
 
+    // Check for 2GB file size limit
+    const oversizedFiles = rawFiles.filter((f) => f.size > 2 * 1024 * 1024 * 1024);
+    if (oversizedFiles.length > 0) {
+      setFileSelectionError('File size exceeds maximum limit of 2GB.');
+      alert('File size exceeds maximum limit of 2GB.');
+      return;
+    }
+
     // Check for unsupported file formats
     const validExtensions = ['.mp4', '.mov', '.avi', '.mkv', '.webm'];
     const unsupportedFiles = rawFiles.filter(

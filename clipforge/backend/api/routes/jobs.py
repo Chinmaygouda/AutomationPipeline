@@ -427,8 +427,8 @@ async def job_status_ws(websocket: WebSocket, job_id: str):
 
             await asyncio.sleep(1.0)
 
-    except WebSocketDisconnect:
-        pass  # Client closed connection — clean exit
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass  # Client closed connection or server reloading — clean exit
     except Exception as e:
         try:
             await websocket.send_text(json.dumps({"error": str(e), "job_id": job_id}))

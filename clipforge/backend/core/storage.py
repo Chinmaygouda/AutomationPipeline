@@ -40,7 +40,7 @@ class StorageProvider:
         """Helper to calculate SHA256 of a local file."""
         sha256 = hashlib.sha256()
         with open(filepath, "rb") as f:
-            for block in iter(lambda: f.read(4096), b""):
+            for block in iter(lambda: f.read(1024 * 1024), b""):
                 sha256.update(block)
         return sha256.hexdigest()
 

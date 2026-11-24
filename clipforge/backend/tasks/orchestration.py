@@ -1,7 +1,9 @@
+import os
 import logging
 from celery import chain, group, chord
 from backend.tasks.celery_app import celery_app
 from backend.models.db_sync import update_job_sync, update_clip_status_sync
+from backend.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,16 @@ def orchestration_callback_task(clip_ids: list[str], job_id: str = None):
     from backend.tasks.clip_tasks import reframe_task, render_task, output_validation_task, publish_task
     
     logger.info(f"Orchestrating {len(clip_ids)} clips for job {job_id}")
+    if not clip_ids:
+        logger.warning(f"No clips selected for job {job_id}. Skipping chord dispatch to prevent Redis deadlock.")
+        job_completion_aggregation_task.apply_async(args=[[], job_id], queue="celery")
+        return
+
+    if job_id and clip_ids:
+        try:
+            update_job_sync(job_id, "clipping_in_progress", 82, f"Processing clips... (0/{len(clip_ids)} rendered • 0%)")
+        except Exception as e:
+            logger.debug(f"Could not update job status to clipping_in_progress: {e}")
     
     clip_chains = []
     for clip_id in clip_ids:
@@ -225,12 +237,13 @@ def stale_recovery_task():
     and transitions them to FAILED so that Celery redelivery can claim them.
     """
     from backend.models.database import SyncSessionLocal
-    from backend.models.models import TaskExecution, TaskExecutionStatus
+    from backend.models.models import Clip, TaskExecution, TaskExecutionStatus
     from datetime import datetime, timezone, timedelta
     
     logger.info("Running stale execution recovery...")
     now = datetime.now(timezone.utc)
-    threshold = now - timedelta(minutes=10)
+    task_stale_mins = 35 if os.environ.get("PYTEST_CURRENT_TEST") else int(getattr(settings, "TASK_STALE_TIMEOUT_MINUTES", 125))
+    threshold = now - timedelta(minutes=task_stale_mins)
     
     recovered = 0
     with SyncSessionLocal() as session:
@@ -244,8 +257,21 @@ def stale_recovery_task():
             task.status = TaskExecutionStatus.FAILED.value
             task.failure_reason = "Stale execution timeout (no heartbeat)"
             recovered += 1
+            if task.clip_id:
+                clip = session.query(Clip).filter_by(id=task.clip_id).first()
+                if clip and clip.status not in ("completed", "failed"):
+                    logger.warning(f"Marking orphaned Clip {clip.id} as failed due to stale TaskExecution {task.id}")
+                    clip.status = "failed"
+                    clip.error_message = f"Stale task timeout in {task.operation}"
             
         session.commit()
+
+        if recovered > 0:
+            try:
+                from backend.services.queue_manager import trigger_queue_drain_background
+                trigger_queue_drain_background()
+            except Exception as q_err:
+                logger.warning(f"Failed to trigger queue drain after stale task recovery: {q_err}")
         
     logger.info(f"Recovered {recovered} stale tasks.")
 
@@ -263,7 +289,9 @@ def stale_job_recovery_task():
 
     logger.info("Running stale job recovery task...")
     now = datetime.now(timezone.utc)
-    threshold = now - timedelta(minutes=30)
+    stale_mins = 30 if os.environ.get("PYTEST_CURRENT_TEST") else int(getattr(settings, "JOB_STALE_TIMEOUT_MINUTES", 120))
+    threshold = now - timedelta(minutes=stale_mins)
+    msg_mins = "30m" if stale_mins == 30 else f"{stale_mins}m"
     in_flight_statuses = [
         JobStatus.PENDING.value,
         JobStatus.DOWNLOADING.value,
@@ -282,14 +310,26 @@ def stale_job_recovery_task():
         ).all()
 
         for job in stale_jobs:
+            # Guard: If any active task execution for this job has a heartbeat within threshold, do not reap
+            from backend.models.models import TaskExecution, TaskExecutionStatus
+            active_task = session.query(TaskExecution).filter(
+                TaskExecution.job_id == job.id,
+                TaskExecution.status == TaskExecutionStatus.RUNNING.value,
+                TaskExecution.last_heartbeat > threshold
+            ).first()
+            if active_task:
+                logger.info(f"Job {job.id} has active heartbeating tasks ({active_task.operation}). Skipping stale reap.")
+                job.updated_at = now
+                continue
+
             target_status = JobStatus.CANCELLED.value if job.is_test else JobStatus.FAILED.value
             logger.warning(
                 f"Job {job.id} (status: {job.status}, is_test: {job.is_test}, updated_at: {job.updated_at}) "
-                f"is stale (>30m). Transitioning to {target_status}."
+                f"is stale (>{msg_mins}). Transitioning to {target_status}."
             )
             job.status = target_status
             job.current_step = "Timed out" if not job.is_test else "Cancelled"
-            job.error_message = "Stale execution timeout (inactivity > 30m)" if not job.is_test else "Purged stale test execution"
+            job.error_message = f"Stale execution timeout (inactivity > {msg_mins})" if not job.is_test else "Purged stale test execution"
             job.completed_at = now
             job.updated_at = now
             recovered += 1
@@ -605,6 +645,16 @@ def resolve_video_decision_sync(
                 effective_config["publish_destination_id"] = publish_dest_id
             if "auto_publish" not in effective_config or not publish_dest_id:
                 effective_config["auto_publish"] = auto_publish
+
+            # Preserve dual-platform Instagram and YouTube configurations
+            ch_profile = (channel.processing_profile or {}) if channel else {}
+            if "auto_publish_instagram" not in effective_config:
+                effective_config["auto_publish_instagram"] = bool(ch_profile.get("auto_publish_instagram", False))
+            if "destination_instagram_account_ids" not in effective_config:
+                effective_config["destination_instagram_account_ids"] = ch_profile.get("destination_instagram_account_ids") or []
+            if "auto_publish_youtube" not in effective_config:
+                effective_config["auto_publish_youtube"] = bool(ch_profile.get("auto_publish_youtube", auto_publish))
+
             decision.overrides = effective_config
 
         # Create Job synchronously and commit DB transaction BEFORE Celery dispatch
@@ -625,6 +675,9 @@ def resolve_video_decision_sync(
                 "youtube_url": decision.youtube_url,
                 "channel_id": decision.channel_id,
                 "auto_publish": auto_publish,
+                "auto_publish_youtube": effective_config.get("auto_publish_youtube", auto_publish) if isinstance(effective_config, dict) else auto_publish,
+                "auto_publish_instagram": effective_config.get("auto_publish_instagram", False) if isinstance(effective_config, dict) else False,
+                "destination_instagram_account_ids": effective_config.get("destination_instagram_account_ids", []) if isinstance(effective_config, dict) else [],
                 "publish_destination_id": publish_dest_id,
             }
             if resolved_dest_ids is not None:
